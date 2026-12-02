@@ -120,6 +120,16 @@ PROVIDER_DEFAULTS = {
         "image_model": "black-forest-labs/flux.2-klein-4b",
         "image_model_options": ["black-forest-labs/flux.2-klein-4b"]
     },
+    "AssetFeed": {
+        "id": "assetfeed",
+        "base_url": "https://api.assetfeed.com/api/v1/models",
+        "title_url": "https://assetfeed.com/models/ocr",
+        "require_api_key": True,
+        "support_text": False,
+        "support_vision": True,
+        "vision_model": "assetfeed/assetfeed-ocr-v1",
+        "vision_model_options": ["assetfeed/assetfeed-ocr-v1"],
+    },
     "LM Studio": {
         "id": "lmstudio",
         "base_url": "http://localhost:1234/v1",
