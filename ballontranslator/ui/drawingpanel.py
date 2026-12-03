@@ -42,6 +42,56 @@ MAGICWAND_TOLERANCE_MAX = 255
 MAGICWAND_RANGE_LIMIT = 50
 
 
+def inpaints_box_area(inpainter_key: str) -> bool:
+    """Whether the selected inpainter repairs a drawn rectangle whole.
+
+    Inpainters that declare ``repair_area = 'box'`` redraw everything inside
+    the rectangle they are given, as Koharu's area fills do, and take the
+    artwork around it as context; the rest repair only masked pixels.
+
+    Example:
+        >>> inpaints_box_area('opencv-tela')
+        False
+    """
+
+    if not inpainter_key:
+        return False
+    try:
+        from ballontranslator.modules import INPAINTERS
+
+        inpainter = INPAINTERS.resolve_module(inpainter_key)
+    except Exception:
+        LOGGER.debug('Unable to resolve %s while preparing a rectangle inpaint', inpainter_key)
+        return False
+    return getattr(inpainter, 'repair_area', 'mask') == 'box'
+
+
+def takes_run_prompt(inpainter_key: str) -> bool:
+    """Whether the given inpainter draws from a prompt of its own.
+
+    The panel's box selection keeps a prompt for the run, as Koharu's
+    Generative Fill bar does; an inpainter that declares no ``prompt``
+    parameter has nothing for that prompt to stand in for. The spec is read
+    without importing the module, so a selection does not load a model.
+
+    Example:
+        >>> takes_run_prompt('opencv-tela')
+        False
+    """
+
+    if not inpainter_key:
+        return False
+    try:
+        from ballontranslator.modules import INPAINTERS
+
+        spec = INPAINTERS.get_spec(inpainter_key)
+    except Exception:
+        LOGGER.debug('Unable to read the spec of %s', inpainter_key)
+        return False
+    params = getattr(spec, 'params', None) or {}
+    return 'prompt' in params
+
+
 def _magic_wand_preview(
     img: np.ndarray, seed: tuple[int, int, int, int, int],
 ) -> tuple[np.ndarray, int, int] | None:
@@ -259,7 +309,9 @@ class InpainterSelectorRow(Widget):
         text = self.menu.selectedText()
         self.tool_button.setText(text)
         self.tool_button.setToolTip(text)
-        self.prompt_panel.setVisible(self.menu.isCurrentLLM())
+        self.prompt_panel.setVisible(
+            self.menu.isCurrentLLM() or takes_run_prompt(pcfg.drawpanel.inpainter)
+        )
         prompt = pcfg.drawpanel.inpaint_prompt_override
         if self.prompt_edit.toPlainText() != prompt:
             with QSignalBlocker(self.prompt_edit):
@@ -1547,6 +1599,16 @@ class DrawingPanel(Widget):
             return
         request = self.rect_inpaint_dict
         x1, y1, x2, y2 = request['inpaint_rect']
+        if inpaints_box_area(pcfg.drawpanel.inpainter):
+            # A box repair covers the whole rectangle, so the preview and the
+            # request carry that rectangle; a text mask would only narrow it.
+            request['mask'] = np.full(request['img'].shape[:2], 255, np.uint8)
+            request.update(
+                use_mask=False, need_inpaint=True, bground_rgb=(0, 0, 0), ballon_mask=None
+            )
+            self.inpaint_mask_array = request['mask']
+            self._update_rect_mask_preview()
+            return
         use_mask = self.rectPanel.use_mask_checker.isChecked()
         method = get_maskseg_method() if use_mask else region_mask
         self.inpaint_mask_array, balloon_mask, info = method(
@@ -1557,6 +1619,11 @@ class DrawingPanel(Widget):
         self._update_rect_mask_preview()
 
     def inpaintRect(self, inpaint_dict: dict) -> None:
+        if inpaints_box_area(pcfg.drawpanel.inpainter):
+            request = self._box_inpaint_request(inpaint_dict)
+            if request is not None:
+                self.runInpaint(inpaint_dict=request)
+                return
         img = inpaint_dict['img']
         mask = inpaint_dict['mask']
         need_inpaint = inpaint_dict['need_inpaint']
@@ -1584,6 +1651,38 @@ class DrawingPanel(Widget):
             self._finish_inpaint()
         else:
             self.runInpaint(inpaint_dict=inpaint_dict)
+
+    def _box_inpaint_request(self, inpaint_dict: dict) -> dict | None:
+        """The drawn rectangle, repaired whole, with artwork around it.
+
+        A box inpainter continues the artwork outside the rectangle it is
+        given, so the request carries an enlarged crop and a mask that fills
+        only the drawn rectangle; the pipeline hands the same inpainter a page
+        with context already around each block.
+
+        Example:
+            >>> request = panel._box_inpaint_request({'inpaint_rect': [10, 10, 40, 40]})  # doctest: +SKIP
+            >>> request['mask'].shape[:2] == request['img'].shape[:2]  # doctest: +SKIP
+            True
+        """
+
+        page = self.canvas.imgtrans_proj.inpainted_array
+        if page is None:
+            return None
+        height, width = page.shape[:2]
+        x1, y1, x2, y2 = (int(round(value)) for value in inpaint_dict['inpaint_rect'])
+        x1, x2 = sorted((max(0, min(width - 1, x1)), max(0, min(width - 1, x2))))
+        y1, y2 = sorted((max(0, min(height - 1, y1)), max(0, min(height - 1, y2))))
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            return None
+        left, top, right, bottom = enlarge_window([x1, y1, x2, y2], width, height)
+        mask = np.zeros((bottom - top, right - left), np.uint8)
+        mask[y1 - top:y2 - top, x1 - left:x2 - left] = 255
+        return {
+            'img': np.copy(page[top:bottom, left:right]),
+            'mask': mask,
+            'inpaint_rect': [left, top, right, bottom],
+        }
 
     def on_rect_inpaintbtn_clicked(self):
         if self.rect_inpaint_dict is not None:

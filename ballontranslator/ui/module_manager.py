@@ -422,13 +422,13 @@ class InpaintThread(ModuleThread):
         self.job = lambda : self._set_module(inpainter)
         self.start()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True) -> None:
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
         self.pipeline_stop_event = threading.Event()
-        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask)
+        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
         self.start()
     
-    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True) -> None:
+    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
         inpaint_dict = {}
         self.inpainting = True
         module_name = getattr(self.inpainter, 'name', type(self.inpainter).__name__)
@@ -444,6 +444,11 @@ class InpaintThread(ModuleThread):
         try:
             if hasattr(self.inpainter, 'set_stop_event'):
                 self.inpainter.set_stop_event(self.pipeline_stop_event)
+            # A native inpainter that draws from a prompt takes this run's one,
+            # as the LLM profiles take theirs; the others ignore it. A blank
+            # one clears the previous run's, so the module's own prompt returns.
+            if hasattr(self.inpainter, 'set_run_prompt'):
+                self.inpainter.set_run_prompt(prompt or '')
             if not use_mask:
                 # Alpha preservation and undo metadata share the actual edited area.
                 mask = np.full_like(mask, 255)
@@ -1255,8 +1260,15 @@ class ImgtransThread(QThread):
                     self.inpainter.set_stop_event(self.stop_event)
                 if mask is None:
                     mask = self.imgtrans_proj.load_mask_by_imgname(imgname)
-                    
-                if mask is not None or cfg_module.inpainter == LLM_INPAINT_KEY:
+
+                # A box inpainter repairs the detected blocks themselves, so a
+                # page without a lettering mask still has something to redraw.
+                box_area = getattr(self.inpainter, 'repair_area', 'mask') == 'box'
+                if (
+                    mask is not None
+                    or box_area and bool(blk_list)
+                    or cfg_module.inpainter == LLM_INPAINT_KEY
+                ):
                     try:
                         inpainted = self.inpainter.inpaint(img, mask, blk_list)
                         self.imgtrans_proj.save_inpainted(imgname, inpainted)
@@ -2029,7 +2041,10 @@ class ModuleManager(QObject):
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
-        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask)
+        self.inpaint_thread.inpaint(
+            img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask,
+            prompt=kwargs.get('prompt'),
+        )
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():
@@ -2389,6 +2404,9 @@ class ModuleManager(QObject):
             override = draw.inpaint_prompt_override.strip()
             if override:
                 profile.image_prompt = override
+        # A native inpainter that draws from a prompt reads the panel's override
+        # for this run; an LLM profile already has it as its image prompt.
+        prompt = '' if profile is not None else draw.inpaint_prompt_override.strip()
         use_mask = inpaint_dict.get('use_mask', True)
         LOGGER.info('Draw inpaint submitted: inpainter=%r, backend=%r, model=%r, rectangle=%s, use_mask=%s',
                     draw.inpainter, profile.backend if profile is not None else 'native',
@@ -2403,6 +2421,7 @@ class ModuleManager(QObject):
             'inpainter': draw.inpainter,
             'profile': profile,
             'use_mask': use_mask,
+            'prompt': prompt,
         }
         self._continue_canvas_inpaint()
 
