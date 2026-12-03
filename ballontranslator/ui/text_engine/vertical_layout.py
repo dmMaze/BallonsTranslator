@@ -79,8 +79,16 @@ PUNSET_PAUSEORSTOP = {
     '。', '．', '，', '、', '：', '；', '！', '‼', '？', '⁇', '⁈', '⁉',
 }
 PUNSET_ALIGNCENTER = {'·', '・', '‧', '●', '•'}
-# ASCII stops share the fullwidth placement convention, but not compact spacing.
-PUNSET_ALIGNTOPRIGHT = PUNSET_PAUSEORSTOP | set('!?.,')
+# CLREQ anchors low dot marks in the upper-right corner of their frame.
+PUNSET_ALIGNTOPRIGHT = {'。', '．', '，', '、', '：', '；'}
+# Tall stops already centre their ink across the frame, so the upper-right
+# anchor above would displace them by roughly half a cell. They keep the
+# centred ink and only move to the top edge. ASCII stops share this vertical
+# anchor (the fullwidth placement convention) without joining the
+# compact-spacing classes.
+PUNSET_ALIGNTOP = (
+    (PUNSET_PAUSEORSTOP - PUNSET_ALIGNTOPRIGHT) | set('!?.,')
+)
 # ‶ pairs with either 〟 or ″ as the closing mark.
 PUNSET_BRACKETL = {'「', '『', '“', '‘', '‶', '〝', '（', '《', '〈', '【', '〖', '〔', '［', '｛', '〘', '〚', '｟', '⦅', '«', '('}
 PUNSET_BRACKETR = {'」', '』', '”', '’', '〟', '〞', '″', '）', '》', '〉', '】', '〗', '〕', '］', '｝', '〙', '〛', '｠', '⦆', '»', ')'}
@@ -997,6 +1005,14 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                                 -act_rect.left()
                                 + base_width
                                 - act_rect.width()
+                            )
+                            yoff = -act_rect.top()
+                        elif char in PUNSET_ALIGNTOP:
+                            # Tall stops own the full frame height, so they stay
+                            # centred across it and only rise to the top edge.
+                            xoff = (
+                                -act_rect.left()
+                                + (base_width - act_rect.width()) / 2
                             )
                             yoff = -act_rect.top()
                         else:

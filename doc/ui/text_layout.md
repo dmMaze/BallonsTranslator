@@ -63,7 +63,9 @@ adding paint-time glyph exceptions.
 
 Standard Roman mode keeps proportional Roman glyphs upright and centered. The
 alternate mode rotates them clockwise and uses the Chinese mixed-layout
-punctuation path. Compact punctuation shortens eligible punctuation cells
+punctuation path. Within that path, low dot marks anchor at the upper-right
+corner of their frame while full-height stops keep centred ink under a top
+anchor. Compact punctuation shortens eligible punctuation cells
 without clipping their ink. Repeated dashes, bars, leaders, and ellipses form
 indivisible runs, with character spacing applied after the run.
 

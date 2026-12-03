@@ -49,6 +49,8 @@ from ballontranslator.ui.text_engine.vertical_layout import (
     _line_ink_cache_key,
     _uncached_line_ink_bounds,
     PUNSET_ALIGNCENTER,
+    PUNSET_ALIGNTOP,
+    PUNSET_ALIGNTOPRIGHT,
     PUNSET_BRACKET,
     PUNSET_COMPACT,
     PUNSET_HALF,
@@ -533,7 +535,9 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                             self.assertAlmostEqual(ink.center().x(), cell.center().x(), delta=1.0)
                             self.assertAlmostEqual(ink.center().y(), cell.center().y(), delta=1.0)
                         else:
-                            self.assertAlmostEqual(ink.right(), cell.right(), delta=1.0)
+                            # Alternate mode only lifts stops to the frame top;
+                            # their ink stays centred across the column.
+                            self.assertAlmostEqual(ink.center().x(), cell.center().x(), delta=1.0)
                             self.assertAlmostEqual(ink.top(), cell.top(), delta=1.0)
                         self.assertIn(
                             item.layout.hitTest(ink.center(), Qt.HitTestAccuracy.FuzzyHit),
@@ -789,12 +793,11 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                         char=char,
                     ):
                         ink, cell = self._ink_and_cell(item, position)
-                        if char == '!' and not standard:
-                            self.assertAlmostEqual(ink.right(), cell.right(), delta=tolerance)
-                        else:
-                            self.assertAlmostEqual(
-                                ink.center().x(), cell.center().x(), delta=tolerance
-                            )
+                        # Both modes keep the ink centred across the column;
+                        # only the vertical anchor differs between them.
+                        self.assertAlmostEqual(
+                            ink.center().x(), cell.center().x(), delta=tolerance
+                        )
 
     def test_line_ink_bounds_cache_reuses_exact_shaping(self):
         font = QFont('Noto Sans CJK SC')
@@ -1476,7 +1479,7 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
         finally:
             C.pcfg.compact_vertical_punctuation_spacing = original
 
-    def test_standard_punctuation_is_centered_and_chinese_is_upper_right(self):
+    def test_low_dots_anchor_upper_right_and_tall_stops_anchor_top(self):
         for char in PUNSET_PAUSEORSTOP:
             with self.subTest(char=char, mode='standard'):
                 standard = self._make_item(char, True)
@@ -1494,11 +1497,29 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                 chinese = self._make_item(char, False)
                 ink, cell = self._ink_and_cell(chinese, 0)
                 self.assertAlmostEqual(
-                    ink.right(), cell.right(), delta=1.0
-                )
-                self.assertAlmostEqual(
                     ink.top(), cell.top(), delta=1.0
                 )
+                if char in PUNSET_ALIGNTOPRIGHT:
+                    self.assertAlmostEqual(
+                        ink.right(), cell.right(), delta=1.0
+                    )
+                else:
+                    # A full-height stop pushed to the right edge sits about
+                    # half a cell off the column centre.
+                    self.assertIn(char, PUNSET_ALIGNTOP)
+                    self.assertAlmostEqual(
+                        ink.center().x(), cell.center().x(), delta=1.0
+                    )
+
+    def test_tall_stop_keeps_column_centre_at_block_end(self) -> None:
+        # Regression: a block ending on ！ glued the mark to the frame's right
+        # edge instead of the column's centre line.
+        item = self._make_item('你说什么！', False, font_size=75.0)
+        self.addCleanup(item.deleteLater)
+        last = len(item.toPlainText()) - 1
+        ink, cell = self._ink_and_cell(item, last)
+        self.assertAlmostEqual(ink.center().x(), cell.center().x(), delta=1.0)
+        self.assertAlmostEqual(ink.top(), cell.top(), delta=1.0)
 
     def test_ideographic_stops_with_ruby_combined_runs_and_resize(self) -> None:
         original = C.pcfg.compact_vertical_punctuation_spacing
