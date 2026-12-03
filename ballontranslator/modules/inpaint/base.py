@@ -74,6 +74,11 @@ def inpaint_handle_alpha_channel(original_alpha, mask):
 class InpainterBase(BaseModule):
 
     inpaint_by_block = True
+    # What a rectangle means to this inpainter: 'mask' repairs the masked
+    # pixels inside it, 'box' repairs the whole rectangle, as Koharu's area
+    # fills do. The drawing panel's rectangle tool and the pipeline's text
+    # blocks both read it.
+    repair_area = 'mask'
 
     def __init__(self, **params) -> None:
         super().__init__(**params)

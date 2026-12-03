@@ -6,7 +6,7 @@ import numpy as np
 
 from ballontranslator.utils.imgproc_utils import resize_keepasp, smart_resize
 
-from ..base import DEFAULT_DEVICE, DEVICE_SELECTOR, TORCH_DTYPE_MAP, BF16_SUPPORTED
+from ..base import DEFAULT_DEVICE, DEVICE_SELECTOR, TORCH_DTYPE_MAP, BF16_SUPPORTED, require_torch
 from ..textdetector import TextBlock
 from .base import InpainterBase, register_inpainter
 
@@ -17,6 +17,21 @@ try:
     import torch
 except ModuleNotFoundError:
     torch = None
+
+
+def _torch():
+    """PyTorch, fetched on first use rather than only at import.
+
+    A module is imported as soon as it is discovered, which can happen before
+    the worker's package manager has installed the ``torch`` this one declares;
+    the import is retried here so the run after the install works instead of
+    failing on a ``torch`` that was latched as missing.
+    """
+
+    global torch
+    if torch is None:
+        torch = require_torch()
+    return torch
 
 
 def torch_no_grad(func):
@@ -127,6 +142,7 @@ class AOTInpainter(InpainterBase):
 
     def inpaint_preprocess(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
+        _torch()
         img_original = np.copy(img)
         mask_original = np.copy(mask)
         mask_original[mask_original < 127] = 0
@@ -235,6 +251,7 @@ class LamaInpainterMPE(InpainterBase):
         832
         """
 
+        _torch()
         img_original = np.copy(img)
         mask_original = np.copy(mask)
         mask_original[mask_original < 127] = 0
