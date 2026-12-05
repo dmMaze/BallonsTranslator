@@ -235,6 +235,52 @@ class FontFamilyResolutionTests(unittest.TestCase):
             QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)
             window_escape.assert_called_once()
 
+    def test_leaving_picker_applies_highlighted_row_once_with_shared_labels(self) -> None:
+        from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
+
+        entries = [
+            FontEntry('Alpha', 'Alpha', 'Alpha', 'custom'),
+            FontEntry('Beta Alternate', 'Beta', 'Beta Alternate', 'custom'),
+            FontEntry('Beta', 'Beta', 'Beta', 'custom'),
+        ]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(custom_entries=entries)):
+            window = QWidget()
+            self.addCleanup(window.deleteLater)
+            self.addCleanup(window.close)
+            layout = QVBoxLayout(window)
+            combo = FontFamilyComboBox()
+            other = QLineEdit()
+            layout.addWidget(other)
+            layout.addWidget(combo)
+            combo.update_font_entries(entries)
+            window.show()
+            self.app.processEvents()
+            changes = Mock()
+            combo.param_changed.connect(changes)
+            for navigate_by_tab in (True, False):
+                with self.subTest(navigate_by_tab=navigate_by_tab):
+                    combo.set_current_family('Alpha')
+                    combo.setFocus()
+                    combo.lineEdit().selectAll()
+                    QTest.keyClicks(combo.lineEdit(), 'Bet')
+                    popup = combo.completer().popup()
+                    QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Down)
+                    QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Down)
+                    changes.assert_not_called()
+                    if navigate_by_tab:
+                        QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Tab)
+                    else:
+                        # Click outside the popup, then focus the other field.
+                        outside = popup.mapFromGlobal(other.mapToGlobal(other.rect().center()))
+                        QTest.mouseClick(popup.windowHandle(), Qt.MouseButton.LeftButton, pos=outside)
+                        QTest.mouseClick(other, Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+                    self.assertTrue(other.hasFocus())
+                    self.assertEqual(combo.count(), len(entries))
+                    self.assertIs(combo.current_entry(), entries[2])
+                    changes.assert_called_once_with('font_family', 'Beta')
+                    changes.reset_mock()
+
     def test_picker_enter_without_a_highlight_requires_an_exact_name(self) -> None:
         from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
 

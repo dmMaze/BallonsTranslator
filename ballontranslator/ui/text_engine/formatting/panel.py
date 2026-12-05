@@ -706,21 +706,17 @@ class FontFamilyModel(QAbstractListModel):
         self._entries = list(entries)
         self._rows = list(range(len(self._entries)))
         registry = getattr(shared, 'FONT_REGISTRY', None)
-        self._search_names = [
-            (
-                registry.display_family(entry, resolve=False)
-                if registry else entry.display_family
-            ).casefold()
-            for entry in self._entries
-        ]
+        self._search_names = []
         self.entry_rows = {}
         self._name_rows = {}
+        # Reserve saved names before indexing potentially overlapping labels.
         for row, entry in enumerate(self._entries):
+            label = registry.display_family(entry, resolve=False) if registry else entry.display_family
+            self._search_names.append(label.casefold())
             self.entry_rows.setdefault(id(entry), row)
-            for name in (
-                entry.canonical_family, entry.display_family,
-                entry.qt_family, *entry.aliases,
-            ):
+            self._name_rows.setdefault(entry.canonical_family, row)
+        for row, entry in enumerate(self._entries):
+            for name in (entry.display_family, entry.qt_family, *entry.aliases):
                 self._name_rows.setdefault(name, row)
         self._preview_font = QFont(font)
         if font.pointSizeF() > 0:
@@ -758,14 +754,14 @@ class FontFamilyModel(QAbstractListModel):
             self.endResetModel()
 
     def family_row(self, family: str) -> int:
-        """Find a saved font in the full list; shared names use the first row."""
+        """Restore a canonical family first, or the first matching alias."""
+        missing = len(self._entries)
+        named = self._name_rows.get(family, missing)
+        if named < missing and self._entries[named].canonical_family == family:
+            return named
         registry = getattr(shared, 'FONT_REGISTRY', None)
         entry = registry.entries_by_key.get(normalize_key(family)) if registry else None
-        missing = len(self._entries)
-        row = min(
-            self._name_rows.get(family, missing),
-            self.entry_rows.get(id(entry), missing),
-        )
+        row = min(named, self.entry_rows.get(id(entry), missing))
         return row if row < missing else -1
 
 
@@ -851,13 +847,19 @@ class FontFamilyComboBox(QComboBox):
         return super().eventFilter(watched, event)
 
     def finish_fontfamily_edit(self) -> None:
-        # A restored label can differ from its saved alias. Only a user edit
-        # or an explicit row activation should write back a family.
+        # Highlighting a completion clears QLineEdit's modified flag. The
+        # query still identifies a draft, even if Tab moves focus before Qt
+        # hides the popup. Enter keeps focus and is handled by activation.
         if (
-            self.lineedit.isModified()
+            (self._family_model.query or self.lineedit.isModified())
             and not self.view().isVisible()
-            and not self._completion_popup.isVisible()
+            and not (self._completion_popup.isVisible() and self.hasFocus())
         ):
+            highlight = self._completion_popup.currentIndex()
+            if highlight.isValid() and not self.lineedit.isModified():
+                # Two rows can share a label. Use the row Qt highlighted.
+                source = highlight.model().mapToSource(highlight)
+                self.setCurrentIndex(source.row())
             self.apply_fontfamily()
 
     def apply_fontfamily(self, selected_index: int = -1) -> None:
