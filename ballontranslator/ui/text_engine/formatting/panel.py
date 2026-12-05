@@ -837,10 +837,11 @@ class FontFamilyComboBox(QComboBox):
             elif (
                 event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and event.type() == QEvent.Type.KeyPress
-                and popup.isVisible()
-                and not popup.currentIndex().isValid()
+                and not self.view().isVisible()
+                and not (popup.isVisible() and popup.currentIndex().isValid())
             ):
-                # No highlighted row. Settle the typed name exactly once.
+                # Enter explicitly applies the displayed family to mixed text,
+                # even when the user has not edited the name or opened a popup.
                 popup.hide()
                 self.apply_fontfamily(self.currentIndex())
                 return True
@@ -862,12 +863,12 @@ class FontFamilyComboBox(QComboBox):
                 self.setCurrentIndex(source.row())
             self.apply_fontfamily()
 
-    def apply_fontfamily(self, selected_index: int = -1) -> None:
+    def apply_fontfamily(self, selected_index: int | None = None) -> None:
         ffamily = self.current_storage_family()
         if ffamily:
             # Choosing the same font again can update text with mixed fonts.
             # Do not repeat that change when editingFinished fires afterwards.
-            changed = selected_index >= 0 or ffamily != self._last_valid_family
+            changed = selected_index is not None or ffamily != self._last_valid_family
             self._last_valid_family = ffamily
             if self._family_model.query:
                 with QSignalBlocker(self):
