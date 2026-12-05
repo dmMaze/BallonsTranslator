@@ -51,7 +51,7 @@ from ballontranslator.utils.fontformat import (
     coerce_font_weight,
     font_weight_to_qt,
 )
-from ballontranslator.utils.font_registry import FontEntry
+from ballontranslator.utils.font_registry import FontEntry, normalize_key
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.font_refresh import runtime_font_refresh_supported
 from ...custom_widget import (
@@ -657,7 +657,6 @@ class FontFamilyModel(QAbstractListModel):
         self._search_names: list[str] = []
         self.entry_rows: dict[int, int] = {}
         self._name_rows: dict[str, int] = {}
-        self._face_rows: dict[int, int] = {}
         self._preview_font = QFont()
         self._preview_fonts: dict[int, QFont] = {}
         self.query = ''
@@ -687,7 +686,7 @@ class FontFamilyModel(QAbstractListModel):
                 self._search_names[row] = folded
                 # Changing the list while Qt is painting it is unsafe.
                 # Recheck all names on the next search instead.
-                self._labels_changed = True
+                self._labels_changed = bool(self.query)
             return label
         if role == Qt.ItemDataRole.FontRole:
             # Qt asks for the same font to measure and draw a row. Reuse it.
@@ -716,7 +715,6 @@ class FontFamilyModel(QAbstractListModel):
         ]
         self.entry_rows = {}
         self._name_rows = {}
-        self._face_rows = {}
         for row, entry in enumerate(self._entries):
             self.entry_rows.setdefault(id(entry), row)
             for name in (
@@ -724,8 +722,6 @@ class FontFamilyModel(QAbstractListModel):
                 entry.qt_family, *entry.aliases,
             ):
                 self._name_rows.setdefault(name, row)
-            for face in entry.faces:
-                self._face_rows.setdefault(id(face), row)
         self._preview_font = QFont(font)
         if font.pointSizeF() > 0:
             self._preview_font.setPointSizeF(font.pointSizeF() + 4)
@@ -761,15 +757,14 @@ class FontFamilyModel(QAbstractListModel):
             self._rows = rows
             self.endResetModel()
 
-    def family_row(self, family: str, weight: int | None) -> int:
+    def family_row(self, family: str) -> int:
         """Find a saved font in the full list; shared names use the first row."""
         registry = getattr(shared, 'FONT_REGISTRY', None)
-        resolved = registry.resolve_family(family, weight) if registry else None
+        entry = registry.entries_by_key.get(normalize_key(family)) if registry else None
         missing = len(self._entries)
         row = min(
             self._name_rows.get(family, missing),
-            self.entry_rows.get(id(getattr(resolved, 'entry', None)), missing),
-            self._face_rows.get(id(getattr(resolved, 'face', None)), missing),
+            self.entry_rows.get(id(entry), missing),
         )
         return row if row < missing else -1
 
@@ -798,7 +793,7 @@ class FontFamilyComboBox(QComboBox):
         self.lineedit = lineedit = QLineEdit(parent=self)
         self.setLineEdit(lineedit)
         # Let Qt finish selecting a list item before we try to accept typed text.
-        lineedit.editingFinished.connect(self.apply_fontfamily)
+        lineedit.editingFinished.connect(self.finish_fontfamily_edit)
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         lineedit.textEdited.connect(self.on_fontfamily_edited)
         completer = FontFamilyCompleter(self._family_model, self)
@@ -807,6 +802,8 @@ class FontFamilyComboBox(QComboBox):
         popup = self._completion_popup = completer.popup()
         popup.installEventFilter(self)
         lineedit.installEventFilter(self)
+        # With no completions, Qt sends keyboard shortcuts to the combo itself.
+        self.installEventFilter(self)
         # The theme is set on MainWindow. Make this popup a child of the
         # selector so it uses the same colors.
         popup.setParent(self, popup.windowFlags())
@@ -824,37 +821,46 @@ class FontFamilyComboBox(QComboBox):
         popup = getattr(self, '_completion_popup', None)
         if (
             popup is not None
-            and (watched is popup or watched is self.lineedit)
-            and popup.isVisible()
+            and (watched is popup or watched is self.lineedit or watched is self)
             and isinstance(event, QKeyEvent)
-            and event.type() == QEvent.Type.KeyPress
         ):
-            if event.key() == Qt.Key.Key_Escape:
-                # Moving the highlight puts a font name in the editor without
-                # accepting it. Restore the last accepted font so leaving this
-                # field cannot apply a choice the user cancelled.
-                with QSignalBlocker(self):
-                    self.set_current_family(self._last_valid_family)
-                return True
             if (
-                event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                and not popup.currentIndex().isValid()
-                and self.current_storage_family()
+                event.key() == Qt.Key.Key_Escape
+                and (popup.isVisible() or self.lineedit.isModified())
+                and not self.view().isVisible()
             ):
-                # Qt may send editingFinished while the popup is still open,
-                # so our handler ignores it. Close it and accept the typed name.
+                # MainWindow also binds Escape. Claim it before Qt dispatches
+                # that shortcut, then discard the draft on the actual keypress.
+                if event.type() == QEvent.Type.ShortcutOverride:
+                    event.accept()
+                    return True
+                if event.type() == QEvent.Type.KeyPress:
+                    with QSignalBlocker(self):
+                        self.set_current_family(self._last_valid_family)
+                    return True
+            elif (
+                event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.type() == QEvent.Type.KeyPress
+                and popup.isVisible()
+                and not popup.currentIndex().isValid()
+            ):
+                # No highlighted row. Settle the typed name exactly once.
                 popup.hide()
                 self.apply_fontfamily(self.currentIndex())
                 return True
         return super().eventFilter(watched, event)
 
-    def apply_fontfamily(self, selected_index: int = -1) -> None:
-        # While a popup is open, wait for an explicit choice. Qt may emit
-        # editingFinished while it is still copying a highlighted font name.
-        if selected_index < 0 and (
-            self.view().isVisible() or self._completion_popup.isVisible()
+    def finish_fontfamily_edit(self) -> None:
+        # A restored label can differ from its saved alias. Only a user edit
+        # or an explicit row activation should write back a family.
+        if (
+            self.lineedit.isModified()
+            and not self.view().isVisible()
+            and not self._completion_popup.isVisible()
         ):
-            return
+            self.apply_fontfamily()
+
+    def apply_fontfamily(self, selected_index: int = -1) -> None:
         ffamily = self.current_storage_family()
         if ffamily:
             # Choosing the same font again can update text with mixed fonts.
@@ -866,7 +872,7 @@ class FontFamilyComboBox(QComboBox):
                     self.set_current_family(ffamily)
             if changed:
                 self.param_changed.emit('font_family', ffamily)
-        elif self._last_valid_family:
+        else:
             with QSignalBlocker(self):
                 self.set_current_family(self._last_valid_family)
 
@@ -876,8 +882,10 @@ class FontFamilyComboBox(QComboBox):
         # Keep the user's search text and cursor, without applying a font.
         with QSignalBlocker(self):
             self._family_model.set_query(text)
-            self.setEditText(text)
+            if self.currentText() != text:
+                self.setEditText(text)
             self.lineedit.setCursorPosition(cursor_position)
+            self.lineedit.setModified(True)
 
     def update_font_entries(self, entries: Iterable[FontEntry]) -> None:
         """Show display names while keeping the font names used in saved projects."""
@@ -897,8 +905,7 @@ class FontFamilyComboBox(QComboBox):
         if not family:
             self.setCurrentText('')
             return
-        weight = getattr(C.active_format, 'font_weight', None)
-        index = self._family_model.family_row(family, weight)
+        index = self._family_model.family_row(family)
         if index >= 0:
             self.setCurrentIndex(index)
             self.lineEdit().setText(self.itemText(index))
@@ -918,24 +925,15 @@ class FontFamilyComboBox(QComboBox):
             return None
         return entry if isinstance(entry, FontEntry) else None
 
-    def entry_for_family(
-        self,
-        family: str,
-        weight: int | None = None,
-    ) -> FontEntry | None:
+    def entry_for_family(self, family: str) -> FontEntry | None:
         registry = getattr(shared, 'FONT_REGISTRY', None)
         if registry is None or not family:
             return None
-        resolved = registry.resolve_family(family, weight)
         entry = registry.picker_entry_for_family(family)
         # Some fonts share one row with other weights of the same family.
         # If that row is hidden, keep the original font's available weights.
-        if (
-            entry is not None
-            and entry is not resolved.entry
-            and id(entry) not in self._family_model.entry_rows
-        ):
-            return resolved.entry
+        if entry is not None and id(entry) not in self._family_model.entry_rows:
+            return registry.entries_by_key.get(normalize_key(family))
         return entry
 
     def current_storage_family(self, weight: int | None = None) -> str:
@@ -945,7 +943,7 @@ class FontFamilyComboBox(QComboBox):
         if entry is not None:
             return entry.storage_family_for_weight(weight)
         family = self.currentText().strip()
-        entry = self.entry_for_family(family, weight)
+        entry = self.entry_for_family(family)
         if entry is not None:
             return entry.storage_family_for_weight(weight)
         if (
@@ -1335,10 +1333,7 @@ class FontFormatPanel(Widget):
         weight = coerce_font_weight(int(font_format.font_weight))
         entry = self.familybox.current_entry()
         if entry is None:
-            entry = self.familybox.entry_for_family(
-                font_format.font_family,
-                int(weight),
-            )
+            entry = self.familybox.entry_for_family(font_format.font_family)
         weights = entry.weights if entry is not None else ()
         self.fontWeightBox.update_weights(weights, weight)
 
