@@ -910,8 +910,11 @@ class FontFamilyComboBox(QComboBox):
             return
         index = self._family_model.family_row(family)
         if index >= 0:
+            # An editable combo's itemText() uses EditRole, which can still
+            # hold the raw Qt family until the row is displayed.
+            label = self.itemData(index, Qt.ItemDataRole.DisplayRole)
             self.setCurrentIndex(index)
-            self.lineEdit().setText(self.itemText(index))
+            self.lineEdit().setText(label)
             return
         # Keep the saved name visible even if the font is missing or excluded.
         self.setCurrentIndex(-1)

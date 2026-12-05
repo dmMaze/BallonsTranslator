@@ -57,6 +57,13 @@ class FontFamilyResolutionTests(unittest.TestCase):
             combo = FontFamilyComboBox()
             try:
                 combo.update_font_entries(entries)
+                # Selecting a block must show its localized label even before
+                # the dropdown has ever painted the corresponding row.
+                previous_lookups = lookup.call_count
+                combo.set_current_family('Family 103')
+                self.assertEqual(combo.currentText(), 'Display Family 103')
+                self.assertEqual(combo.current_storage_family(), 'Family 103')
+                self.assertEqual(lookup.call_count, previous_lookups + 1)
                 combo.show()
                 self.app.processEvents()
                 combo.showPopup()
