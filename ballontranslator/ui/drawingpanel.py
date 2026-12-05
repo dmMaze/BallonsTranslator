@@ -12,6 +12,7 @@ import cv2
 
 from ballontranslator.utils.imgproc_utils import (
     enlarge_window,
+    qwen_inpaint_window,
     magic_wand_mask,
     magic_wand_preview_overlay,
     MagicWandFillMode,
@@ -28,6 +29,7 @@ from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLab
 from .canvas import Canvas
 from .misc import ndarray2pixmap, themed_icon_path
 from ballontranslator.utils.config import DrawPanelConfig, pcfg
+from ballontranslator.modules.inpaint import is_promptable_inpainter
 from ballontranslator.utils.llm_profiles import LLMProfile, LLM_INPAINT_KEY, profile_by_id
 from ballontranslator.utils.shared import CONFIG_COMBOBOX_SHORT, CONFIG_COMBOBOX_HEIGHT
 from ballontranslator.utils.logger import logger as LOGGER
@@ -235,7 +237,6 @@ class InpainterSelectorRow(Widget):
         prompt_label = QLabel(self.tr('Prompt override'), self.prompt_panel)
         prompt_layout.addWidget(prompt_label)
         self.prompt_edit = QPlainTextEdit(self.prompt_panel)
-        self.prompt_edit.setPlaceholderText(self.tr('Leave blank to use the selected profile’s inpainting prompt.'))
         self.prompt_edit.setFixedHeight(90)
         self.prompt_edit.textChanged.connect(self._onPromptChanged)
         prompt_layout.addWidget(self.prompt_edit)
@@ -259,7 +260,13 @@ class InpainterSelectorRow(Widget):
         text = self.menu.selectedText()
         self.tool_button.setText(text)
         self.tool_button.setToolTip(text)
-        self.prompt_panel.setVisible(self.menu.isCurrentLLM())
+        promptable = is_promptable_inpainter(pcfg.drawpanel.inpainter)
+        self.prompt_panel.setVisible(promptable)
+        if promptable:
+            hint = (self.tr('Leave blank to use the selected profile’s inpainting prompt.')
+                    if self.menu.isCurrentLLM() else self.tr('Leave blank to use the inpainter’s default prompt.'))
+            if self.prompt_edit.placeholderText() != hint:
+                self.prompt_edit.setPlaceholderText(hint)
         prompt = pcfg.drawpanel.inpaint_prompt_override
         if self.prompt_edit.toPlainText() != prompt:
             with QSignalBlocker(self.prompt_edit):
@@ -1562,14 +1569,33 @@ class DrawingPanel(Widget):
         need_inpaint = inpaint_dict['need_inpaint']
         bground_rgb = inpaint_dict['bground_rgb']
         ballon_mask = inpaint_dict['ballon_mask']
-        if (inpaint_dict['use_mask'] and pcfg.drawpanel.inpainter != LLM_INPAINT_KEY
-                and not need_inpaint and pcfg.module.check_need_inpaint):
+        inpainter = pcfg.drawpanel.inpainter
+        qwen_rectangle = not inpaint_dict['use_mask'] and inpainter == 'qwen-image-2-1-turbo'
+        flat_fill = (inpaint_dict['use_mask'] and not is_promptable_inpainter(inpainter)
+                     and not need_inpaint and pcfg.module.check_need_inpaint)
+        if qwen_rectangle or flat_fill:
+            page = self.canvas.imgtrans_proj.inpainted_array
             x1, y1, x2, y2 = inpaint_dict['inpaint_rect']
-            if not np.array_equal(img, self.canvas.imgtrans_proj.inpainted_array[y1:y2, x1:x2]):
+            if not np.array_equal(img, page[y1:y2, x1:x2]):
                 LOGGER.info('Draw inpaint result discarded: source image changed, rectangle=%s',
                             inpaint_dict['inpaint_rect'])
                 self._finish_inpaint()
                 return
+        if qwen_rectangle:
+            # Qwen redraws the entire input. Keep the selection prominent while
+            # leaving nearby artwork for registration and color matching.
+            left, top, right, bottom = qwen_inpaint_window(
+                inpaint_dict['inpaint_rect'], page.shape[1], page.shape[0],
+            )
+            window = page[top:bottom, left:right]
+            area = np.zeros(window.shape[:2], dtype=np.uint8)
+            area[y1 - top:y2 - top, x1 - left:x2 - left] = 255
+            self.runInpaint(inpaint_dict={
+                'img': window, 'mask': area, 'use_mask': True,
+                'inpaint_rect': [left, top, right, bottom],
+                'edit_rect': inpaint_dict['inpaint_rect'],
+            })
+        elif flat_fill:
             bg_pixel_value = [bground_rgb[ii] for ii in range(3)]
             balloon_areas = np.where(ballon_mask > 0)
             if len(img.shape) == 3 and img.shape[2] == 4:

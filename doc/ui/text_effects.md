@@ -201,7 +201,15 @@ Lettered draws only that item's untransformed, effect-free text over the
 Inpainted crop. None sends no image context. Failure, Stop, stale selection, or
 teardown discards the result and preserves the existing asset. Stop is
 cooperative: an in-flight provider call may finish, but its output is ignored.
-Shared transport is owned by the [LLM image requester](../modules/llm_translator.md#image-editing).
+LLM profiles use the [shared image requester](../modules/llm_translator.md#image-editing).
+Local inpainters opt into the same selector and drawing prompt editor by declaring
+`promptable_inpainter = True` as literal class metadata. They accept a request-local
+`prompt` keyword for inpainting and implement `set_stop_event(event)` and
+`generate_image(context_image, prompt)` for Image cards. The latter returns an
+RGB(A) uint8 array and accepts `None` for prompt-only generation. The Image
+worker prepares the registered module and releases its instance after generation.
+Qwen shares one pipeline per device while a Draw, page, or Image worker owns it.
+Requests take turns using that pipeline and keep their own cancellation events.
 
 ## Caches and responsive preview
 

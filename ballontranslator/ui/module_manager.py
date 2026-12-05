@@ -37,6 +37,7 @@ from ballontranslator.utils.textblock_mask import region_mask
 from ballontranslator.utils import shared
 from ballontranslator.utils.message import create_error_dialog, create_info_dialog
 from ballontranslator.utils.download_util import DownloadCancelled, sizeof_fmt
+from ballontranslator.modules.inpaint import is_promptable_inpainter
 from ballontranslator.modules.prepare_local_files import MissingDependency, ensure_module_files
 from ballontranslator.utils.py_package_manager import (
     MissingModuleRequirements,
@@ -422,13 +423,13 @@ class InpaintThread(ModuleThread):
         self.job = lambda : self._set_module(inpainter)
         self.start()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True) -> None:
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
         self.pipeline_stop_event = threading.Event()
-        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask)
+        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
         self.start()
     
-    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True) -> None:
+    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
         inpaint_dict = {}
         self.inpainting = True
         module_name = getattr(self.inpainter, 'name', type(self.inpainter).__name__)
@@ -448,6 +449,8 @@ class InpaintThread(ModuleThread):
                 # Alpha preservation and undo metadata share the actual edited area.
                 mask = np.full_like(mask, 255)
             options = {} if profile is None else {'profile': profile, 'use_mask': use_mask}
+            if prompt is not None:
+                options['prompt'] = prompt
             inpainted = self.inpainter.inpaint(img, mask, **options)
             inpaint_dict = {
                 'inpainted': inpainted,
@@ -2025,11 +2028,11 @@ class ModuleManager(QObject):
     def inpainterBusy(self):
         return self.inpaint_thread.isRunning()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect = None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, **kwargs: object) -> None:
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect = None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None, **kwargs: object) -> None:
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
-        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask)
+        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():
@@ -2344,6 +2347,14 @@ class ModuleManager(QObject):
         apply_result = request is not None and self._canvas_inpaint_source_matches(request)
         self._canvas_inpaint_request = None
         if apply_result:
+            # Validate the whole inference window above, then commit only the selection.
+            if (edit_rect := request.get('edit_rect')) is not None:
+                left, top = request['inpaint_rect'][:2]
+                x1, y1, x2, y2 = edit_rect
+                region = np.s_[y1 - top:y2 - top, x1 - left:x2 - left]
+                for key in ('img', 'inpainted', 'mask'):
+                    inpaint_dict[key] = inpaint_dict[key][region].copy()
+                inpaint_dict['inpaint_rect'] = edit_rect
             self.canvas_inpaint_finished.emit(inpaint_dict)
         else:
             reason = 'source image changed' if request is not None else 'page changed or request cancelled'
@@ -2386,9 +2397,6 @@ class ModuleManager(QObject):
                 return
             profile = profile_from_config(selected)
             profile.image_model = draw.inpaint_llm_model or profile.image_model
-            override = draw.inpaint_prompt_override.strip()
-            if override:
-                profile.image_prompt = override
         use_mask = inpaint_dict.get('use_mask', True)
         LOGGER.info('Draw inpaint submitted: inpainter=%r, backend=%r, model=%r, rectangle=%s, use_mask=%s',
                     draw.inpainter, profile.backend if profile is not None else 'native',
@@ -2404,6 +2412,12 @@ class ModuleManager(QObject):
             'profile': profile,
             'use_mask': use_mask,
         }
+        override = draw.inpaint_prompt_override.strip()
+        if override and is_promptable_inpainter(draw.inpainter):
+            if profile is None:
+                self._pending_canvas_inpaint['prompt'] = override
+            else:
+                profile.image_prompt = override
         self._continue_canvas_inpaint()
 
     def _continue_canvas_inpaint(self) -> None:

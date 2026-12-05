@@ -143,6 +143,16 @@ class DrawingInpainterTest(unittest.TestCase):
         self.assertEqual(pcfg.drawpanel.inpaint_prompt_override, '  \n ')
         self.assertEqual(self.api.image_prompt, original_prompt)
 
+    def test_qwen_rectangle_shares_the_brush_prompt_without_an_image_profile(self) -> None:
+        pcfg.module.llm_profiles = []
+        key = 'qwen-image-2-1-turbo'
+        self.panel.setInpainterOptions(['opencv-tela', key])
+        self.choose(self.rect.menu, key)
+        self.assertFalse(self.rect.prompt_panel.isHidden())
+        self.rect.prompt_edit.insertPlainText('Draw a flower.')
+        self.assertEqual(self.brush.prompt_edit.toPlainText(), 'Draw a flower.')
+        self.assertEqual(pcfg.module.inpainter, 'lama_large_512px')
+
     def test_settings_open_the_draw_module_without_changing_run_selection(self) -> None:
         self.choose(self.brush.menu, ('openai', 'image_model', 'draw-image'))
         window = SimpleNamespace(show_module_param_dialog=Mock())

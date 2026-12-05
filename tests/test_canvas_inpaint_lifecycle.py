@@ -11,7 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import numpy as np
 from PIL import Image
-from qtpy.QtCore import QCoreApplication, QEvent
+from qtpy.QtCore import QCoreApplication, QEvent, QRectF
 from qtpy.QtTest import QSignalSpy, QTest
 from qtpy.QtWidgets import QApplication, QWidget
 
@@ -255,6 +255,73 @@ class CanvasInpaintLifecycleTests(unittest.TestCase):
         snapshot = request.call_args.args[0]
         self.assertEqual(snapshot.image_prompt, 'Profile prompt.')
         self.assertEqual(snapshot.image_model, 'profile-model')
+
+    def test_qwen_uses_the_queued_prompt_then_returns_to_default_cleanup(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+
+        pcfg.drawpanel.inpainter = 'qwen-image-2-1-turbo'
+        module = QwenImageTurboInpainter()
+        self.manager.inpaint_thread.module = module
+        with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
+            module, 'generate_image', side_effect=lambda image, prompt: image.copy(),
+        ) as generate:
+            pcfg.drawpanel.inpaint_prompt_override = ' Draw a cat. '
+            self.manager.canvas_inpaint(self.request())
+            pcfg.drawpanel.inpaint_prompt_override = ''
+            self.wait_until(lambda: len(self.completed) == 1)
+            self.assertEqual(generate.call_args.args[1], 'Draw a cat.')
+            self.manager.canvas_inpaint(self.request())
+            self.wait_until(lambda: len(self.completed) == 2)
+            self.assertEqual(generate.call_args.args[1], module.get_param_value('prompt'))
+
+    def test_unmasked_qwen_rectangle_reads_context_and_only_commits_selection(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+
+        key = 'qwen-image-2-1-turbo'
+        pcfg.drawpanel.inpainter = key
+        pcfg.drawpanel.inpaint_prompt_override = ''
+        module = QwenImageTurboInpainter()
+        self.manager.inpaint_thread.module = module
+        original = np.full((72, 1000, 3), (238, 216, 117), np.uint8)
+        original[25:37, 4:20] = 48  # lettering, inset from the left-edge selection
+        self.project.inpainted_array = original.copy()
+        self.project.mask_array = np.zeros(original.shape[:2], np.uint8)
+        self.project.mask_array[0, 0] = 255
+        original_mask = self.project.mask_array.copy()
+        canvas = Canvas()
+        canvas.imgtrans_proj = self.project
+        panel = DrawingPanel(canvas, self.window)
+        panel.initDLModule(self.manager)
+        panel.setInpainterOptions([key])
+        panel.rectTool.click()
+        panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.rectPanel.autoChecker.setChecked(True)
+
+        def redraw(image, prompt):
+            # The left margin hits the page edge, the area ratio gives 16px on
+            # the right, and half the selection height limits vertical padding.
+            np.testing.assert_array_equal(image, original[8:56, :616])
+            return np.full_like(image, (230, 208, 109))  # successful cleanup with a color cast
+
+        try:
+            with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
+                module, 'generate_image', side_effect=redraw,
+            ), patch.object(canvas, 'updateLayers'):
+                panel.on_end_create_rect(QRectF(0, 20, 600, 24), 0)
+                self.wait_until(lambda: len(self.completed) == 1)
+                self.assertEqual(self.completed[0][0]['inpaint_rect'], [0, 20, 600, 44])
+                np.testing.assert_array_equal(self.project.inpainted_array, np.full_like(original, (238, 216, 117)))
+                expected_mask = original_mask.copy()
+                expected_mask[20:44, :600] = 255
+                np.testing.assert_array_equal(self.project.mask_array, expected_mask)
+                canvas.undo()
+                np.testing.assert_array_equal(self.project.inpainted_array, original)
+                np.testing.assert_array_equal(self.project.mask_array, original_mask)
+                canvas.redo()
+                np.testing.assert_array_equal(self.project.mask_array, expected_mask)
+                np.testing.assert_array_equal(self.project.inpainted_array, np.full_like(original, (238, 216, 117)))
+        finally:
+            canvas.deleteLater()
 
     def test_full_rectangle_mask_reaches_native_module_without_llm_kwargs(self) -> None:
         request = self.request()

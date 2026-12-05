@@ -91,6 +91,24 @@ MODULE_PARAM_CATALOG = {
     ('inpainter', 'lama_mpe', 'inpaint_size', 'display_name'): {
         "source": 'Inpaint Size', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Inpaint Size'),
     },
+    ('inpainter', 'qwen-image-2-1-turbo', 'device', 'display_name'): {
+        "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'low vram mode', 'description'): {
+        "source": 'Offload pipeline components to CPU between stages to reduce GPU memory use.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Offload pipeline components to CPU between stages to reduce GPU memory use.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'low vram mode', 'display_name'): {
+        "source": 'Low VRAM Mode', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Low VRAM Mode'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'prompt', 'display_name'): {
+        "source": 'prompt', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'prompt'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'wide color correction', 'description'): {
+        "source": 'Match text cleanup to a wider area of surrounding artwork.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Match text cleanup to a wider area of surrounding artwork.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'wide color correction', 'display_name'): {
+        "source": 'Wide Color Correction', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Wide Color Correction'),
+    },
     ('ocr', 'LLMOCR', '', 'description'): {
         "source": 'OCR using the selected vision-capable LLM profile.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'OCR using the selected vision-capable LLM profile.'),
     },

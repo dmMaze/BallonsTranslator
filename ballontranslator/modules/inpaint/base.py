@@ -1,13 +1,16 @@
+import sys
+
 import numpy as np
 import cv2
 from typing import List
 
+from ballontranslator.utils.llm_profiles import LLM_INPAINT_KEY
 from ballontranslator.utils.registry import Registry
 from ballontranslator.utils.textblock_mask import extract_ballon_mask
 from ballontranslator.utils.imgproc_utils import enlarge_window, rotate_polygons, xywh2xyxypoly
 from ballontranslator.utils.config import pcfg
 
-from ..base import BaseModule, soft_empty_cache, require_torch
+from ..base import BaseModule, soft_empty_cache
 from ..textdetector import TextBlock
 
 INPAINTERS = Registry('inpainters')
@@ -71,7 +74,17 @@ def inpaint_handle_alpha_channel(original_alpha, mask):
 
     return result_alpha
 
+
+def is_promptable_inpainter(key: str, *, local_only: bool = False) -> bool:
+    """Read the capability from either the lazy spec or its resolved class."""
+    if local_only and key == LLM_INPAINT_KEY:
+        return False
+    return bool(getattr(INPAINTERS.module_dict.get(key), 'promptable_inpainter', False))
+
+
 class InpainterBase(BaseModule):
+
+    promptable_inpainter = False
 
     inpaint_by_block = True
 
@@ -87,38 +100,30 @@ class InpainterBase(BaseModule):
         '''
         handle cuda out of memory
         '''
-        def is_cuda_oom(exc):
-            try:
-                torch = require_torch()
-            except ModuleNotFoundError:
-                return False
+        def is_cuda_oom(exc: Exception) -> bool:
+            # An optional backend cannot have raised a torch OOM before importing torch.
+            torch = sys.modules.get('torch')
             return hasattr(torch, 'cuda') and isinstance(exc, torch.cuda.OutOfMemoryError)
 
         try:
             return self._inpaint(img, mask, textblock_list, **kwargs)
-        except Exception as e:
-            if is_cuda_oom(e):
-                soft_empty_cache()
-                try:
-                    return self._inpaint(img, mask, textblock_list, **kwargs)
-                except Exception as ee:
-                    if is_cuda_oom(ee):
-                        self.logger.warning(f'CUDA out of memory while calling {self.name}, fall back to cpu...\n\
-                                            if running into it frequently, consider lowering the inpaint_size')
-                        original_device = None
-                        if self.params is not None and 'device' in self.params:
-                            original_device = self.get_param_value('device')
-                        self.moveToDevice('cpu')
-                        inpainted = self._inpaint(img, mask, textblock_list, **kwargs)
-                        precision = None
-                        if hasattr(self, 'precision'):
-                            precision = self.precision
-                        if original_device is not None:
-                            self.moveToDevice(original_device, precision)
-
-                        return inpainted
-            else:
-                raise e
+        except Exception as error:
+            if not is_cuda_oom(error):
+                raise
+        # Leave the handler first: its traceback can retain the failed GPU tensors.
+        soft_empty_cache()
+        try:
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        except Exception as error:
+            if not is_cuda_oom(error) or not self.params or 'device' not in self.params:
+                raise
+        original_device = self.get_param_value('device')
+        self.logger.warning(f'CUDA out of memory while calling {self.name}, retrying on CPU.')
+        try:
+            self.moveToDevice('cpu')
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        finally:
+            self.moveToDevice(original_device, getattr(self, 'precision', None))
 
     def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None, check_need_inpaint: bool = False, **kwargs: object) -> np.ndarray:
         """Preserve crop and alpha handling for request-specific module options.
@@ -207,5 +212,5 @@ class InpainterBase(BaseModule):
     def _inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None, **kwargs: object) -> np.ndarray:
         raise NotImplementedError
     
-    def moveToDevice(self, device: str, precision: str = None):
-        raise not NotImplementedError
+    def moveToDevice(self, device: str, precision: str = None) -> None:
+        raise NotImplementedError

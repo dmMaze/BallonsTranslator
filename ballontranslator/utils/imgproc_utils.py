@@ -1,7 +1,8 @@
 import numpy as np
 import cv2
 import random
-from typing import List, Optional, Tuple, Union
+from math import sqrt
+from typing import List, Optional, Sequence, Tuple, Union
 
 def smart_resize(src: np.ndarray, target_size, upscale_interpolation=cv2.INTER_LINEAR, downscale_interpolation=cv2.INTER_AREA):
     h, w = src.shape[:2]
@@ -195,6 +196,22 @@ def enlarge_window(rect, im_w, im_h, ratio=2.5, aspect_ratio=1.0) -> List:
     rect[::2] = np.clip(rect[::2], 0, im_w)
     rect[1::2] = np.clip(rect[1::2], 0, im_h)
     return rect.tolist()
+
+def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int) -> List[int]:
+    """Keep local artwork around the edit while limiting each margin to half its side and 256 px.
+
+    >>> qwen_inpaint_window([351, 322, 617, 708], 2297, 3123)
+    [259, 230, 709, 800]
+    """
+    x1, y1, x2, y2 = rect
+    width, height = x2 - x1, y2 - y1
+    if width <= 0 or height <= 0:
+        return [0, 0, 0, 0]
+    # Solve (width + 2p) * (height + 2p) = 2.5 * width * height.
+    span = width + height
+    padding = round((sqrt(span * span + 6 * width * height) - span) / 4)
+    dx, dy = min(padding, width // 2, 256), min(padding, height // 2, 256)
+    return [max(0, x1 - dx), max(0, y1 - dy), min(im_w, x2 + dx), min(im_h, y2 + dy)]
 
 def draw_connected_labels(num_labels, labels, stats, centroids, names="draw_connected_labels", skip_background=True):
     labdraw = np.zeros((labels.shape[0], labels.shape[1], 3), dtype=np.uint8)

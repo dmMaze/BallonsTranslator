@@ -376,6 +376,9 @@ def require_torch():
         return _TORCH
     try:
         import torch
+        if torch.version.hip:
+            # Interactive crops change shape frequently; avoid benchmarking new convolutions.
+            os.environ.setdefault('MIOPEN_FIND_MODE', '2')
         enable_zluda_config()
     except ModuleNotFoundError as e:
         _TORCH_CHECKED = True

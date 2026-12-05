@@ -1,0 +1,377 @@
+"""Prompted comic cleanup using Qwen-Image 2.1 Turbo."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterator
+from copy import deepcopy
+from pathlib import Path
+from threading import Event, Lock
+from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from .base import InpainterBase, register_inpainter
+from ..base import DEVICE_SELECTOR
+from ..exceptions import LLMRequestStopped
+from ballontranslator.utils.imgproc_utils import qwen_inpaint_window
+from ballontranslator.utils.textblock import TextBlock
+
+
+if TYPE_CHECKING:
+    from diffusers import QwenImage21Pipeline
+
+
+MODEL_DIR = 'data/models/qwen-image-2.1-turbo'
+DEFAULT_PROMPT = (
+    'Remove all the text, including dialogue, sound effects, and handwritten notes. '
+    'Leave speech bubbles empty and keep everything else exactly the same.'
+)
+
+
+def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None) -> Iterator[tuple[tuple[slice, slice], np.ndarray]]:
+    """Group nearby lettering with context and assign each component to one window.
+
+    >>> mask = np.eye(4, dtype=np.uint8)
+    >>> int(sum(owned.sum() for _, owned in _edit_windows(mask, None)))
+    4
+    """
+    h, w = mask.shape
+    if not blocks:
+        # A drawn rectangle is already one component. Avoid a window-sized
+        # integer label map and membership scan just to recover its mask.
+        x, y, width, height = cv2.boundingRect(mask)
+        if not width:
+            return
+        if cv2.countNonZero(mask[y:y + height, x:x + width]) == width * height:
+            left, top, right, bottom = qwen_inpaint_window((x, y, x + width, y + height), w, h)
+            region = np.s_[top:bottom, left:right]
+            yield region, mask[region] != 0
+            return
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    remaining = set(range(1, count))
+    groups = []
+    # Group glyphs within each supplied block before merging context windows.
+    for block in blocks or ():
+        left, top, right, bottom = map(int, block.xyxy)
+        crop = labels[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+        members = remaining.intersection(np.unique(crop))
+        if members:
+            remaining.difference_update(members)
+            groups.append(sorted(members))
+    groups.extend([label] for label in sorted(remaining))
+    merged = []
+    for members in groups:
+        left, top, width, height = stats[members, :4].T
+        bounds = (int(left.min()), int(top.min()), int((left + width).max()), int((top + height).max()))
+        x, y, r, b = qwen_inpaint_window(bounds, w, h)
+        i = 0
+        while i < len(merged):
+            xx, yy, rr, bb, others = merged[i]
+            union = min(x, xx), min(y, yy), max(r, rr), max(b, bb)
+            area = (union[2] - union[0]) * (union[3] - union[1])
+            if x < rr and xx < r and y < bb and yy < b and area <= 1024**2:
+                x, y, r, b = union
+                members.extend(others)
+                merged.pop(i)
+                i = 0
+            else:
+                i += 1
+        merged.append((x, y, r, b, members))
+    for x, y, r, b, members in merged:
+        yield np.s_[y:b, x:r], np.isin(labels[y:b, x:r], members)
+
+
+def _match_cleanup_colors(original: np.ndarray, edited: np.ndarray, kept: np.ndarray,
+                          wide: bool = False) -> np.ndarray:
+    """Fit color drift on retained artwork and spread local residuals across the seam.
+
+    >>> paper = np.full((16, 16, 3), 125, dtype=np.uint8)
+    >>> _match_cleanup_colors(paper, paper - 8, np.ones((16, 16), np.uint8))[8, 8].tolist()
+    [125.0, 125.0, 125.0]
+    """
+    if wide:
+        # The wider fit takes its reference at least eight pixels away from the edit.
+        kept = cv2.erode(kept, np.ones((17, 17), np.uint8))
+    edited = edited.astype(np.float32)
+    difference = original - edited
+    samples = (kept != 0) & (np.abs(difference).max(axis=2) <= 32)
+    if not samples.any():
+        return edited
+
+    colors = edited[samples].astype(np.float64)
+    if wide:
+        # PR #1409 regularizes the full affine RGB transform towards identity.
+        features = np.column_stack((colors, np.ones(len(colors))))
+        normal = features.T @ features
+        ridge = 1e-4 * normal.trace() / 4
+        target = features.T @ original[samples] + ridge * np.eye(4, 3)
+        transform = np.linalg.solve(normal + ridge * np.eye(4), target)
+        matched = np.clip(np.floor(edited @ transform[:3] + transform[3] + 0.5), 0, 255).astype(np.float32)
+        sigma, min_weight, border = 24, 0.001, cv2.BORDER_REPLICATE
+    else:
+        # Centering handles flat balloons. Bound extrapolation for colors seen
+        # only inside the selection.
+        residuals = difference[samples].astype(np.float64)
+        center = colors.mean(axis=0)
+        offset = residuals.mean(axis=0)
+        colors -= center
+        covariance = colors.T @ colors
+        ridge = max(1.0, 1e-4 * covariance.trace())
+        slopes = np.linalg.solve(covariance + ridge * np.eye(3), colors.T @ (residuals - offset))
+        shift = (edited - center.astype(np.float32)) @ slopes.astype(np.float32) + offset.astype(np.float32)
+        matched = edited + np.clip(shift, -32, 32)
+        sigma, min_weight, border = 12, 0.03, cv2.BORDER_DEFAULT
+
+    # Extend small remaining differences from the nearest surrounding artwork.
+    # Far inside the edit the samples have negligible weight; keep the global fit.
+    weights = cv2.GaussianBlur(samples.astype(np.float32), (0, 0), sigma, borderType=border)
+    residual = cv2.GaussianBlur((original - matched) * samples[..., None], (0, 0), sigma, borderType=border)
+    local = residual / np.maximum(weights[..., None], min_weight)
+    if wide:
+        # The wide fit is rounded before spreading its residual. Round the
+        # residual in double precision as well to preserve half-level ties.
+        local = np.floor(local.astype(np.float64) + 0.5)
+    return np.clip(matched + local, 0, 255)
+
+
+def _align_at_mask_edge(original: np.ndarray, edited: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Align the redraw using retained artwork within four pixels of the seam.
+
+    >>> flat = np.zeros((16, 16, 3), np.uint8)
+    >>> _align_at_mask_edge(flat, flat, np.eye(16, dtype=np.uint8)) is flat
+    True
+    """
+    # OpenCV remap/warpAffine use signed 16-bit coordinates. Very long comic
+    # strips can still be color-matched and feathered at their original size.
+    if max(mask.shape) >= np.iinfo(np.int16).max:
+        return edited
+    ring = cv2.dilate(mask, np.ones((9, 9), np.uint8)) - mask
+    y, x = np.nonzero(ring)
+    if len(y) < 16:
+        return edited
+    # Bound the translation search even on a page full of disconnected glyphs.
+    stride = (len(y) + 4095) // 4096
+    y, x = y[::stride], x[::stride]
+    reference = cv2.cvtColor(original, cv2.COLOR_RGB2GRAY)[y, x].astype(np.float32)
+    if reference.std() < 4:
+        return edited
+
+    gray = cv2.cvtColor(edited, cv2.COLOR_RGB2GRAY)
+    baseline = np.abs(gray[y, x] - reference).mean()
+    if baseline == 0:
+        return edited
+    offsets = np.arange(-4, 5)[:, None]
+    rows = np.clip(y + offsets, 0, gray.shape[0] - 1)
+    cols = np.clip(x + offsets, 0, gray.shape[1] - 1)
+    errors = np.array([[np.abs(gray[row, col] - reference).mean() for col in cols] for row in rows])
+    # Prefer the smallest shift when e.g. a vertical line cannot resolve motion along it.
+    iy, ix = min(zip(*np.where(errors == errors.min())), key=lambda p: (p[0] - 4)**2 + (p[1] - 4)**2)
+
+    def subpixel(profile: np.ndarray, index: int) -> float:
+        shift = float(index - 4)
+        if profile[index] > 0 and 0 < index < len(profile) - 1:
+            left, middle, right = profile[index - 1:index + 2]
+            curvature = left + right - 2 * middle
+            if curvature > 0:
+                shift += float(np.clip(0.5 * (left - right) / curvature, -0.5, 0.5))
+        return shift
+
+    dx, dy = subpixel(errors[iy], ix), subpixel(errors[:, ix], iy)
+    # Verify the actual fractional shift before resampling the RGB artwork.
+    samples = cv2.remap(gray, (x + dx).astype(np.float32)[:, None], (y + dy).astype(np.float32)[:, None],
+                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if np.abs(samples[:, 0] - reference).mean() >= 0.9 * baseline:
+        return edited
+    motion = np.float32([[1, 0, -dx], [0, 1, -dy]])
+    return cv2.warpAffine(edited, motion, gray.shape[::-1], borderMode=cv2.BORDER_REPLICATE)
+
+
+def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
+               cleanup: bool, *, wide: bool = False) -> np.ndarray:
+    """Align and color-match against retained artwork, then feather within the edit."""
+    if masked.all():
+        return edited
+    mask = masked.astype(np.uint8)
+    edited = _align_at_mask_edge(original, edited, mask)
+    if cleanup:
+        edited = _match_cleanup_colors(original, edited, 1 - mask, wide)
+    # Feather inward so neighboring artwork stays exact. Normalize the Gaussian
+    # ramp by its local peak so even a one-pixel stroke can receive the full edit.
+    distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    # A stroke may fill the crop's entire short axis, leaving only its ends as
+    # distance references. Its inferred thickness cannot exceed the crop itself.
+    np.minimum(distance, min(mask.shape), out=distance)
+    coverage = 1 - np.exp(-0.5 * np.square(distance / 1.5))
+    peak = cv2.dilate(coverage, np.ones((7, 7), np.uint8))
+    alpha = coverage / np.maximum(peak, 1e-6)
+    return np.rint(original + alpha[..., None] * (edited.astype(np.float32) - original)).astype(np.uint8)
+
+
+class _QwenRuntime:
+    """One set of weights and mutable Diffusers hooks for each active device."""
+
+    def __init__(self, device: str, pipeline: QwenImage21Pipeline) -> None:
+        self.device = device
+        self.pipeline = pipeline
+        self.lock = Lock()
+        self.offload: bool | None = None
+
+    def place(self, low_vram: bool) -> None:
+        offload = low_vram and self.device.split(':')[0] in {'cuda', 'mps', 'xpu'}
+        if self.offload == offload:
+            return
+        self.offload = None  # Allow a retry after a partial transfer.
+        if offload:
+            self.pipeline.enable_model_cpu_offload(device=self.device)
+        else:
+            self.pipeline.remove_all_hooks()
+            self.pipeline.to(self.device)
+        self.offload = offload
+
+
+# Draw and Image have independent prompts and stop events. Only live module
+# instances own weights, so closing the last owner still releases the pipeline.
+_runtimes: WeakValueDictionary[str, _QwenRuntime] = WeakValueDictionary()
+_load_lock = Lock()
+
+
+@register_inpainter('qwen-image-2-1-turbo')
+class QwenImageTurboInpainter(InpainterBase):
+    """Generate Image effects and redraw masked artwork with the local Turbo pipeline.
+
+    >>> QwenImageTurboInpainter.promptable_inpainter
+    True
+    """
+
+    promptable_inpainter = True
+    inpaint_by_block = False
+    dependencies = ['torch', 'torchvision', 'diffusers>=0.41.0', 'transformers>=5.17,<6',
+                    'gguf>=0.18', 'safetensors', 'accelerate>=1.0']
+    params = {
+        'device': DEVICE_SELECTOR(),
+        'prompt': {'value': DEFAULT_PROMPT},
+        'wide color correction': {
+            'type': 'checkbox', 'value': False, 'display_name': 'Wide Color Correction',
+            'description': 'Match text cleanup to a wider area of surrounding artwork.',
+        },
+        'low vram mode': {
+            'type': 'checkbox', 'value': True, 'display_name': 'Low VRAM Mode',
+            'description': 'Offload pipeline components to CPU between stages to reduce GPU memory use.',
+        },
+    }
+    _load_model_keys = {'_runtime'}
+    download_file_list = [
+        {'url': 'https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/bd53e520a64472adaff780da0b2f2d7eb1605e30/qwen-image-2.1-turbo-Q4_K_M.gguf',
+         'files': MODEL_DIR + '/qwen-image-2.1-turbo-Q4_K_M.gguf'},
+        {'url': 'https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors',
+         'files': MODEL_DIR + '/qwen_image_2.1_vae_bf16.safetensors'},
+        {'url': 'https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/',
+         'files': ['Qwen3VL-8B-Instruct-Q4_K_M.gguf', 'mmproj-Qwen3VL-8B-Instruct-F16.gguf'],
+         'concatenate_url_filename': 1, 'save_dir': MODEL_DIR},
+        {'url': 'https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/resolve/fc13ba1986fcb905854dc8de2f52eee395f49b5b/',
+         'files': ['model_index.json', 'scheduler/scheduler_config.json', 'text_encoder/config.json',
+                   'transformer/config.json', 'vae/config.json', 'processor/tokenizer.json',
+                   'processor/tokenizer_config.json', 'processor/chat_template.jinja',
+                   'processor/processor_config.json'],
+         'concatenate_url_filename': 1, 'save_dir': MODEL_DIR},
+    ]
+
+    def __init__(self, **params) -> None:
+        self.params = deepcopy(type(self).params)
+        super().__init__(**params)
+        self.device = self.get_param_value('device')
+        self.stop_event: Event | None = None
+        self._runtime: _QwenRuntime | None = None
+
+    def _load_model(self) -> None:
+        from .qwen_image_weights import load_pipeline
+
+        device = self.device
+        with _load_lock:
+            runtime = _runtimes.get(device)
+            if runtime is None:
+                runtime = _QwenRuntime(device, load_pipeline(Path(MODEL_DIR), device))
+                runtime.place(self.low_vram_mode)
+                _runtimes[device] = runtime
+            self._runtime = runtime
+
+    def set_stop_event(self, event: Event) -> None:
+        self.stop_event = event
+
+    def _check_stop(self) -> None:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise LLMRequestStopped()
+
+    def generate_image(self, image: np.ndarray | None, prompt: str) -> np.ndarray:
+        """Run a single edit, or text-to-image when an Image card has no context."""
+        self._check_stop()
+        if self._runtime is not None and self._runtime.device != self.device:
+            # The new device can require a different checkpoint dtype.
+            self.unload_model(empty_cache=True)
+        if self._runtime is None:
+            self.load_model()
+        runtime = self._runtime
+        self._check_stop()
+        source = None if image is None else Image.fromarray(image)
+        side = 1024
+        if source is not None:
+            # Thin selections may otherwise round one side to zero on the 32px grid.
+            w, h = source.size
+            pad_w = max(32, w, math.ceil(h / 1024)) - w
+            pad_h = max(32, h, math.ceil(w / 1024)) - h
+            if pad_w or pad_h:
+                source = Image.fromarray(np.pad(image, ((0, pad_h), (0, pad_w), (0, 0)), mode='edge'))
+            side = min(1024, round(math.sqrt(source.width * source.height)))
+
+        def on_step_end(pipe, step, timestep, tensors):
+            self._check_stop()
+            return tensors
+
+        # An Image card can queue behind a page edit and still stop independently.
+        while not runtime.lock.acquire(timeout=0.1):
+            self._check_stop()
+        try:
+            self._check_stop()
+            runtime.place(self.low_vram_mode)
+            try:
+                result = runtime.pipeline(
+                    image=source, prompt=prompt, output_resolution=side,
+                    callback_on_step_end=on_step_end,
+                ).images[0]
+            except Exception:
+                # An interrupted step bypasses Diffusers' normal end-of-call offload.
+                runtime.pipeline.maybe_free_model_hooks()
+                raise
+        finally:
+            runtime.lock.release()
+        self._check_stop()
+        if source is not None:
+            if result.size != source.size:
+                result = result.resize(source.size, Image.Resampling.LANCZOS)
+            if pad_w or pad_h:
+                result = result.crop((0, 0, w, h))
+        return np.array(result)
+
+    def _inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: list[TextBlock] | None = None,
+                 *, prompt: str | None = None) -> np.ndarray:
+        result = img.copy()
+        instruction = prompt or self.get_param_value('prompt') or DEFAULT_PROMPT
+        cleanup = instruction.strip() == DEFAULT_PROMPT
+        wide = self.get_param_value('wide color correction')
+        for region, owned in _edit_windows((mask > 127).view(np.uint8), textblock_list):
+            window = result[region]
+            edited = self.generate_image(window, instruction)[..., :3]
+            result[region] = _composite(window, edited, owned, cleanup=cleanup, wide=wide)
+        return result
+
+    def moveToDevice(self, device: str, precision: str | None = None) -> None:
+        self.device = device
+
+    def updateParam(self, param_key: str, param_content: object) -> None:
+        super().updateParam(param_key, param_content)
+        if param_key == 'device':
+            self.moveToDevice(self.get_param_value('device'))

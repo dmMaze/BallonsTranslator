@@ -448,7 +448,7 @@ class Flux2Klein(InpainterBase):
             }
         ]
 
-    _load_model_keys = {'pipeline'}
+    _load_model_keys = {'pipeline', 'prompt_embeds'}
 
     def __init__(self, **params) -> None:
         super().__init__(**params)
@@ -516,10 +516,12 @@ class Flux2Klein(InpainterBase):
         
         return img_inpainted
     
-    def updateParam(self, param_key: str, param_content):
-        super().updateParam(param_key, param_content)
+    def moveToDevice(self, device: str, precision: str = None) -> None:
+        if self.all_model_loaded():
+            self.pipeline.to(device=device)
+            self.prompt_embeds = self.prompt_embeds.to(device=device)
 
-        if hasattr(self, 'pipeline'):
-            if param_key == 'device':
-                param_device = self.get_param_value('device')
-                self.pipeline.to(device=param_device)
+    def updateParam(self, param_key: str, param_content) -> None:
+        super().updateParam(param_key, param_content)
+        if param_key == 'device':
+            self.moveToDevice(self.get_param_value('device'))

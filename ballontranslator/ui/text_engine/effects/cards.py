@@ -44,6 +44,7 @@ from qtpy.QtWidgets import (
 )
 
 from ballontranslator.utils.config import pcfg
+from ballontranslator.modules.inpaint import INPAINTERS, is_promptable_inpainter
 from ballontranslator.utils.llm_profiles import profile_by_id
 from ballontranslator.utils.text_alpha_mask import (
     ALPHA_BRUSH_MAX_DIAMETER,
@@ -2422,7 +2423,7 @@ class RasterAssetField(QLineEdit):
 
 
 class ImageGenerationModelSelector(QToolButton):
-    """Card-local image-capable LLM profile/model menu."""
+    """Image-capable LLM profiles and registered local promptable inpainters."""
 
     selection_changed = Signal(str, str)
     popup_active_changed = Signal(bool)
@@ -2484,6 +2485,8 @@ class ImageGenerationModelSelector(QToolButton):
         self._sync_text()
 
     def has_available_selection(self) -> bool:
+        if self.backend == 'inpainter':
+            return is_promptable_inpainter(self.model, local_only=True)
         if self.backend != 'llm' or not self.model.strip():
             return False
         profile = profile_by_id(pcfg.module.llm_profiles, self.profile_id)
@@ -2491,7 +2494,10 @@ class ImageGenerationModelSelector(QToolButton):
 
     def _sync_text(self) -> None:
         profile = profile_by_id(pcfg.module.llm_profiles, self.profile_id)
-        if self.backend != 'llm':
+        if self.backend == 'inpainter':
+            text = (self.model if self.has_available_selection()
+                    else self.tr('Missing: {name}').format(name=self.model))
+        elif self.backend != 'llm':
             text = self.tr('Unavailable: {backend}').format(
                 backend=self.backend
             )
@@ -2504,7 +2510,7 @@ class ImageGenerationModelSelector(QToolButton):
         elif profile is not None:
             text = profile.name or profile.id
         else:
-            text = self.tr('No Models')
+            text = self.tr('Select a model')
         self.setText(text)
         self.setToolTip(text)
 
@@ -2533,7 +2539,6 @@ class ImageGenerationModelSelector(QToolButton):
             action = QAction(self.tr('No image profiles'), self.menu)
             action.setEnabled(False)
             self.menu.addAction(action)
-            return
         for profile in profiles:
             profile_menu = _bottom_submenu(
                 profile.name or profile.id, self.menu
@@ -2572,14 +2577,27 @@ class ImageGenerationModelSelector(QToolButton):
                 action.setEnabled(False)
                 profile_menu.addAction(action)
 
+        local_models = [name for name in INPAINTERS.module_dict
+                        if is_promptable_inpainter(name, local_only=True)]
+        if local_models:
+            _add_bottom_menu_section(self.menu, self.tr('Inpainter'), color=LLM_MODALITY_IMAGE_COLOR)
+            for name in local_models:
+                _add_bottom_menu_action(
+                    self.menu, name, self.backend == 'inpainter' and self.model == name,
+                    name, self._select_action,
+                )
+
     def _select_action(self, _checked: bool = False) -> None:
         action = self.sender()
         if not isinstance(action, QAction):
             return
-        profile_id, model = action.data()
-        self.backend = 'llm'
-        self.profile_id = str(profile_id)
-        self.model = str(model)
+        selection = action.data()
+        if isinstance(selection, str):
+            self.backend = 'inpainter'
+            self.profile_id, self.model = '', selection
+        else:
+            self.backend = 'llm'
+            self.profile_id, self.model = selection
         self._sync_text()
         self.selection_changed.emit(self.profile_id, self.model)
 
@@ -3032,7 +3050,7 @@ class ImageEffectCard(_EffectCard):
     def _on_model_changed(self, profile_id: str, model: str) -> None:
         self._generation_draft = replace(
             self._generation_draft,
-            backend='llm',
+            backend=self.model_selector.backend,
             profile_id=profile_id,
             model=model,
         )

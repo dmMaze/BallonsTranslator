@@ -2,6 +2,7 @@
 
 import math
 import threading
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Optional
 
@@ -9,6 +10,8 @@ import numpy as np
 from PIL import Image
 from qtpy.QtCore import QCoreApplication, QObject, Qt, Signal, Slot
 
+from ballontranslator.modules.inpaint import INPAINTERS, is_promptable_inpainter
+from ballontranslator.modules.prepare_local_files import ensure_module_files
 from ballontranslator.modules.exceptions import LLMRequestStopped
 from ballontranslator.modules.llm_image import (
     LLMImageRequester,
@@ -95,9 +98,37 @@ class LLMImageGenerationBackend(ImageGenerationBackend):
         self.requester.close()
 
 
+class InpainterImageGenerationBackend(ImageGenerationBackend):
+    """Prepare a local inpainter in the Image worker, with card-local settings."""
+
+    backend_id = 'inpainter'
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.params = deepcopy(pcfg.module.inpainter_params.get(name) or {})
+        self.module = None
+
+    def generate(self, request: ImageGenerationRequest, stop_event: threading.Event) -> np.ndarray:
+        spec = INPAINTERS.get_spec(self.name)
+        if not ensure_module_files(spec, cancel_event=stop_event):
+            raise RuntimeError(f'Failed to prepare inpainter {self.name}')
+        if stop_event.is_set():
+            raise LLMRequestStopped()
+        self.module = INPAINTERS.resolve_module(self.name)(**self.params)
+        self.module.set_stop_event(stop_event)
+        return self.module.generate_image(request.context_image, request.recipe.prompt)
+
+    def close(self) -> None:
+        if self.module is not None:
+            self.module.unload_model()
+            self.module = None
+
+
 def create_image_generation_backend(
     recipe: ImageGenerationRecipe,
 ) -> ImageGenerationBackend:
+    if recipe.backend == 'inpainter' and is_promptable_inpainter(recipe.model, local_only=True):
+        return InpainterImageGenerationBackend(recipe.model)
     if recipe.backend != 'llm':
         raise ImageGenerationBackendUnavailable(
             QCoreApplication.translate(
