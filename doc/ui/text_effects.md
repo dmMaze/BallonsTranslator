@@ -153,9 +153,10 @@ and preserve valid siblings and unknown optional data. In particular:
 - Serialization keeps the typed stack authoritative and writes only the
   compatibility views still required by older readers.
 
-Run formatting preserves the same ownership. A Run Stroke override inserts or
-updates the primary Stroke without replacing sibling effects or unrelated
-Stroke parameters.
+In full and render-only runs, global Effect applies the entire stack once.
+Otherwise, setting either Stroke Size or Stroke Color to global copies all
+global Stroke cards, preserving the block's other effects and overall opacity.
+With both stroke settings automatic, OCR retains its usual stroke handling.
 
 ## Preview, commit, and selection
 

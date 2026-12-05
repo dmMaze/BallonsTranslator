@@ -1392,31 +1392,6 @@ def primary_stroke(stack: TextEffectStack) -> Optional[StrokeEffect]:
     )
 
 
-def generated_effect_insertion_index(
-    effects: Sequence[TextEffect],
-) -> int:
-    """Insert after movable values and before only trailing structural state.
-
-    Legacy stacks may retain Text Fill/Hollow in the middle, but their raw
-    position must not change the projected movable order.
-
-    >>> generated_effect_insertion_index((
-    ...     FilterEffect('builtin:noise'), TextFillEffect(), GlowEffect()
-    ... ))
-    3
-    >>> generated_effect_insertion_index((
-    ...     FilterEffect('builtin:noise'), GlowEffect(), TextFillEffect()
-    ... ))
-    2
-    """
-    insertion = len(effects)
-    while insertion > 0 and isinstance(
-        effects[insertion - 1], (HollowEffect, TextFillEffect, SyntheticBoldEffect)
-    ):
-        insertion -= 1
-    return insertion
-
-
 def ensure_primary_stroke(stack: TextEffectStack) -> TextEffectStack:
     """Return ``stack`` with an applied-last primary Stroke when absent."""
     if not isinstance(stack, TextEffectStack):
@@ -1446,45 +1421,31 @@ def with_primary_stroke(
     return replace(ensured, effects=tuple(effects))
 
 
-def with_non_stroke_effects(
-    stack: TextEffectStack, source: TextEffectStack
+def with_stroke_effects(
+    stack: TextEffectStack, strokes: Tuple[StrokeEffect, ...]
 ) -> TextEffectStack:
-    """Copy non-Stroke style state while retaining every target Stroke.
+    """Replace Stroke cards in order, preserving the block's other layers.
 
-    Source non-Stroke and target Stroke order are each preserved. Strokes land
-    after existing movable values and before only trailing structural state,
-    without trusting raw legacy Text Fill/Hollow positions.
+    Extra strokes follow the last existing Stroke. With no existing Stroke,
+    insert at the top, as for an individual primary-stroke override.
 
-    >>> target = TextEffectStack(effects=(StrokeEffect(width=0.4),))
-    >>> source = TextEffectStack(overall_opacity=0.6)
-    >>> with_non_stroke_effects(target, source).effects == target.effects
-    True
+    >>> with_stroke_effects(TextEffectStack(), (StrokeEffect(width=0.4),))[0].width
+    0.4
     """
-    if not isinstance(stack, TextEffectStack) or not isinstance(
-        source, TextEffectStack
-    ):
-        raise TypeError('with_non_stroke_effects requires TextEffectStack')
-    target_strokes = tuple(
-        effect for effect in stack.effects if isinstance(effect, StrokeEffect)
-    )
-    source_non_strokes = [
-        effect
-        for effect in source.effects
-        if not isinstance(effect, StrokeEffect)
-    ]
-    insertion = generated_effect_insertion_index(source_non_strokes)
-    effects = list(source_non_strokes)
-    effects[insertion:insertion] = target_strokes
-    if (
-        stack.overall_opacity == source.overall_opacity
-        and stack.effects == tuple(effects)
-    ):
-        return stack
-    return replace(
-        stack,
-        overall_opacity=source.overall_opacity,
-        effects=tuple(effects),
-    )
+    remaining = iter(strokes)
+    effects = []
+    insertion = 0
+    for effect in stack:
+        if isinstance(effect, StrokeEffect):
+            stroke = next(remaining, None)
+            if stroke is not None:
+                effects.append(stroke)
+            insertion = len(effects)
+        else:
+            effects.append(effect)
+    effects[insertion:insertion] = remaining
+    updated = tuple(effects)
+    return stack if updated == stack.effects else replace(stack, effects=updated)
 
 
 def hollow_effect(stack: TextEffectStack) -> Optional[HollowEffect]:

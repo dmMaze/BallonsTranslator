@@ -27,7 +27,7 @@ from ballontranslator.utils.text_effects import (
     effect_paint_fallback_color,
     ensure_primary_stroke,
     primary_stroke,
-    with_non_stroke_effects,
+    with_stroke_effects,
     with_primary_stroke,
 )
 
@@ -347,65 +347,25 @@ class TextEffectDomainTest(unittest.TestCase):
             (StrokeEffect, FilterEffect, ShadowEffect),
         )
 
-    def test_non_stroke_override_preserves_all_stroke_cards(self):
-        strokes = (
-            StrokeEffect(width=0.2),
-            StrokeEffect(width=0.7, paint=SolidPaint((4, 5, 6))),
-        )
-        target = TextEffectStack(0.4, strokes)
-        source = TextEffectStack(0.8, (StrokeEffect(width=0.9),))
+    def test_stroke_replacement_preserves_slots_and_removes_surplus_strokes(self):
+        glow = GlowEffect()
+        strokes = (StrokeEffect(width=0.2), StrokeEffect(width=0.7))
+        target = TextEffectStack(0.4, (StrokeEffect(), glow, StrokeEffect(), StrokeEffect()))
 
-        result = with_non_stroke_effects(target, source)
+        result = with_stroke_effects(target, strokes)
+        self.assertEqual(result, TextEffectStack(0.4, (strokes[0], glow, strokes[1])))
+        self.assertIs(with_stroke_effects(result, strokes), result)
+        self.assertEqual(with_stroke_effects(result, ()), TextEffectStack(0.4, (glow,)))
 
-        self.assertEqual(result.overall_opacity, 0.8)
-        self.assertEqual(result.effects, strokes)
-        self.assertIs(with_non_stroke_effects(result, source), result)
-
-    def test_non_stroke_override_ignores_mid_structural_position(self):
-        first = StrokeEffect(width=0.2)
-        second = StrokeEffect(width=0.7)
-        drop = ShadowEffect(
-            shadow_type='drop', angle=45.0, distance=0.3
-        )
+    def test_first_pipeline_strokes_are_applied_after_existing_effects(self):
         glow = GlowEffect(size=0.2)
-        hollow = HollowEffect()
-        inner = ShadowEffect(shadow_type='inner', blur=0.2)
-        text_fill = TextFillEffect()
-        source = TextEffectStack(
-            0.8, (drop, glow, hollow, text_fill, inner)
-        )
-        target = TextEffectStack(0.4, (first, second))
+        strokes = (StrokeEffect(width=0.2), StrokeEffect(width=0.7))
+        target = TextEffectStack(0.4, (glow, HollowEffect()))
 
-        result = with_non_stroke_effects(target, source)
+        result = with_stroke_effects(target, strokes)
 
-        self.assertEqual(
-            result.effects,
-            (drop, glow, hollow, text_fill, inner, first, second),
-        )
-        self.assertEqual(
-            [effect for effect in result if not isinstance(effect, StrokeEffect)],
-            [drop, glow, hollow, text_fill, inner],
-        )
-
-        normalized = with_non_stroke_effects(
-            target,
-            TextEffectStack(
-                0.8, (drop, glow, inner, hollow, text_fill)
-            ),
-        )
-        movable_types = (
-            FilterEffect, StrokeEffect, ShadowEffect, GlowEffect
-        )
-        self.assertEqual(
-            tuple(
-                type(effect) for effect in result.effects
-                if isinstance(effect, movable_types)
-            ),
-            tuple(
-                type(effect) for effect in normalized.effects
-                if isinstance(effect, movable_types)
-            ),
-        )
+        self.assertEqual(result, TextEffectStack(0.4, (*strokes, *target.effects)))
+        self.assertIs(with_stroke_effects(result, strokes), result)
 
     def test_text_fill_is_repeatable_strict_and_replacement_active(self):
         transparent = LinearGradientPaint(stops=(
