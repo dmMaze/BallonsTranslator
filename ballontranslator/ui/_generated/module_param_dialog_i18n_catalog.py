@@ -670,6 +670,12 @@ MODULE_PARAM_CATALOG = {
     ('translator', 'LLMTranslator', '', 'description'): {
         "source": 'Translate using the selected text-capable LLM profile.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Translate using the selected text-capable LLM profile.'),
     },
+    ('translator', 'LLMTranslator', 'codex parallel requests', 'description'): {
+        "source": 'Concurrent full-page Codex requests. Enter a positive integer, such as 6 or 8. 1 disables parallel requests. History mode stays sequential. Each request uses already committed summaries and memory; pages are finalized in order. RPM and delay still apply.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Concurrent full-page Codex requests. Enter a positive integer, such as 6 or 8. 1 disables parallel requests. History mode stays sequential. Each request uses already committed summaries and memory; pages are finalized in order. RPM and delay still apply.'),
+    },
+    ('translator', 'LLMTranslator', 'codex parallel requests', 'display_name'): {
+        "source": 'Experimental Codex Parallel Requests', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Experimental Codex Parallel Requests'),
+    },
     ('translator', 'LLMTranslator', 'delay', 'description'): {
         "source": 'Delay between LLM requests in seconds.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Delay between LLM requests in seconds.'),
     },

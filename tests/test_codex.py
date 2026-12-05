@@ -1089,7 +1089,7 @@ class CodexHTTPTest(unittest.TestCase):
             with self.assertRaises(InvalidNumTranslations):
                 translator.translate_textblk_lst(project.pages['3'], project=project, page_key='3', full_page=True)
         self.assertIs(translator._history_window, previous_window)
-        self.assertIsNone(translator._translation_codex_response)
+        self.assertIsNone(getattr(translator._codex_response_state, 'result', None))
         self.assertEqual(project.pages['3'][0].translation, 'previous')
         self.assertEqual(len({body['prompt_cache_key'] for body in received}), 1)
         self.assertTrue(all('reasoning' not in body for body in received))
