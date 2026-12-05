@@ -209,18 +209,27 @@ class LLMChatRequester:
         self.request_count_minute = 0
         self.minute_start_time = time.time()
         self.stop_event: Optional[threading.Event] = None
-        self._codex_sessions: Dict[Tuple[str, str, int], CodexChatSession] = {}
+        # The last key is a session slot: 0 is shared, parallel workers own one each.
+        self._codex_sessions: Dict[Tuple[str, str, int, int], CodexChatSession] = {}
+        self._codex_session_slot = threading.local()
+        self._codex_sessions_lock = threading.Lock()
+        self._codex_throttle_lock = threading.Lock()
         self._openai_session: Optional[OpenAIResponsesSession] = None
         self._openai_session_identity: Optional[Tuple] = None
+
+    def use_thread_codex_session(self) -> None:
+        """Give the calling parallel worker thread its own Codex session."""
+        self._codex_session_slot.value = threading.get_ident()
 
     def set_stop_event(
         self,
         stop_event: Optional[threading.Event],
     ) -> None:
         if stop_event is not self.stop_event:
-            for session in self._codex_sessions.values():
-                session.close()
-            self._codex_sessions.clear()
+            with self._codex_sessions_lock:
+                for session in self._codex_sessions.values():
+                    session.close()
+                self._codex_sessions.clear()
             if self._openai_session is not None:
                 self._openai_session.close()
                 self._openai_session = None
@@ -305,9 +314,25 @@ class LLMChatRequester:
             previous_client.close()
         return self.client
 
+    def _max_requests_per_minute(self) -> int:
+        """Read the manual RPM entry; invalid text falls back to the default 20."""
+        value = self.get_param_value('max requests per minute')
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        text = str(value).strip()
+        if text.isdecimal():
+            try:
+                return int(text)
+            except ValueError:
+                pass  # Beyond Python's integer string limit.
+        self.logger.warning('Invalid max requests per minute %r; using 20.', text[:32])
+        # LLMTranslator and LLMOCR both declare 20 as their default.
+        self.set_param_value('max requests per minute', 20)
+        return 20
+
     def _respect_delay(self) -> None:
         current_time = time.time()
-        rpm = self.get_param_value('max requests per minute')
+        rpm = self._max_requests_per_minute()
         delay = self.get_param_value('delay')
         if rpm > 0:
             if current_time - self.minute_start_time >= 60:
@@ -355,22 +380,27 @@ class LLMChatRequester:
                 self._openai_session.close()
                 self._openai_session = None
             from .codex import CodexChatSession, account, request_chat_completion
-            self._respect_delay()
+            # Parallel pages reserve request starts in turn; provider waits overlap.
+            with self._codex_throttle_lock:
+                self._check_request_current(stop_event)
+                self._respect_delay()
             self._check_request_current(stop_event)
-            identity = (profile.id, str(api_args['model']), account.generation)
+            identity = (profile.id, str(api_args['model']), account.generation,
+                        getattr(self._codex_session_slot, 'value', 0))
             proxy = str(self.get_param_value('proxy') or '')
             websocket = self._codex_websocket_enabled()
-            session = self._codex_sessions.get(identity)
-            if (session is None or session.closed or session.proxy != proxy
-                    or session.websocket != websocket):
-                for old_identity in tuple(self._codex_sessions):
-                    if old_identity[2] != identity[2]:
-                        self._codex_sessions.pop(old_identity).close()
-                cache_key = session.cache_key if session is not None else str(uuid.uuid4())
-                if session is not None:
-                    session.close()
-                session = self._codex_sessions[identity] = CodexChatSession(
-                    cache_key, proxy, account_generation=identity[2], websocket=websocket)
+            with self._codex_sessions_lock:
+                session = self._codex_sessions.get(identity)
+                if (session is None or session.closed or session.proxy != proxy
+                        or session.websocket != websocket):
+                    for old_identity in tuple(self._codex_sessions):
+                        if old_identity[2] != identity[2]:
+                            self._codex_sessions.pop(old_identity).close()
+                    cache_key = session.cache_key if session is not None else str(uuid.uuid4())
+                    if session is not None:
+                        session.close()
+                    session = self._codex_sessions[identity] = CodexChatSession(
+                        cache_key, proxy, account_generation=identity[2], websocket=websocket)
             self._check_request_current(stop_event)
             result = request_chat_completion(
                 profile, api_args, stop_event,

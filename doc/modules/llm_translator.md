@@ -44,6 +44,26 @@ does not replay interrupted work.
 Codex credentials stay outside profile exports. Storage failures must preserve
 existing secrets, and rotated credentials must be saved before reuse.
 
+## Parallel Codex requests
+
+`LLMTranslator`'s `codex parallel requests` parameter defaults to `1` (disabled)
+and accepts positive integers; invalid saved or typed values log a warning and
+reset to `1`. Only full-page pipeline jobs on Codex profiles run in parallel;
+`+history` context and other backends remain sequential. The window counts only
+in-flight requests: finished later pages wait for page-order finalization without
+holding a slot. Each request uses already committed summaries and memory, and
+results, summaries and memory are committed in page order.
+
+Request starts share the RPM/delay throttle while provider calls overlap; an
+invalid `max requests per minute` entry logs a warning and falls back to `20`.
+Each worker thread owns its Codex session, so continuation and prompt-cache
+identity are per worker rather than shared across pages. Cancellation and
+actionable account errors stop and join every worker before the pipeline becomes
+idle; ordinary page failures leave that page incomplete and allow following pages
+to continue. An unreadable image stops the pipeline.
+
+LLM OCR and LLM inpainting have no parallel parameter and remain sequential.
+
 ## Image editing
 
 [`LLMInpaint`](../../ballontranslator/modules/inpaint/inpaint_llm.py) owns crop

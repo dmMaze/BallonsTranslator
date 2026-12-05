@@ -1,3 +1,5 @@
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 import threading
 import time
 from typing import Callable, List, Optional, Union
@@ -641,21 +643,29 @@ class TranslateThread(ModuleThread):
         self,
         project: ProjImgTrans,
         page_key: str,
-    ):
+        future: Optional[Future] = None,
+    ) -> bool:
         page = project.pages[page_key]
         # A failed or partially completed full-page request must never leave the
         # old page eligible as history.
-        project.begin_full_page_translation(page_key)
+        if future is None:
+            project.begin_full_page_translation(page_key)
         success = True
         if hasattr(self.translator, 'set_stop_event'):
             self.translator.set_stop_event(self.pipeline_stop_event)
         try:
-            self.translator.translate_textblk_lst(
-                page,
-                project=project,
-                page_key=page_key,
-                full_page=True,
-            )
+            if future is None:
+                self.translator.translate_textblk_lst(
+                    page,
+                    project=project,
+                    page_key=page_key,
+                    full_page=True,
+                )
+            else:
+                # Only the queue owner commits context and emits page progress.
+                future.result()
+                if self.pipeline_stop_event.is_set():
+                    raise LLMRequestStopped()
             _mark_translation_finished(project, page_key, self.translator)
         except LLMUserActionRequiredError as e:
             success = False
@@ -691,7 +701,77 @@ class TranslateThread(ModuleThread):
         self.start()
 
 
-    def _run_translate_pipeline(self):
+    def _run_parallel_translate_pipeline(self, workers: int) -> None:
+        """Keep a bounded window of requests and finalize in submission order.
+
+        >>> callable(TranslateThread._run_parallel_translate_pipeline)
+        True
+        """
+        stop_event = self.pipeline_stop_event
+        pending = deque()
+        self.translator.set_stop_event(stop_event)
+        LOGGER.info('Experimental Codex translation queue: parallel_requests=%d', workers)
+
+        def is_fatal(future: Future) -> bool:
+            return future.done() and isinstance(
+                future.exception(), (LLMUserActionRequiredError, LLMRequestStopped),
+            )
+
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix='codex-translate',
+            initializer=self.translator.use_thread_codex_session,
+        ) as executor:
+            try:
+                while not self.pipeline_finished() and not stop_event.is_set():
+                    # Inspect every slot: a later auth failure or stop must also
+                    # cancel an earlier request that is still waiting on Codex.
+                    for page_key, future in pending:
+                        if is_fatal(future):
+                            self._translate_page(self.imgtrans_proj, page_key, future)
+                            stop_event.set()
+                            break
+                    if stop_event.is_set():
+                        break
+                    if pending and pending[0][1].done():
+                        page_key, future = pending.popleft()
+                        self._translate_page(self.imgtrans_proj, page_key, future)
+                        if stop_event.is_set():
+                            break
+                        self.finished_counter += 1
+                        self.progress_changed.emit(self.finished_counter)
+                        continue
+                    # Only in-flight requests use a slot; finished later pages wait
+                    # here for ordered finalization without stalling the queue.
+                    # The fatal check runs after the slot count, so a request that
+                    # failed in between cannot free a slot for one more page.
+                    while (sum(not future.done() for _, future in pending) < workers
+                           and self.pipeline_pagekey_queue and not stop_event.is_set()
+                           and not any(is_fatal(future) for _, future in pending)):
+                        page_key = self.pipeline_pagekey_queue.pop(0)
+                        project = self.imgtrans_proj
+                        project.begin_full_page_translation(page_key)
+                        future = executor.submit(
+                            self.translator.translate_textblk_lst,
+                            project.pages[page_key], project=project,
+                            page_key=page_key, full_page=True,
+                        )
+                        pending.append((page_key, future))
+                    stop_event.wait(0.05)
+            finally:
+                if pending:
+                    stop_event.set()
+                    for _, future in pending:
+                        future.cancel()
+        # Executor shutdown joins every worker before Qt reports the run idle.
+        if stop_event.is_set():
+            self.module_thread_stopped.emit()
+
+    def _run_translate_pipeline(self) -> None:
+        worker_count = getattr(self.translator, 'parallel_request_workers', None)
+        workers = worker_count() if callable(worker_count) else 1
+        if workers > 1:
+            self._run_parallel_translate_pipeline(workers)
+            return
         delay = self.translator.delay()
         stop_event = self.pipeline_stop_event or threading.Event()
 
@@ -767,6 +847,7 @@ class ImgtransThread(QThread):
         self.translate_thread = translate_thread
         self.translate_thread.module_thread_stopped.connect(self.on_module_thread_stopped)
         self.translate_thread.finished.connect(self.on_module_thread_stopped)
+        self.finished.connect(self.on_module_thread_stopped)
         self.inpaint_thread = inpaint_thread
         self.job = None
         self.imgtrans_proj: ProjImgTrans = None
@@ -1323,7 +1404,6 @@ class ImgtransThread(QThread):
 
     def translate_finished(self) -> bool:
         if self.imgtrans_proj is None \
-            or not cfg_module.enable_ocr \
             or not cfg_module.enable_translate:
             return True
         if self.parallel_trans:
@@ -1352,6 +1432,8 @@ class ImgtransThread(QThread):
             LOGGER.info('Image translation task stopped by user.')
             self._emit_pipeline_stopped_if_ready(imgtrans_running=False)
         except Exception as e:
+            # Wake the translation consumer when its producer fails before enqueueing all pages.
+            self.requestStop()
             create_error_dialog(e, self.tr('Image translation failed.'), 'ImageTranslationFailed')
         finally:
             self.job = None
