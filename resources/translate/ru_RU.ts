@@ -77,6 +77,11 @@
         <translation>Вставить</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1705"/>
+        <source>Paste at original position</source>
+        <translation>Вставить в исходное положение</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/canvas.py" line="1386" />
         <source>Delete</source>
         <translation>Удалить</translation>
