@@ -221,6 +221,11 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
         <translation>붙여넣기</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1705"/>
+        <source>Paste at original position</source>
+        <translation>원래 위치에 붙여넣기</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/canvas.py" line="1733"/>
         <source>Delete</source>
         <translation>삭제</translation>

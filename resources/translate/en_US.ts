@@ -52,6 +52,11 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1705"/>
+        <source>Paste at original position</source>
+        <translation>Paste at original position</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/canvas.py" line="765"/>
         <source>Delete</source>
         <translation type="unfinished"></translation>

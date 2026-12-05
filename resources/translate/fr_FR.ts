@@ -51,6 +51,11 @@
         <translation>Coller</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1705"/>
+        <source>Paste at original position</source>
+        <translation>Coller à la position d’origine</translation>
+    </message>
+    <message>
         <location filename="../ui/canvas.py" line="763" />
         <source>Delete</source>
         <translation>Supprimer</translation>

@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
+    QMenu,
     QStyleOptionGraphicsItem,
     QVBoxLayout,
     QWidget,
@@ -1610,6 +1611,78 @@ class TextItemMoveTest(TextTransformTestBase):
         self.host.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
+
+    def _paste_destination(self, scale: float) -> None:
+        project = self.canvas.imgtrans_proj
+        project.pages['destination.png'] = []
+        project.current_img = 'destination.png'
+        self.manager.updateSceneTextitems()
+        self.canvas._set_scene_scale(scale)
+
+    def _choose_paste_in_place(self) -> None:
+        def select_action(menu, _pos):
+            action = next(act for act in menu.actions() if act.text() == 'Paste at original position')
+            self.assertTrue(action.isEnabled())
+            return action
+
+        with patch.object(QMenu, 'exec', select_action):
+            self.canvas.on_create_contextmenu(QPoint(25, 90), False)
+
+    def test_paste_in_place_preserves_page_geometry_format_and_batch_undo(self) -> None:
+        self.items[0].setRotation(23)
+        cursor = QTextCursor(self.items[0].document())
+        cursor.select(QTextCursor.SelectionType.Document)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor('#3a73b9'))
+        cursor.mergeCharFormat(fmt)
+        self.manager.updateTextBlkList()
+        expected = {
+            item.toPlainText(): (item.blk.bounding_rect()[:], item.blk.angle, item.toHtml())
+            for item in self.items
+        }
+        self.canvas.on_copy()
+        self._paste_destination(1.75)
+        self.manager.auto_textlayout_flag = True
+        self._choose_paste_in_place()
+        actual = {
+            item.toPlainText(): (item.blk.bounding_rect()[:], item.blk.angle, item.toHtml())
+            for item in self.manager.textblk_item_list
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(self.canvas.text_undo_stack.count(), 1)
+        self.canvas.text_undo_stack.undo()
+        self.assertEqual(self.manager.textblk_item_list, [])
+        self.canvas.text_undo_stack.redo()
+        self.assertEqual(len(self.manager.textblk_item_list), 2)
+
+    def test_cursor_paste_keeps_first_block_anchor_and_relative_positions(self) -> None:
+        selected = self.canvas.selected_text_items()
+        original = {item.toPlainText(): item.blk.bounding_rect()[:] for item in selected}
+        anchor = selected[0].blk.bounding_rect()[:]
+        self.canvas.on_copy()
+        self._paste_destination(1.5)
+        self.canvas.on_paste(QPointF(300, 330))
+        dx = 200 - int(anchor[0] + anchor[2] / 2)
+        dy = 220 - int(anchor[1] + anchor[3] / 2)
+        self.assertEqual(len(self.manager.textblk_item_list), 2)
+        for item in self.manager.textblk_item_list:
+            x, y, w, h = original[item.toPlainText()]
+            self.assertEqual(item.blk.bounding_rect(), [x + dx, y + dy, w, h])
+
+    def test_paste_in_place_creates_one_block_even_with_selected_block(self) -> None:
+        self.items[1].setSelected(False)
+        self.canvas.on_copy()
+        expected = self.items[0].blk.bounding_rect()[:]
+        self._paste_destination(0.75)
+        existing = self.manager.addTextBlock(TextBlock(
+            [12, 16, 100, 90], _bounding_rect=[12, 16, 88, 74],
+            translation='Existing', fontformat=FontFormat(font_size=16),
+        ))
+        existing.setSelected(True)
+        self._choose_paste_in_place()
+        self.assertEqual(existing.toPlainText(), 'Existing')
+        self.assertEqual(len(self.manager.textblk_item_list), 2)
+        self.assertEqual(self.manager.textblk_item_list[-1].blk.bounding_rect(), expected)
 
     def _begin_move(self) -> QPointF:
         view = self.canvas.gv

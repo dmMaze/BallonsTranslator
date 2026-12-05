@@ -246,6 +246,11 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation>黏貼</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1705"/>
+        <source>Paste at original position</source>
+        <translation>貼到原始位置</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/canvas.py" line="1733"/>
         <source>Delete</source>
         <translation>刪除</translation>
