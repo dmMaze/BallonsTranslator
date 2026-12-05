@@ -10,9 +10,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qtpy import QT6
 from qtpy.QtCore import QEvent, Qt
-from qtpy.QtGui import QColor, QFont, QFontDatabase, QPalette, QRawFont, QTextDocument
+from qtpy.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPalette, QRawFont, QTextDocument
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QWidget
+from qtpy.QtWidgets import QApplication, QLineEdit, QShortcut, QVBoxLayout, QWidget
 
 from ballontranslator.ui.text_engine.font_family import (
     font_family_for_project,
@@ -184,6 +184,134 @@ class FontFamilyResolutionTests(unittest.TestCase):
             finally:
                 combo.close()
                 combo.deleteLater()
+
+    def test_picker_escape_cancels_search_before_window_shortcut(self) -> None:
+        from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
+
+        entries = [
+            FontEntry('Alpha', 'Alpha Sans', 'Alpha', 'custom', aliases={'Old Alpha'}),
+            FontEntry('Beta', 'Beta Serif', 'Beta', 'custom'),
+        ]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(custom_entries=entries)):
+            window = QWidget()
+            self.addCleanup(window.deleteLater)
+            self.addCleanup(window.close)
+            layout = QVBoxLayout(window)
+            combo = FontFamilyComboBox()
+            other = QLineEdit()
+            layout.addWidget(combo)
+            layout.addWidget(other)
+            shortcut = QShortcut(QKeySequence('Escape'), window)
+            window_escape = Mock()
+            shortcut.activated.connect(window_escape)
+            changes = Mock()
+            combo.param_changed.connect(changes)
+            combo.update_font_entries(entries)
+            combo.set_current_family('Old Alpha')
+            window.show()
+            self.app.processEvents()
+
+            for query in ('Serif', 'no match'):
+                with self.subTest(query=query):
+                    combo.setFocus()
+                    combo.lineEdit().selectAll()
+                    QTest.keyClicks(combo.lineEdit(), query)
+                    popup = combo.completer().popup()
+                    self.assertEqual(popup.isVisible(), query == 'Serif')
+                    target = popup.windowHandle() if popup.isVisible() else window.windowHandle()
+                    if popup.isVisible():
+                        QTest.keyClick(target, Qt.Key.Key_Down)
+                        self.assertEqual(combo.currentText(), 'Beta Serif')
+                    QTest.keyClick(target, Qt.Key.Key_Escape)
+                    self.assertFalse(popup.isVisible())
+                    self.assertEqual(combo.currentText(), 'Alpha Sans')
+                    self.assertEqual(combo.count(), len(entries))
+                    other.setFocus()
+                    self.app.processEvents()
+                    changes.assert_not_called()
+                    window_escape.assert_not_called()
+
+            combo.setFocus()
+            QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)
+            window_escape.assert_called_once()
+
+    def test_leaving_picker_applies_highlighted_row_once_with_shared_labels(self) -> None:
+        from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
+
+        entries = [
+            FontEntry('Alpha', 'Alpha', 'Alpha', 'custom'),
+            FontEntry('Beta Alternate', 'Beta', 'Beta Alternate', 'custom'),
+            FontEntry('Beta', 'Beta', 'Beta', 'custom'),
+        ]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(custom_entries=entries)):
+            window = QWidget()
+            self.addCleanup(window.deleteLater)
+            self.addCleanup(window.close)
+            layout = QVBoxLayout(window)
+            combo = FontFamilyComboBox()
+            other = QLineEdit()
+            layout.addWidget(other)
+            layout.addWidget(combo)
+            combo.update_font_entries(entries)
+            window.show()
+            self.app.processEvents()
+            changes = Mock()
+            combo.param_changed.connect(changes)
+            for navigate_by_tab in (True, False):
+                with self.subTest(navigate_by_tab=navigate_by_tab):
+                    combo.set_current_family('Alpha')
+                    combo.setFocus()
+                    combo.lineEdit().selectAll()
+                    QTest.keyClicks(combo.lineEdit(), 'Bet')
+                    popup = combo.completer().popup()
+                    QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Down)
+                    QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Down)
+                    changes.assert_not_called()
+                    if navigate_by_tab:
+                        QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Tab)
+                    else:
+                        # Click outside the popup, then focus the other field.
+                        outside = popup.mapFromGlobal(other.mapToGlobal(other.rect().center()))
+                        QTest.mouseClick(popup.windowHandle(), Qt.MouseButton.LeftButton, pos=outside)
+                        QTest.mouseClick(other, Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+                    self.assertTrue(other.hasFocus())
+                    self.assertEqual(combo.count(), len(entries))
+                    self.assertIs(combo.current_entry(), entries[2])
+                    changes.assert_called_once_with('font_family', 'Beta')
+                    changes.reset_mock()
+
+    def test_picker_enter_without_a_highlight_requires_an_exact_name(self) -> None:
+        from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
+
+        entries = [FontEntry(name, name, name, 'custom') for name in (
+            'Alpha', 'Beta Extended', 'Beta',
+        )]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(custom_entries=entries)):
+            combo = FontFamilyComboBox()
+            self.addCleanup(combo.deleteLater)
+            self.addCleanup(combo.close)
+            combo.update_font_entries(entries)
+            combo.set_current_family('Alpha')
+            combo.show()
+            combo.setFocus()
+            self.app.processEvents()
+            changes = Mock()
+            combo.param_changed.connect(changes)
+            for query, expected in (('Bet', 'Alpha'), ('bETA', 'Beta')):
+                combo.lineEdit().selectAll()
+                QTest.keyClicks(combo.lineEdit(), query)
+                popup = combo.completer().popup()
+                self.assertTrue(popup.isVisible())
+                self.assertFalse(popup.currentIndex().isValid())
+                QTest.keyClick(popup.windowHandle(), Qt.Key.Key_Return)
+                self.assertEqual(combo.currentText(), expected)
+                self.assertFalse(popup.isVisible())
+                if query == 'Bet':
+                    changes.assert_not_called()
+            combo.clearFocus()
+            self.app.processEvents()
+            changes.assert_called_once_with('font_family', 'Beta')
 
     def test_picker_refresh_preserves_committed_family_during_search(self) -> None:
         from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
