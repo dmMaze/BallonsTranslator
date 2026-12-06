@@ -613,6 +613,16 @@ class LLMProfileConfigTest(unittest.TestCase):
                 self.assertIn(profile.vision_model, profile.vision_model_options)
                 self.assertEqual(profile.vision_detail_level, 'auto')
 
+    def test_assetfeed_builtin_is_an_ocr_only_vision_profile(self):
+        profile = default_profile('AssetFeed')
+
+        self.assertFalse(profile.support_text)
+        self.assertTrue(profile.support_vision)
+        self.assertEqual(profile.base_url, 'https://api.assetfeed.com/api/v1/models')
+        self.assertEqual(profile.vision_model, 'assetfeed/assetfeed-ocr-v1')
+        self.assertIn(profile.vision_model, profile.vision_model_options)
+        self.assertEqual(profile.vision_detail_level, 'None')
+
     def test_vision_model_options_are_separate_from_text_model_options(self):
         profile = default_profile('OpenAI')
 
