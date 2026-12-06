@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 from threading import Event, Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from weakref import WeakValueDictionary
 
 import cv2
@@ -114,57 +114,88 @@ def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None, *,
         yield np.s_[y:b, x:r], np.isin(labels[y:b, x:r], members)
 
 
-def _match_cleanup_colors(original: np.ndarray, edited: np.ndarray, kept: np.ndarray,
-                          wide: bool = False) -> np.ndarray:
-    """Fit color drift on retained artwork and spread local residuals across the seam.
+class _CleanupColorFit(NamedTuple):
+    """Global RGB fit and valid reference pixels shared by all tiles of one redraw."""
+
+    samples: np.ndarray
+    matrix: np.ndarray
+    offset: np.ndarray
+    center: np.ndarray | None  # The wide affine fit has no centering term.
+
+    @property
+    def sigma(self) -> int:
+        return 24 if self.center is None else 12
+
+    def match_region(self, original: np.ndarray, edited: np.ndarray, region: tuple[slice, slice]) -> np.ndarray:
+        pixels = edited[region].astype(np.float32)
+        if self.center is None:
+            matched = np.clip(np.floor(pixels @ self.matrix + self.offset + 0.5), 0, 255).astype(np.float32)
+            min_weight, border = 0.001, cv2.BORDER_REPLICATE
+        else:
+            shift = (pixels - self.center) @ self.matrix + self.offset
+            matched = pixels + np.clip(shift, -32, 32)
+            min_weight, border = 0.03, cv2.BORDER_DEFAULT
+
+        # Extend local residuals into the selection. Keep the global fit where
+        # the surrounding artwork has negligible weight.
+        samples = self.samples[region]
+        weights = cv2.GaussianBlur(samples.astype(np.float32), (0, 0), self.sigma, borderType=border)
+        residual = cv2.GaussianBlur((original[region] - matched) * samples[..., None], (0, 0),
+                                    self.sigma, borderType=border)
+        local = residual / np.maximum(weights[..., None], min_weight)
+        if self.center is None:
+            # The wide fit rounds its residual separately, including half-level ties.
+            local = np.floor(local.astype(np.float64) + 0.5)
+        return np.clip(matched + local, 0, 255)
+
+
+def _fit_cleanup_colors(original: np.ndarray, edited: np.ndarray, mask: np.ndarray,
+                        wide: bool) -> _CleanupColorFit | None:
+    """Fit every valid reference pixel while bounding the double-precision working set.
 
     >>> paper = np.full((16, 16, 3), 125, dtype=np.uint8)
-    >>> _match_cleanup_colors(paper, paper - 8, np.ones((16, 16), np.uint8))[8, 8].tolist()
+    >>> fit = _fit_cleanup_colors(paper, paper - 8, np.zeros((16, 16), np.uint8), False)
+    >>> fit.match_region(paper, paper - 8, np.s_[:, :])[8, 8].tolist()
     [125.0, 125.0, 125.0]
     """
+    samples = 1 - mask
     if wide:
-        # The wider fit takes its reference at least eight pixels away from the edit.
-        kept = cv2.erode(kept, np.ones((17, 17), np.uint8))
-    edited = edited.astype(np.float32)
-    difference = original - edited
-    samples = (kept != 0) & (np.abs(difference).max(axis=2) <= 32)
-    if not samples.any():
-        return edited
+        cv2.erode(samples, np.ones((17, 17), np.uint8), dst=samples)
+    # Summing the matrix products across stripes gives every tile the same
+    # color fit, even when its reference pixels are far outside the tile.
+    normal = np.zeros((4, 4), np.float64)
+    target = np.zeros((4, 3), np.float64)
+    rows = max(1, 65536 // mask.shape[1])
+    for top in range(0, mask.shape[0], rows):
+        stripe = slice(top, top + rows)
+        valid = samples[stripe]
+        diff = cv2.absdiff(original[stripe], edited[stripe])
+        valid &= cv2.inRange(diff, (0, 0, 0), (32, 32, 32))
+        selected = valid.view(np.bool_)
+        count = cv2.countNonZero(valid)
+        if count:
+            features = np.ones((count, 4), np.float64)
+            features[:, :3] = edited[stripe][selected]
+            normal += features.T @ features
+            target += features.T @ original[stripe][selected].astype(np.float64)
 
-    colors = edited[samples].astype(np.float64)
+    count = normal[3, 3]
+    if count == 0:
+        return None
     if wide:
-        # PR #1409 regularizes the full affine RGB transform towards identity.
-        features = np.column_stack((colors, np.ones(len(colors))))
-        normal = features.T @ features
         ridge = 1e-4 * normal.trace() / 4
-        target = features.T @ original[samples] + ridge * np.eye(4, 3)
-        transform = np.linalg.solve(normal + ridge * np.eye(4), target)
-        matched = np.clip(np.floor(edited @ transform[:3] + transform[3] + 0.5), 0, 255).astype(np.float32)
-        sigma, min_weight, border = 24, 0.001, cv2.BORDER_REPLICATE
-    else:
-        # Centering handles flat balloons. Bound extrapolation for colors seen
-        # only inside the selection.
-        residuals = difference[samples].astype(np.float64)
-        center = colors.mean(axis=0)
-        offset = residuals.mean(axis=0)
-        colors -= center
-        covariance = colors.T @ colors
-        ridge = max(1.0, 1e-4 * covariance.trace())
-        slopes = np.linalg.solve(covariance + ridge * np.eye(3), colors.T @ (residuals - offset))
-        shift = (edited - center.astype(np.float32)) @ slopes.astype(np.float32) + offset.astype(np.float32)
-        matched = edited + np.clip(shift, -32, 32)
-        sigma, min_weight, border = 12, 0.03, cv2.BORDER_DEFAULT
+        transform = np.linalg.solve(normal + ridge * np.eye(4), target + ridge * np.eye(4, 3))
+        return _CleanupColorFit(samples, transform[:3], transform[3], None)
 
-    # Extend small remaining differences from the nearest surrounding artwork.
-    # Far inside the edit the samples have negligible weight; keep the global fit.
-    weights = cv2.GaussianBlur(samples.astype(np.float32), (0, 0), sigma, borderType=border)
-    residual = cv2.GaussianBlur((original - matched) * samples[..., None], (0, 0), sigma, borderType=border)
-    local = residual / np.maximum(weights[..., None], min_weight)
-    if wide:
-        # The wide fit is rounded before spreading its residual. Round the
-        # residual in double precision as well to preserve half-level ties.
-        local = np.floor(local.astype(np.float64) + 0.5)
-    return np.clip(matched + local, 0, 255)
+    # Recover the centered residual fit from the RGB sums and cross-products.
+    totals = normal[3, :3]
+    center = totals / count
+    offset = (target[3] - totals) / count
+    covariance = normal[:3, :3] - np.outer(totals, center)
+    cross = target[:3] - normal[:3, :3] - np.outer(totals, offset)
+    ridge = max(1.0, 1e-4 * covariance.trace())
+    slopes = np.linalg.solve(covariance + ridge * np.eye(3), cross)
+    return _CleanupColorFit(samples, slopes.astype(np.float32), offset.astype(np.float32), center.astype(np.float32))
 
 
 def _align_at_mask_edge(original: np.ndarray, edited: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -219,25 +250,54 @@ def _align_at_mask_edge(original: np.ndarray, edited: np.ndarray, mask: np.ndarr
     return cv2.warpAffine(edited, motion, gray.shape[::-1], borderMode=cv2.BORDER_REPLICATE)
 
 
-def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
-               cleanup: bool, *, wide: bool = False) -> np.ndarray:
-    """Align and color-match against retained artwork, then feather within the edit."""
-    if masked.all():
-        return edited
-    mask = masked.astype(np.uint8)
-    edited = _align_at_mask_edge(original, edited, mask)
-    if cleanup:
-        edited = _match_cleanup_colors(original, edited, 1 - mask, wide)
-    # Feather inward so neighboring artwork stays exact. Normalize the Gaussian
-    # ramp by its local peak so even a one-pixel stroke can receive the full edit.
+def _stroke_coverage(mask: np.ndarray, short_side: int) -> np.ndarray:
+    """Feather inward and let even a one-pixel stroke receive the full edit."""
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-    # A stroke may fill the crop's entire short axis, leaving only its ends as
-    # distance references. Its inferred thickness cannot exceed the crop itself.
-    np.minimum(distance, min(mask.shape), out=distance)
+    # A stroke spanning a narrow reference is no thicker than its short side,
+    # even when a tile has no background pixels of its own.
+    np.minimum(distance, short_side, out=distance)
     coverage = 1 - np.exp(-0.5 * np.square(distance / 1.5))
     peak = cv2.dilate(coverage, np.ones((7, 7), np.uint8))
-    alpha = coverage / np.maximum(peak, 1e-6)
-    return np.rint(original + alpha[..., None] * (edited.astype(np.float32) - original)).astype(np.uint8)
+    return coverage / np.maximum(peak, 1e-6)
+
+
+def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
+               cleanup: bool, *, wide: bool = False) -> np.ndarray:
+    """Align and fit the full reference, then blend only tiles containing painted pixels.
+
+    >>> paper = np.zeros((12, 12, 3), np.uint8)
+    >>> _composite(paper, paper + 80, np.eye(12, dtype=bool), False)[4, 4].tolist()
+    [80, 80, 80]
+    """
+    if masked.all():
+        return edited
+    mask = np.asarray(masked, dtype=bool).view(np.uint8)
+    x, y, width, height = cv2.boundingRect(mask)
+    result = original.copy()
+    if not width:
+        return result
+    edited = _align_at_mask_edge(original, edited, mask)
+    fit = _fit_cleanup_colors(original, edited, mask, wide) if cleanup else None
+    # OpenCV's float Gaussian spans four standard deviations on either side.
+    # Without color correction 16px covers the saturated feather and its 3px peak filter.
+    halo = 4 * fit.sigma if fit is not None else 16
+    image_h, image_w = mask.shape
+    tile_size = 512
+    for top in range(y, y + height, tile_size):
+        bottom = min(top + tile_size, y + height)
+        for left in range(x, x + width, tile_size):
+            right = min(left + tile_size, x + width)
+            core = np.s_[top:bottom, left:right]
+            if not cv2.countNonZero(mask[core]):
+                continue
+            x0, y0 = max(0, left - halo), max(0, top - halo)
+            region = np.s_[y0:min(bottom + halo, image_h), x0:min(right + halo, image_w)]
+            inner = np.s_[top - y0:bottom - y0, left - x0:right - x0]
+            corrected = fit.match_region(original, edited, region)[inner] if fit is not None else edited[core]
+            alpha = _stroke_coverage(mask[region], min(image_h, image_w))[inner]
+            source = original[core]
+            result[core] = np.rint(source + alpha[..., None] * (corrected.astype(np.float32, copy=False) - source))
+    return result
 
 
 class _QwenRuntime:
