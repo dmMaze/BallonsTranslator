@@ -15,6 +15,7 @@ from ..textdetector import TextBlock
 
 INPAINTERS = Registry('inpainters')
 register_inpainter = INPAINTERS.register_module
+INPAINT_ALPHA_RADIUS = 7
 
 # Keep this file limited to shared base logic; concrete inpainters live elsewhere.
 
@@ -50,28 +51,38 @@ def filter_mask_by_bboxes(mask: np.ndarray, textblock_list: List[TextBlock] = No
     return cv2.bitwise_and(mask, rect_mask)
 
 
-def inpaint_handle_alpha_channel(original_alpha, mask):
-    '''
-    perhaps a better idea is to feed the alpha into inpainting model, but it'll double the cost  
-    for now it just return the original alpha
-    '''
+def inpaint_handle_alpha_channel(original_alpha: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Restore each connected mark using only nearby unpainted alpha.
 
+    >>> alpha = np.array([[0, 255, 0]], dtype=np.uint8)
+    >>> inpaint_handle_alpha_channel(alpha, alpha).tolist()
+    [[0, 0, 0]]
+    """
     result_alpha = original_alpha.copy()
-
-    # Analyze the alpha values around the original mask to determine appropriate transparency
-    mask_dilated = cv2.dilate((mask > 127).astype(np.uint8), np.ones((15, 15), np.uint8), iterations=1)
-    surrounding_mask = mask_dilated - (mask > 127).astype(np.uint8)
-
-    if np.any(surrounding_mask > 0):
-        surrounding_alpha = original_alpha[surrounding_mask > 0]
-        if len(surrounding_alpha) > 0:
-            median_surrounding_alpha = np.median(surrounding_alpha)
-            # If surrounding area is mostly transparent (median alpha < 128),
-            # make inpainted areas transparent too
-            if median_surrounding_alpha < 128:
-                inpainted_mask = (mask > 127)
-                result_alpha[inpainted_mask] = median_surrounding_alpha
-
+    selected = (mask > 127).view(np.uint8)
+    x, y, w, h = cv2.boundingRect(selected)
+    if not w:
+        return result_alpha
+    radius = INPAINT_ALPHA_RADIUS
+    region = np.s_[max(0, y - radius):y + h + radius, max(0, x - radius):x + w + radius]
+    source = original_alpha[region]
+    if source.min() >= 128:
+        return result_alpha
+    selected = selected[region]
+    dest = result_alpha[region]
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(selected)
+    kernel = np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)
+    for label, (x, y, w, h, _) in enumerate(stats[1:], start=1):
+        tile = np.s_[max(0, y - radius):y + h + radius, max(0, x - radius):x + w + radius]
+        mark = labels[tile] == label
+        expanded = cv2.dilate(mark.view(np.uint8), kernel)
+        # Adjacent marks can share a background sample, but neither mark may
+        # provide transparency evidence for the other.
+        surrounding_alpha = source[tile][(expanded != 0) & (selected[tile] == 0)]
+        if surrounding_alpha.size:
+            median = np.median(surrounding_alpha)
+            if median < 128:
+                dest[tile][mark] = median
     return result_alpha
 
 
