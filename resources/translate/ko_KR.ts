@@ -5306,6 +5306,26 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation>텍스트 상자로 마스크 필터링</translation>
     </message>
     <message>
+        <source>Qwen batch mode</source>
+        <translation>Qwen 일괄 처리 방식</translation>
+    </message>
+    <message>
+        <source>Regions (automatic margin)</source>
+        <translation>구역별 (자동 여백)</translation>
+    </message>
+    <message>
+        <source>Regions (brush/R margin)</source>
+        <translation>구역별 (브러시/R 참조 여백)</translation>
+    </message>
+    <message>
+        <source>Whole page (one pass)</source>
+        <translation>페이지 전체 (1회)</translation>
+    </message>
+    <message>
+        <source>Whole page runs Qwen once per page and updates only masked pixels.</source>
+        <translation>페이지 전체를 선택하면 Qwen을 페이지당 한 번 실행하고 마스크 안쪽 픽셀만 바꿉니다.</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/run_pipeline_dialog.py" line="942"/>
         <source>Source</source>
         <translation>원본</translation>
