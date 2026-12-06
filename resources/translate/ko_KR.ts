@@ -2421,6 +2421,16 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>InpainterSelectorRow</name>
     <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="248"/>
+        <source>Context margin</source>
+        <translation>참조 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="255"/>
+        <source>Extra source pixels Qwen sees on each side of the selection. Only selected pixels are edited.</source>
+        <translation>선택 영역의 상하좌우로 Qwen에 더 보여 줄 원본 픽셀 수입니다. 선택한 부분만 수정합니다.</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="206"/>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="216"/>
         <source>Inpainter</source>

@@ -423,13 +423,25 @@ class InpaintThread(ModuleThread):
         self.job = lambda : self._set_module(inpainter)
         self.start()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
+    def inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+    ) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
         self.pipeline_stop_event = threading.Event()
-        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
+        self.job = lambda: self._inpaint(img, mask, img_key, inpaint_rect, profile=profile,
+                                        use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
+                                        selection_rect=selection_rect)
         self.start()
     
-    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
+    def _inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+    ) -> None:
         inpaint_dict = {}
         self.inpainting = True
         module_name = getattr(self.inpainter, 'name', type(self.inpainter).__name__)
@@ -451,6 +463,10 @@ class InpaintThread(ModuleThread):
             options = {} if profile is None else {'profile': profile, 'use_mask': use_mask}
             if prompt is not None:
                 options['prompt'] = prompt
+            if brush_margin is not None:
+                options['brush_margin'] = brush_margin
+            if selection_rect is not None:
+                options['selection_rect'] = selection_rect
             inpainted = self.inpainter.inpaint(img, mask, **options)
             inpaint_dict = {
                 'inpainted': inpainted,
@@ -2028,11 +2044,19 @@ class ModuleManager(QObject):
     def inpainterBusy(self):
         return self.inpaint_thread.isRunning()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect = None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None, **kwargs: object) -> None:
+    def inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+        **kwargs: object,
+    ) -> None:
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
-        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
+        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile,
+                                    use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
+                                    selection_rect=selection_rect)
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():

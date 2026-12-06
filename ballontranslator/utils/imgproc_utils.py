@@ -197,16 +197,29 @@ def enlarge_window(rect, im_w, im_h, ratio=2.5, aspect_ratio=1.0) -> List:
     rect[1::2] = np.clip(rect[1::2], 0, im_h)
     return rect.tolist()
 
-def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int) -> List[int]:
-    """Keep local artwork around the edit while limiting each margin to half its side and 256 px.
+def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int, *, brush_margin: Optional[int] = None) -> List[int]:
+    """Use the requested brush margin in page pixels, or automatic padding for other edits.
 
     >>> qwen_inpaint_window([351, 322, 617, 708], 2297, 3123)
     [259, 230, 709, 800]
+    >>> qwen_inpaint_window([0, 80, 12, 90], 1200, 1000, brush_margin=384)
+    [0, 0, 780, 778]
+    >>> qwen_inpaint_window([0, 80, 12, 90], 1200, 1000, brush_margin=0)
+    [0, 80, 12, 90]
     """
     x1, y1, x2, y2 = rect
     width, height = x2 - x1, y2 - y1
     if width <= 0 or height <= 0:
         return [0, 0, 0, 0]
+    if brush_margin is not None:
+        if type(brush_margin) is not int or brush_margin < 0:
+            raise ValueError('brush_margin must be a nonnegative integer')
+        # At a page edge, take the missing margin from the opposite side when possible.
+        crop_w = min(im_w, width + 2 * brush_margin)
+        crop_h = min(im_h, height + 2 * brush_margin)
+        left = min(max(0, x1 - brush_margin), im_w - crop_w)
+        top = min(max(0, y1 - brush_margin), im_h - crop_h)
+        return [left, top, left + crop_w, top + crop_h]
     # Solve (width + 2p) * (height + 2p) = 2.5 * width * height.
     span = width + height
     padding = round((sqrt(span * span + 6 * width * height) - span) / 4)

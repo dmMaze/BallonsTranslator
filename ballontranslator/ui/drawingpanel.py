@@ -28,8 +28,8 @@ from .image_edit import ImageEditMode, PenShape, PixmapItem, StrokeImgItem, shap
 from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLabel
 from .canvas import Canvas
 from .misc import ndarray2pixmap, themed_icon_path
-from ballontranslator.utils.config import DrawPanelConfig, pcfg
-from ballontranslator.modules.inpaint import is_promptable_inpainter
+from ballontranslator.utils.config import DrawPanelConfig, MAX_QWEN_BRUSH_MARGIN, pcfg
+from ballontranslator.modules.inpaint import INPAINT_ALPHA_RADIUS, is_promptable_inpainter
 from ballontranslator.utils.llm_profiles import LLMProfile, LLM_INPAINT_KEY, profile_by_id
 from ballontranslator.utils.shared import CONFIG_COMBOBOX_SHORT, CONFIG_COMBOBOX_HEIGHT
 from ballontranslator.utils.logger import logger as LOGGER
@@ -77,17 +77,13 @@ class _BrushThicknessSlider(PaintQSlider):
         return round(minimum * (maximum / minimum) ** ratio)
 
 
-def _create_thickness_control(
-    parent: Widget,
-) -> tuple[_BrushThicknessSlider, QSpinBox, QHBoxLayout]:
-    slider = _BrushThicknessSlider(parent=parent)
-    slider.setRange(MIN_PEN_SIZE, MAX_PEN_SIZE)
+def _pixel_value_editor(slider: PaintQSlider) -> QSpinBox:
     slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     slider.show_hover_value = False
 
-    spinbox = QSpinBox(parent)
+    spinbox = QSpinBox(slider.parentWidget())
     spinbox.setProperty('paintSliderValueEditor', True)
-    spinbox.setRange(MIN_PEN_SIZE, MAX_PEN_SIZE)
+    spinbox.setRange(slider.minimum(), slider.maximum())
     spinbox.setValue(slider.value())
     spinbox.setSuffix(' px')
     spinbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -97,7 +93,15 @@ def _create_thickness_control(
     spinbox.setButtonSymbols(button_symbols.NoButtons)
     spinbox.setKeyboardTracking(False)
     spinbox.setFixedSize(60, 22)
+    return spinbox
 
+
+def _create_thickness_control(
+    parent: Widget,
+) -> tuple[_BrushThicknessSlider, QSpinBox, QHBoxLayout]:
+    slider = _BrushThicknessSlider(parent=parent)
+    slider.setRange(MIN_PEN_SIZE, MAX_PEN_SIZE)
+    spinbox = _pixel_value_editor(slider)
     layout = QHBoxLayout()
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
@@ -241,6 +245,19 @@ class InpainterSelectorRow(Widget):
         self.prompt_edit.textChanged.connect(self._onPromptChanged)
         prompt_layout.addWidget(self.prompt_edit)
 
+        margin_label = self.tr('Context margin')
+        self.context_margin_row, self.contextMarginSlider = _labeled_paint_slider(
+            self, margin_label, 0, MAX_QWEN_BRUSH_MARGIN, pcfg.drawpanel.qwen_brush_margin,
+        )
+        self.contextMarginSpinBox = _pixel_value_editor(self.contextMarginSlider)
+        self.context_margin_row.layout().addWidget(self.contextMarginSpinBox)
+        self.context_margin_row.setToolTip(self.tr(
+            'Extra source pixels Qwen sees on each side of the selection. Only selected pixels are edited.'
+        ))
+        self.contextMarginSlider.setAccessibleName(margin_label)
+        self.contextMarginSpinBox.setAccessibleName(margin_label)
+        self.contextMarginSlider.valueChanged.connect(self.contextMarginSpinBox.setValue)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(row)
@@ -355,6 +372,7 @@ class InpaintPanel(Widget):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.inpainter_selector)
         layout.addWidget(self.inpainter_selector.prompt_panel)
+        layout.addWidget(self.inpainter_selector.context_margin_row)
         layout.addWidget(self.thickness_row)
         layout.addLayout(shape_layout)
         layout.addWidget(self.fill_mode_row)
@@ -626,6 +644,7 @@ class RectPanel(Widget):
         layout.addWidget(self.inpainter_selector)
         layout.addLayout(glayout)
         layout.addWidget(self.inpainter_selector.prompt_panel)
+        layout.addWidget(self.inpainter_selector.context_margin_row)
         layout.addLayout(self.btnlayout)
         layout.setSpacing(14)
 
@@ -747,12 +766,16 @@ class DrawingPanel(Widget):
         self.rectPanel.delete_btn_clicked.connect(self.on_rect_deletebtn_clicked)
         self.rectPanel.dilate_ksize_changed.connect(self.on_rectool_ksize_changed)
         self.rectPanel.mask_changed.connect(self._update_rect_mask)
-        for selector_row in self._inpainter_selector_rows():
+        brush_selector, rect_selector = self._inpainter_selector_rows()
+        brush_selector.prompt_changed.connect(rect_selector.syncFromConfig)
+        rect_selector.prompt_changed.connect(brush_selector.syncFromConfig)
+        for selector_row in (brush_selector, rect_selector):
             selector_row.selection_changed.connect(self.refreshInpainterSelection)
-            selector_row.prompt_changed.connect(self.refreshInpainterSelection)
+            selector_row.contextMarginSpinBox.valueChanged.connect(self.set_qwen_context_margin)
             selector_row.config_requested.connect(
                 self.inpainter_config_requested
             )
+        self._sync_context_margin_visibility()
 
         self.penTool = DrawToolCheckBox()
         self.penTool.setObjectName("DrawPenTool")
@@ -813,7 +836,7 @@ class DrawingPanel(Widget):
         layout.addLayout(masklayout)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-    def _inpainter_selector_rows(self):
+    def _inpainter_selector_rows(self) -> tuple[InpainterSelectorRow, InpainterSelectorRow]:
         return (
             self.inpaintConfigPanel.inpainter_selector,
             self.rectPanel.inpainter_selector,
@@ -822,10 +845,26 @@ class DrawingPanel(Widget):
     def setInpainterOptions(self, options: list[str]) -> None:
         for selector_row in self._inpainter_selector_rows():
             selector_row.setOptions(options)
+        self._sync_context_margin_visibility()
 
     def refreshInpainterSelection(self) -> None:
         for selector_row in self._inpainter_selector_rows():
             selector_row.syncFromConfig()
+        self._sync_context_margin_visibility()
+
+    def _sync_context_margin_visibility(self) -> None:
+        brush, rectangle = self._inpainter_selector_rows()
+        qwen = pcfg.drawpanel.inpainter == 'qwen-image-2-1-turbo'
+        brush.context_margin_row.setVisible(qwen and not self.inpaintConfigPanel.is_magic_wand())
+        rectangle.context_margin_row.setVisible(qwen)
+
+    def set_qwen_context_margin(self, value: int) -> None:
+        pcfg.drawpanel.qwen_brush_margin = value
+        for row in self._inpainter_selector_rows():
+            if row.contextMarginSpinBox.value() != value:
+                with QSignalBlocker(row.contextMarginSpinBox):
+                    row.contextMarginSpinBox.setValue(value)
+            row.contextMarginSlider.setValue(value)
 
     def setCurrentToolByName(self, tool_name: str):
         try:
@@ -872,6 +911,7 @@ class DrawingPanel(Widget):
             self.canvas.painting_shape = shape
         pcfg.drawpanel.inpainter_shape = shape
         self.inpaintConfigPanel.sync_shape_controls()
+        self._sync_context_margin_visibility()
         if self.isVisible():
             self.setInpaintCursor()
         self._sync_magic_wand_hover_tracking()
@@ -1151,6 +1191,7 @@ class DrawingPanel(Widget):
         
         self.setInpaintToolWidth(config.inpainter_width)
         self.inpaintConfigPanel.thicknessSlider.setValue(int(config.inpainter_width))
+        self.set_qwen_context_margin(config.qwen_brush_margin)
         with QSignalBlocker(self.inpaintConfigPanel.shapeCombobox):
             self.inpaintConfigPanel.shapeCombobox.setCurrentIndex(config.inpainter_shape)
         self.setInpaintShape(config.inpainter_shape)
@@ -1328,6 +1369,28 @@ class DrawingPanel(Widget):
                 self.canvas.push_undo_command(StrokeItemUndoCommand(self.canvas.drawingLayer, rect, qimg, True))
         
 
+    def _masked_draw_request(self, edit_rect: list[int], mask: np.ndarray, *, rectangle: bool = False) -> dict:
+        """Pad an edit mask into its source window and retain the original Qwen undo bounds."""
+        page = self.canvas.imgtrans_proj.inpainted_array
+        height, width = page.shape[:2]
+        x1, y1, x2, y2 = edit_rect
+        options = {}
+        if pcfg.drawpanel.inpainter == 'qwen-image-2-1-turbo':
+            margin = pcfg.drawpanel.qwen_brush_margin
+            # Even a zero-margin model edit needs nearby alpha for the final PNG.
+            has_alpha = page.ndim == 3 and page.shape[2] == 4
+            source_margin = max(margin, INPAINT_ALPHA_RADIUS) if has_alpha else margin
+            bounds = qwen_inpaint_window(edit_rect, width, height, brush_margin=source_margin)
+            options.update(brush_margin=margin, edit_rect=edit_rect)
+            if rectangle:
+                # The drawn rectangle defines the model view even for a sparse mask.
+                options['selection_rect'] = (x1 - bounds[0], y1 - bounds[1], x2 - bounds[0], y2 - bounds[1])
+        else:
+            bounds = enlarge_window(edit_rect, width, height)
+        left, top, right, bottom = bounds
+        padded = cv2.copyMakeBorder(mask, y1 - top, bottom - y2, x1 - left, right - x2, cv2.BORDER_CONSTANT)
+        return {'img': page[top:bottom, left:right], 'mask': padded, 'inpaint_rect': bounds, **options}
+
     def runInpaint(self, inpaint_dict: dict | None = None) -> None:
         if self.currentTool is self.inpaintTool and (
             not self.isVisible()
@@ -1347,21 +1410,9 @@ class DrawingPanel(Widget):
             if mask is None:
                 self.clearInpaintItems()
                 return
-            # we need to enlarge the mask window a bit to get better results
-            mask_h, mask_w = mask.shape[:2]
-            mask_x, mask_y = rect[0], rect[1]
-            img = self.canvas.imgtrans_proj.inpainted_array
-            inpaint_rect = [mask_x, mask_y, mask_w + mask_x, mask_h + mask_y]
-            rect_enlarged = enlarge_window(inpaint_rect, img.shape[1], img.shape[0])
-            top = mask_y - rect_enlarged[1]
-            bottom = rect_enlarged[3] - inpaint_rect[3]
-            left = mask_x - rect_enlarged[0]
-            right = rect_enlarged[2] - inpaint_rect[2]
-
-            mask = cv2.copyMakeBorder(mask, top, bottom, left, right, cv2.BORDER_CONSTANT, value=0)
-            inpaint_rect = rect_enlarged
-            img = img[inpaint_rect[1]: inpaint_rect[3], inpaint_rect[0]: inpaint_rect[2]]
-            inpaint_dict = {'img': img, 'mask': mask, 'inpaint_rect': inpaint_rect}
+            x, y = rect[:2]
+            height, width = mask.shape[:2]
+            inpaint_dict = self._masked_draw_request([x, y, x + width, y + height], mask)
 
         self.canvas.image_edit_mode = ImageEditMode.NONE
         self._sync_magic_wand_hover_tracking()
@@ -1570,7 +1621,7 @@ class DrawingPanel(Widget):
         bground_rgb = inpaint_dict['bground_rgb']
         ballon_mask = inpaint_dict['ballon_mask']
         inpainter = pcfg.drawpanel.inpainter
-        qwen_rectangle = not inpaint_dict['use_mask'] and inpainter == 'qwen-image-2-1-turbo'
+        qwen_rectangle = inpainter == 'qwen-image-2-1-turbo'
         flat_fill = (inpaint_dict['use_mask'] and not is_promptable_inpainter(inpainter)
                      and not need_inpaint and pcfg.module.check_need_inpaint)
         if qwen_rectangle or flat_fill:
@@ -1582,19 +1633,8 @@ class DrawingPanel(Widget):
                 self._finish_inpaint()
                 return
         if qwen_rectangle:
-            # Qwen redraws the entire input. Keep the selection prominent while
-            # leaving nearby artwork for registration and color matching.
-            left, top, right, bottom = qwen_inpaint_window(
-                inpaint_dict['inpaint_rect'], page.shape[1], page.shape[0],
-            )
-            window = page[top:bottom, left:right]
-            area = np.zeros(window.shape[:2], dtype=np.uint8)
-            area[y1 - top:y2 - top, x1 - left:x2 - left] = 255
-            self.runInpaint(inpaint_dict={
-                'img': window, 'mask': area, 'use_mask': True,
-                'inpaint_rect': [left, top, right, bottom],
-                'edit_rect': inpaint_dict['inpaint_rect'],
-            })
+            # With "Use mask" off, the staged mask already covers just the rectangle.
+            self.runInpaint(inpaint_dict=self._masked_draw_request(inpaint_dict['inpaint_rect'], mask, rectangle=True))
         elif flat_fill:
             bg_pixel_value = [bground_rgb[ii] for ii in range(3)]
             balloon_areas = np.where(ballon_mask > 0)

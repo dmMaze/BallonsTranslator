@@ -32,22 +32,38 @@ DEFAULT_PROMPT = (
 )
 
 
-def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None) -> Iterator[tuple[tuple[slice, slice], np.ndarray]]:
-    """Group nearby lettering with context and assign each component to one window.
+def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None, *,
+                  brush_margin: int | None = None,
+                  selection_rect: tuple[int, int, int, int] | None = None) -> Iterator[tuple[tuple[slice, slice], np.ndarray]]:
+    """Use the drawn rectangle as one view, or group nearby brush marks by context.
 
     >>> mask = np.eye(4, dtype=np.uint8)
     >>> int(sum(owned.sum() for _, owned in _edit_windows(mask, None)))
     4
+    >>> sparse = np.zeros((20, 20), dtype=np.uint8)
+    >>> sparse[8, 8] = 1
+    >>> region, owned = next(_edit_windows(sparse, None, brush_margin=2, selection_rect=(4, 4, 10, 10)))
+    >>> owned.shape, int(owned.sum())
+    ((10, 10), 1)
     """
     h, w = mask.shape
+    if selection_rect is not None:
+        left, top, right, bottom = qwen_inpaint_window(selection_rect, w, h, brush_margin=brush_margin)
+        region = np.s_[top:bottom, left:right]
+        if cv2.countNonZero(mask[region]):
+            yield region, mask[region] != 0
+        return
     if not blocks:
-        # A drawn rectangle is already one component. Avoid a window-sized
-        # integer label map and membership scan just to recover its mask.
+        # A solid rectangle is one component. We can also skip labeling when
+        # even a single brush pixel's margin covers the entire source window.
         x, y, width, height = cv2.boundingRect(mask)
         if not width:
             return
-        if cv2.countNonZero(mask[y:y + height, x:x + width]) == width * height:
-            left, top, right, bottom = qwen_inpaint_window((x, y, x + width, y + height), w, h)
+        shared_view = brush_margin is not None and 2 * brush_margin + 1 >= max(w, h)
+        if shared_view or cv2.countNonZero(mask[y:y + height, x:x + width]) == width * height:
+            left, top, right, bottom = qwen_inpaint_window(
+                (x, y, x + width, y + height), w, h, brush_margin=brush_margin,
+            )
             region = np.s_[top:bottom, left:right]
             yield region, mask[region] != 0
             return
@@ -67,21 +83,34 @@ def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None) -> Iterator[
     for members in groups:
         left, top, width, height = stats[members, :4].T
         bounds = (int(left.min()), int(top.min()), int((left + width).max()), int((top + height).max()))
-        x, y, r, b = qwen_inpaint_window(bounds, w, h)
+        x, y, r, b = qwen_inpaint_window(bounds, w, h, brush_margin=brush_margin)
+        smallest_view = (r - x) * (b - y)
         i = 0
         while i < len(merged):
-            xx, yy, rr, bb, others = merged[i]
+            xx, yy, rr, bb, others, other_smallest = merged[i]
+            smallest = min(smallest_view, other_smallest)
+            if brush_margin is not None and (x, y, r, b) == (xx, yy, rr, bb):
+                # Keep an existing identical redraw in its original position.
+                others.extend(members)
+                merged[i] = (x, y, r, b, others, smallest)
+                break
             union = min(x, xx), min(y, yy), max(r, rr), max(b, bb)
             area = (union[2] - union[0]) * (union[3] - union[1])
-            if x < rr and xx < r and y < bb and yy < b and area <= 1024**2:
+            # Above the usual limit, allow a brush group at most 12.5% more
+            # area than its smallest original view, even after repeated merges.
+            near_duplicate = brush_margin is not None and 8 * area <= 9 * smallest
+            if x < rr and xx < r and y < bb and yy < b and (area <= 1024**2 or near_duplicate):
                 x, y, r, b = union
-                members.extend(others)
+                smallest_view = smallest
+                others.extend(members)
+                members = others
                 merged.pop(i)
                 i = 0
             else:
                 i += 1
-        merged.append((x, y, r, b, members))
-    for x, y, r, b, members in merged:
+        else:
+            merged.append((x, y, r, b, members, smallest_view))
+    for x, y, r, b, members, _ in merged:
         yield np.s_[y:b, x:r], np.isin(labels[y:b, x:r], members)
 
 
@@ -357,12 +386,14 @@ class QwenImageTurboInpainter(InpainterBase):
         return np.array(result)
 
     def _inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: list[TextBlock] | None = None,
-                 *, prompt: str | None = None) -> np.ndarray:
+                 *, prompt: str | None = None, brush_margin: int | None = None,
+                 selection_rect: tuple[int, int, int, int] | None = None) -> np.ndarray:
         result = img.copy()
         instruction = prompt or self.get_param_value('prompt') or DEFAULT_PROMPT
         cleanup = instruction.strip() == DEFAULT_PROMPT
         wide = self.get_param_value('wide color correction')
-        for region, owned in _edit_windows((mask > 127).view(np.uint8), textblock_list):
+        for region, owned in _edit_windows((mask > 127).view(np.uint8), textblock_list,
+                                           brush_margin=brush_margin, selection_rect=selection_rect):
             window = result[region]
             edited = self.generate_image(window, instruction)[..., :3]
             result[region] = _composite(window, edited, owned, cleanup=cleanup, wide=wide)
