@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from threading import Event, Lock
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypeVar
 from weakref import WeakValueDictionary
 
 import cv2
@@ -19,6 +21,7 @@ from .qwen_placement import QwenPlacement
 from ..base import DEVICE_SELECTOR
 from ..exceptions import LLMRequestStopped
 from ballontranslator.utils.imgproc_utils import qwen_inpaint_window
+from ballontranslator.utils.shared import ON_WINDOWS
 from ballontranslator.utils.textblock import TextBlock
 
 
@@ -302,6 +305,23 @@ def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
     return result
 
 
+_T = TypeVar('_T')
+
+
+@cache
+def _cuda_worker(device: str) -> ThreadPoolExecutor:
+    # Reuse the same native thread across edits and model reloads. Windows can
+    # otherwise retain several GiB of CPU tensor allocations per retired thread.
+    # The executor lives for the process lifetime. Runtimes own the weights.
+    return ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'Qwen-{device}')
+
+
+def _run_on_weight_thread(device: str, work: Callable[[], _T]) -> _T:
+    if ON_WINDOWS and device.split(':', 1)[0] == 'cuda':
+        return _cuda_worker(device).submit(work).result()
+    return work()
+
+
 class _QwenRuntime:
     """One set of weights and mutable Diffusers hooks for each active device.
 
@@ -436,8 +456,13 @@ class QwenImageTurboInpainter(InpainterBase):
             runtime = _runtimes.get(device)
             if runtime is None:
                 placement = QwenPlacement.capture(self.params)
-                runtime = _QwenRuntime(device, load_pipeline(Path(MODEL_DIR), device))
-                runtime.place(*placement)
+
+                def load() -> _QwenRuntime:
+                    loaded = _QwenRuntime(device, load_pipeline(Path(MODEL_DIR), device))
+                    loaded.place(*placement)
+                    return loaded
+
+                runtime = _run_on_weight_thread(device, load)
                 _runtimes[device] = runtime
             self._runtime = runtime
 
@@ -475,14 +500,11 @@ class QwenImageTurboInpainter(InpainterBase):
             self._check_stop()
             return tensors
 
-        # An Image card can queue behind a page edit and still stop independently.
-        while not runtime.lock.acquire(timeout=0.1):
-            self._check_stop()
-        try:
+        def redraw() -> Image.Image:
             self._check_stop()
             runtime.place(*placement)
             try:
-                result = runtime.pipeline(
+                edited = runtime.pipeline(
                     image=source, prompt=prompt, output_resolution=side,
                     callback_on_step_end=on_step_end,
                 ).images[0]
@@ -490,8 +512,14 @@ class QwenImageTurboInpainter(InpainterBase):
                 # An interrupted step bypasses Diffusers' normal end-of-call offload.
                 runtime.finish(interrupted=True)
                 raise
-            else:
-                runtime.finish()
+            runtime.finish()
+            return edited
+
+        # Wait outside the worker so an Image card can cancel even during another edit.
+        while not runtime.lock.acquire(timeout=0.1):
+            self._check_stop()
+        try:
+            result = _run_on_weight_thread(runtime.device, redraw)
         finally:
             runtime.lock.release()
         self._check_stop()
