@@ -1,4 +1,4 @@
-from .custom_widget import ParamComboBox, ParamNameLabel
+from .custom_widget import PaintQSlider, ParamComboBox, ParamNameLabel
 from ballontranslator.utils.shared import (
     CONFIG_COMBOBOX_HEIGHT,
     CONFIG_COMBOBOX_LONG,
@@ -16,6 +16,7 @@ from .module_param_i18n import (
 
 from qtpy.QtWidgets import (
     QAbstractScrollArea,
+    QAbstractSpinBox,
     QApplication,
     QPlainTextEdit,
     QHBoxLayout,
@@ -31,6 +32,7 @@ from qtpy.QtWidgets import (
     QFrame,
     QLabel,
     QScrollArea,
+    QSpinBox,
 )
 from qtpy.QtCore import QLocale, QTimer, Qt, Signal
 from qtpy.QtGui import QCloseEvent, QDoubleValidator, QKeySequence
@@ -271,6 +273,67 @@ class ParamCheckBox(QCheckBox):
         self.paramwidget_edited.emit(self.param_key, self.isChecked())
 
 
+class _DefaultLastSpinBox(QSpinBox):
+    """Step through 1..maximum, then the saved default (0), like the slider."""
+
+    def stepBy(self, steps: int) -> None:
+        self.interpretText()
+        end = self.maximum() + 1
+        position = (self.value() or end) + steps * self.singleStep()
+        position = min(end, max(1, position))
+        self.setValue(0 if position == end else position)
+
+    def stepEnabled(self) -> QAbstractSpinBox.StepEnabledFlag:
+        flags = QAbstractSpinBox.StepEnabledFlag
+        enabled = flags.StepNone
+        if not self.isReadOnly():
+            if self.value() != 1:
+                enabled |= flags.StepDownEnabled
+            if self.value() != 0:
+                enabled |= flags.StepUpEnabled
+        return enabled
+
+
+class ParamIntSlider(QWidget):
+    """Edit a bounded integer by dragging or typing. An optional default sits at the right end."""
+
+    paramwidget_edited = Signal(str, int)
+
+    def __init__(self, key: str, spec: dict, label: str) -> None:
+        super().__init__()
+        self.param_key = key
+        self.zero_is_default = spec.get('zero_is_default', False)
+        self.slider = PaintQSlider(parent=self)
+        self.editor = _DefaultLastSpinBox(self) if self.zero_is_default else QSpinBox(self)
+        self.slider.setAccessibleName(label)
+        self.editor.setAccessibleName(label)
+        self.setFixedWidth(size2width('short'))
+        self.slider.show_hover_value = False
+        self.editor.setKeyboardTracking(False)
+        self.editor.setRange(spec['minimum'], spec['maximum'])
+        if self.zero_is_default:
+            self.editor.setSpecialValueText(self.tr('Default'))
+            self.slider.setRange(1, spec['maximum'] + 1)
+        else:
+            self.slider.setRange(spec['minimum'], spec['maximum'])
+        value = spec['value']
+        self.editor.setValue(value)
+        self.slider.setValue(self.slider.maximum() if self.zero_is_default and value == 0 else value)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.slider, 1)
+        layout.addWidget(self.editor)
+        self.slider.valueChanged.connect(self._on_slider_changed)
+        self.editor.valueChanged.connect(self._on_editor_changed)
+
+    def _on_slider_changed(self, value: int) -> None:
+        self.editor.setValue(0 if self.zero_is_default and value == self.slider.maximum() else value)
+
+    def _on_editor_changed(self, value: int) -> None:
+        self.slider.setValue(self.slider.maximum() if self.zero_is_default and value == 0 else value)
+        self.paramwidget_edited.emit(self.param_key, value)
+
+
 def ensure_current_device_option(param_dict: dict):
     not_supported = param_dict.get('__device_not_supported', [])
     current_value = str(param_dict.get('value', 'cpu'))
@@ -405,6 +468,9 @@ class ParamWidget(QWidget):
                 elif param_type == 'editor':
                     param_widget = ParamEditor(param_key)
                     param_widget.setText(value)
+
+                elif param_type == 'int_slider':
+                    param_widget = ParamIntSlider(param_key, param_dict, display_param_name)
 
                 elif param_type == 'checkbox':
                     param_widget = ParamCheckBox(param_key)

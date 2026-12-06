@@ -1,18 +1,60 @@
 """Load Koharu's split Qwen-Image 2.1 files into the upstream Python pipeline."""
 
 from pathlib import Path
+from weakref import proxy
 
 import gguf
 import torch
-from accelerate import init_empty_weights
+from accelerate import cpu_offload_with_hook, init_empty_weights
+from accelerate.hooks import UserCpuOffloadHook
 from diffusers import (
     AutoencoderKLQwenImage21, GGUFQuantizationConfig, QwenImage21Pipeline,
     QwenImage21Transformer2DModel,
 )
+from diffusers.hooks import apply_group_offloading
 from diffusers.models.model_loading_utils import load_gguf_checkpoint
 from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter, dequantize_gguf_tensor
 from safetensors.torch import load_file
 from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration, Qwen3VLProcessor
+
+
+def enable_block_offload(pipe: QwenImage21Pipeline, device: str, blocks: int) -> tuple[UserCpuOffloadHook, ...]:
+    """Split CUDA weight transfers without changing the checkpoint or the reference resolution."""
+    cuda = torch.device(device)
+    if cuda.index is None:
+        cuda = torch.device('cuda', torch.cuda.current_device())
+    pipe.remove_all_hooks()
+    pipe.to('cpu')
+    torch.cuda.empty_cache()
+    devices = dict(onload_device=cuda, offload_device=torch.device('cpu'), offload_type='block_level')
+    # Qwen3-VL reads embed_tokens before calling the language model. Give that
+    # embedding its own transfer hook so the token IDs and table share a device.
+    apply_group_offloading(
+        pipe.text_encoder, **devices, num_blocks_per_group=min(blocks, 4),
+        block_modules=['model', 'visual', 'language_model', 'embed_tokens'],
+    )
+    if blocks == len(pipe.transformer.transformer_blocks):
+        # Image editing uses the VAE on both sides of the denoising loop. Keep
+        # the whole denoiser resident across steps and hand the GPU back at decode.
+        _, denoiser = cpu_offload_with_hook(pipe.transformer, cuda)
+        _, vae = cpu_offload_with_hook(pipe.vae, cuda, prev_module_hook=denoiser)
+        denoiser.hook.prev_module_hook = proxy(vae)
+        return denoiser, vae
+    pipe.transformer.enable_group_offload(**devices, num_blocks_per_group=blocks)
+    pipe.vae.enable_group_offload(**devices, num_blocks_per_group=blocks)
+    return ()
+
+
+def remove_block_offload(pipe: QwenImage21Pipeline) -> None:
+    """Remove transfer hooks and return weights to CPU after a switch or an interrupted edit."""
+    pipe.remove_all_hooks()
+    for component in (pipe.text_encoder, pipe.transformer, pipe.vae):
+        for module in component.modules():
+            registry = getattr(module, '_diffusers_hook', None)
+            if registry is not None and registry.get_hook('group_offloading') is not None:
+                registry.remove_hook('group_offloading', recurse=False)
+        component.to('cpu')
+    torch.cuda.empty_cache()
 
 
 def _load_encoder(root: Path, dtype: torch.dtype) -> Qwen3VLForConditionalGeneration:

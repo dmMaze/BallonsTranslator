@@ -47,6 +47,12 @@ def patch_module_params(cfg_param, module_params, module_name: str = ''):
                         v = mparam['value']
                 else:
                     v = cparam
+                if mparam.get('type') == 'int_slider' and (
+                    (isinstance(cparam, dict) and 'value' not in cparam)
+                    or type(v) is not int or not mparam['minimum'] <= v <= mparam['maximum']
+                ):
+                    LOGGER.warning('Using default %s for invalid %s.%s slider value.', mparam['value'], module_name, mk)
+                    v = mparam['value']
                 valid = True
                 if tgt_type != type(v):
                     try:

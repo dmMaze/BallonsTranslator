@@ -3148,7 +3148,22 @@ All existing translation results will be cleared!</source>
     </message>
 </context>
 <context>
+    <name>ParamIntSlider</name>
+    <message>
+        <source>Default</source>
+        <translation>기본</translation>
+    </message>
+</context>
+<context>
     <name>ModuleParamDialog</name>
+    <message>
+        <source>GPU blocks</source>
+        <translation>GPU 블록 수</translation>
+    </message>
+    <message>
+        <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
+        <translation>기본은 저 VRAM 모드 설정을 따릅니다. CUDA에서 32는 입력 인코더만 나눕니다. 더 낮은 값은 생성 모델도 나눠 VRAM을 더 절약합니다.</translation>
+    </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="8"/>
         <source>Inpaint using the selected image-capable LLM profile.</source>

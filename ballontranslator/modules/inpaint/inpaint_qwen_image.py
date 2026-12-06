@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from .base import InpainterBase, register_inpainter
+from .qwen_placement import QwenPlacement
 from ..base import DEVICE_SELECTOR
 from ..exceptions import LLMRequestStopped
 from ballontranslator.utils.imgproc_utils import qwen_inpaint_window
@@ -22,6 +23,7 @@ from ballontranslator.utils.textblock import TextBlock
 
 
 if TYPE_CHECKING:
+    from accelerate.hooks import UserCpuOffloadHook
     from diffusers import QwenImage21Pipeline
 
 
@@ -301,25 +303,69 @@ def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
 
 
 class _QwenRuntime:
-    """One set of weights and mutable Diffusers hooks for each active device."""
+    """One set of weights and mutable Diffusers hooks for each active device.
+
+    >>> from unittest.mock import Mock
+    >>> runtime = _QwenRuntime('cpu', Mock())
+    >>> runtime.place(False, 4)
+    >>> runtime.blocks, runtime.offload
+    (0, False)
+    """
 
     def __init__(self, device: str, pipeline: QwenImage21Pipeline) -> None:
         self.device = device
         self.pipeline = pipeline
         self.lock = Lock()
         self.offload: bool | None = None
+        self.blocks = 0
+        self.stage_hooks: tuple[UserCpuOffloadHook, ...] = ()
 
-    def place(self, low_vram: bool) -> None:
-        offload = low_vram and self.device.split(':')[0] in {'cuda', 'mps', 'xpu'}
-        if self.offload == offload:
+    def _clear_blocks(self) -> None:
+        from .qwen_image_weights import remove_block_offload
+
+        remove_block_offload(self.pipeline)
+        self.stage_hooks = ()
+        self.blocks = 0
+        self.offload = None
+
+    def place(self, low_vram: bool, blocks: int = 0) -> None:
+        backend = self.device.split(':')[0]
+        blocks = blocks if backend == 'cuda' else 0
+        offload = bool(blocks) or low_vram and backend in {'cuda', 'mps', 'xpu'}
+        if self.offload == offload and self.blocks == blocks:
             return
+        if self.blocks:
+            self._clear_blocks()
         self.offload = None  # Allow a retry after a partial transfer.
-        if offload:
+        if blocks:
+            from .qwen_image_weights import enable_block_offload
+
+            self.blocks = blocks
+            try:
+                self.stage_hooks = enable_block_offload(self.pipeline, self.device, blocks)
+            except Exception:
+                self._clear_blocks()
+                raise
+        elif offload:
             self.pipeline.enable_model_cpu_offload(device=self.device)
         else:
             self.pipeline.remove_all_hooks()
             self.pipeline.to(self.device)
         self.offload = offload
+
+    def finish(self, *, interrupted: bool = False) -> None:
+        if interrupted:
+            if self.blocks:
+                self._clear_blocks()
+            else:
+                self.pipeline.maybe_free_model_hooks()
+        elif self.blocks:
+            import torch
+
+            for hook in self.stage_hooks:
+                hook.offload()
+            # Return unused CUDA reservations between brush strokes.
+            torch.cuda.empty_cache()
 
 
 # Draw and Image have independent prompts and stop events. Only live module
@@ -350,6 +396,12 @@ class QwenImageTurboInpainter(InpainterBase):
         'low vram mode': {
             'type': 'checkbox', 'value': True, 'display_name': 'Low VRAM Mode',
             'description': 'Offload pipeline components to CPU between stages to reduce GPU memory use.',
+        },
+        'gpu blocks': {
+            'type': 'int_slider', 'value': 0, 'minimum': 0, 'maximum': 32, 'zero_is_default': True,
+            'display_name': 'GPU blocks',
+            'description': 'Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. '
+                           'Lower values also split the generation model to save more VRAM.',
         },
     }
     _load_model_keys = {'_runtime'}
@@ -383,8 +435,9 @@ class QwenImageTurboInpainter(InpainterBase):
         with _load_lock:
             runtime = _runtimes.get(device)
             if runtime is None:
+                placement = QwenPlacement.capture(self.params)
                 runtime = _QwenRuntime(device, load_pipeline(Path(MODEL_DIR), device))
-                runtime.place(self.low_vram_mode)
+                runtime.place(*placement)
                 _runtimes[device] = runtime
             self._runtime = runtime
 
@@ -398,11 +451,13 @@ class QwenImageTurboInpainter(InpainterBase):
     def generate_image(self, image: np.ndarray | None, prompt: str) -> np.ndarray:
         """Run a single edit, or text-to-image when an Image card has no context."""
         self._check_stop()
+        placement = QwenPlacement.capture(self.params)
         if self._runtime is not None and self._runtime.device != self.device:
             # The new device can require a different checkpoint dtype.
             self.unload_model(empty_cache=True)
         if self._runtime is None:
-            self.load_model()
+            with placement.activate():
+                self.load_model()
         runtime = self._runtime
         self._check_stop()
         source = None if image is None else Image.fromarray(image)
@@ -425,7 +480,7 @@ class QwenImageTurboInpainter(InpainterBase):
             self._check_stop()
         try:
             self._check_stop()
-            runtime.place(self.low_vram_mode)
+            runtime.place(*placement)
             try:
                 result = runtime.pipeline(
                     image=source, prompt=prompt, output_resolution=side,
@@ -433,8 +488,10 @@ class QwenImageTurboInpainter(InpainterBase):
                 ).images[0]
             except Exception:
                 # An interrupted step bypasses Diffusers' normal end-of-call offload.
-                runtime.pipeline.maybe_free_model_hooks()
+                runtime.finish(interrupted=True)
                 raise
+            else:
+                runtime.finish()
         finally:
             runtime.lock.release()
         self._check_stop()
@@ -444,6 +501,12 @@ class QwenImageTurboInpainter(InpainterBase):
             if pad_w or pad_h:
                 result = result.crop((0, 0, w, h))
         return np.array(result)
+
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: list[TextBlock] | None = None,
+                check_need_inpaint: bool = False, **kwargs: object) -> np.ndarray:
+        # The base path can load weights and retry on OOM before or between windows.
+        with QwenPlacement.capture(self.params).activate():
+            return super().inpaint(img, mask, textblock_list, check_need_inpaint, **kwargs)
 
     def _inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: list[TextBlock] | None = None,
                  *, prompt: str | None = None, brush_margin: int | None = None,
@@ -463,6 +526,8 @@ class QwenImageTurboInpainter(InpainterBase):
         self.device = device
 
     def updateParam(self, param_key: str, param_content: object) -> None:
+        if param_key == 'gpu blocks' and (type(param_content) is not int or not 0 <= param_content <= 32):
+            raise ValueError('GPU blocks must be an integer from 0 to 32.')
         super().updateParam(param_key, param_content)
         if param_key == 'device':
             self.moveToDevice(self.get_param_value('device'))
