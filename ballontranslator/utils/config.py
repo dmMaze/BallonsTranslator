@@ -256,6 +256,9 @@ class ModuleConfig(Config):
                     self.enable_inpaint * RunStatus.FIN_INPAINT
         
 
+MAX_QWEN_BRUSH_MARGIN = 2048
+
+
 @nested_dataclass
 class DrawPanelConfig(Config):
     """Recover optional drawing settings independently when loading saved data.
@@ -271,6 +274,7 @@ class DrawPanelConfig(Config):
     inpaint_llm_id: str = ''
     inpaint_llm_model: str = ''
     inpaint_prompt_override: str = ''
+    qwen_brush_margin: int = 384
     inpainter_width: float = 30.
     inpainter_shape: int = 0
     magicwand_tolerance: int = 32
@@ -321,6 +325,7 @@ class DrawPanelConfig(Config):
             LOGGER.warning('Discard invalid drawpanel.shape_border_color %r.', self.shape_border_color)
             self.shape_border_color = '#000000'
         for name, default, minimum, maximum in (
+            ('qwen_brush_margin', DrawPanelConfig.qwen_brush_margin, 0, MAX_QWEN_BRUSH_MARGIN),
             ('shape_fill_alpha', 255, 0, 255),
             ('shape_border_width', 5, 1, 1000),
             ('inpainter_shape', 0, 0, 2),
@@ -330,6 +335,8 @@ class DrawPanelConfig(Config):
         ):
             raw = getattr(self, name)
             try:
+                if name == 'qwen_brush_margin' and isinstance(raw, bool):
+                    raise ValueError('Expected a pixel distance.')
                 value = int(raw)
                 if isinstance(raw, float) and raw != value:
                     raise ValueError('Expected an integer.')

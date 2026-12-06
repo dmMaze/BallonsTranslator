@@ -2421,6 +2421,16 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>InpainterSelectorRow</name>
     <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="248"/>
+        <source>Context margin</source>
+        <translation>참조 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="255"/>
+        <source>Extra source pixels Qwen sees on each side of the selection. Only selected pixels are edited.</source>
+        <translation>선택 영역의 상하좌우로 Qwen에 더 보여 줄 원본 픽셀 수입니다. 선택한 부분만 수정합니다.</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="206"/>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="216"/>
         <source>Inpainter</source>
@@ -3138,7 +3148,22 @@ All existing translation results will be cleared!</source>
     </message>
 </context>
 <context>
+    <name>ParamIntSlider</name>
+    <message>
+        <source>Default</source>
+        <translation>기본</translation>
+    </message>
+</context>
+<context>
     <name>ModuleParamDialog</name>
+    <message>
+        <source>GPU blocks</source>
+        <translation>GPU 블록 수</translation>
+    </message>
+    <message>
+        <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
+        <translation>기본은 저 VRAM 모드 설정을 따릅니다. CUDA에서 32는 입력 인코더만 나눕니다. 더 낮은 값은 생성 모델도 나눠 VRAM을 더 절약합니다.</translation>
+    </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="8"/>
         <source>Inpaint using the selected image-capable LLM profile.</source>

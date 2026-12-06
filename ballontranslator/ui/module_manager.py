@@ -1,5 +1,6 @@
 import threading
 import time
+from contextlib import nullcontext
 from typing import Callable, List, Optional, Union
 import os.path as osp
 
@@ -27,6 +28,7 @@ from ballontranslator.modules.exceptions import (
     ModuleRunError,
 )
 from ballontranslator.modules.base import BaseModule, soft_empty_cache
+from ballontranslator.modules.inpaint.qwen_placement import QwenPlacement
 from ballontranslator.modules import INPAINTERS, TRANSLATORS, TEXTDETECTORS, OCR, \
     GET_VALID_TRANSLATORS, GET_VALID_TEXTDETECTORS, GET_VALID_INPAINTERS, GET_VALID_OCR, \
     BaseTranslator, InpainterBase, TextDetectorBase, OCRBase, merge_config_module_params
@@ -414,22 +416,44 @@ class InpaintThread(ModuleThread):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__('inpainter', INPAINTERS, *args, **kwargs)
+        self._qwen_placement: Optional[QwenPlacement] = None
+
+    def run(self) -> None:
+        # A dependency-install retry runs the same preparation job on this thread.
+        placement = self._qwen_placement
+        with placement.activate() if placement is not None else nullcontext():
+            super().run()
 
     @property
     def inpainter(self) -> InpainterBase:
         return self.module
 
-    def setInpainter(self, inpainter: str):
+    def setInpainter(self, inpainter: str, *, qwen_placement: Optional[QwenPlacement] = None) -> None:
+        self._qwen_placement = qwen_placement
         self.job = lambda : self._set_module(inpainter)
         self.start()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
+    def inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+        qwen_placement: Optional[QwenPlacement] = None,
+    ) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
+        self._qwen_placement = qwen_placement
         self.pipeline_stop_event = threading.Event()
-        self.job = lambda : self._inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
+        self.job = lambda: self._inpaint(img, mask, img_key, inpaint_rect, profile=profile,
+                                        use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
+                                        selection_rect=selection_rect)
         self.start()
     
-    def _inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None) -> None:
+    def _inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+    ) -> None:
         inpaint_dict = {}
         self.inpainting = True
         module_name = getattr(self.inpainter, 'name', type(self.inpainter).__name__)
@@ -451,6 +475,10 @@ class InpaintThread(ModuleThread):
             options = {} if profile is None else {'profile': profile, 'use_mask': use_mask}
             if prompt is not None:
                 options['prompt'] = prompt
+            if brush_margin is not None:
+                options['brush_margin'] = brush_margin
+            if selection_rect is not None:
+                options['selection_rect'] = selection_rect
             inpainted = self.inpainter.inpaint(img, mask, **options)
             inpaint_dict = {
                 'inpainted': inpainted,
@@ -2028,11 +2056,19 @@ class ModuleManager(QObject):
     def inpainterBusy(self):
         return self.inpaint_thread.isRunning()
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect = None, *, profile: Optional[LLMProfile] = None, use_mask: bool = True, prompt: Optional[str] = None, **kwargs: object) -> None:
+    def inpaint(
+        self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
+        inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
+        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
+        selection_rect: tuple[int, int, int, int] | None = None,
+        qwen_placement: Optional[QwenPlacement] = None, **kwargs: object,
+    ) -> None:
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
-        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile, use_mask=use_mask, prompt=prompt)
+        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile,
+                                    use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
+                                    selection_rect=selection_rect, qwen_placement=qwen_placement)
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():
@@ -2318,7 +2354,12 @@ class ModuleManager(QObject):
 
         self._clear_install_retry_if_standalone_prepare()
         self._show_prepare_dialog(self.inpaint_thread, inpainter)
-        self.inpaint_thread.setInpainter(inpainter)
+        request = self._pending_canvas_inpaint
+        placement = None
+        if (self._pending_prepare_success == self._start_canvas_inpaint
+                and request is not None and request['inpainter'] == inpainter):
+            placement = request.get('qwen_placement')
+        self.inpaint_thread.setInpainter(inpainter, qwen_placement=placement)
 
     def setTextDetector(self, textdetector: str = None):
         if textdetector is None:
@@ -2412,6 +2453,9 @@ class ModuleManager(QObject):
             'profile': profile,
             'use_mask': use_mask,
         }
+        if draw.inpainter == 'qwen-image-2-1-turbo':
+            params = self.moduleParams('inpainter', draw.inpainter)
+            self._pending_canvas_inpaint['qwen_placement'] = QwenPlacement.capture(params)
         override = draw.inpaint_prompt_override.strip()
         if override and is_promptable_inpainter(draw.inpainter):
             if profile is None:

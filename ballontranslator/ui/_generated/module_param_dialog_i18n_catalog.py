@@ -94,6 +94,12 @@ MODULE_PARAM_CATALOG = {
     ('inpainter', 'qwen-image-2-1-turbo', 'device', 'display_name'): {
         "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
     },
+    ('inpainter', 'qwen-image-2-1-turbo', 'gpu blocks', 'description'): {
+        "source": 'Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'gpu blocks', 'display_name'): {
+        "source": 'GPU blocks', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'GPU blocks'),
+    },
     ('inpainter', 'qwen-image-2-1-turbo', 'low vram mode', 'description'): {
         "source": 'Offload pipeline components to CPU between stages to reduce GPU memory use.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Offload pipeline components to CPU between stages to reduce GPU memory use.'),
     },

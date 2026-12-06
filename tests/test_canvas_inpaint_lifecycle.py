@@ -295,12 +295,12 @@ class CanvasInpaintLifecycleTests(unittest.TestCase):
         panel.setInpainterOptions([key])
         panel.rectTool.click()
         panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.rectPanel.inpainter_selector.contextMarginSpinBox.setValue(32)
         panel.rectPanel.autoChecker.setChecked(True)
 
         def redraw(image, prompt):
-            # The left margin hits the page edge, the area ratio gives 16px on
-            # the right, and half the selection height limits vertical padding.
-            np.testing.assert_array_equal(image, original[8:56, :616])
+            # At the left page edge both 32px margins fit on the right.
+            np.testing.assert_array_equal(image, original[:, :664])
             return np.full_like(image, (230, 208, 109))  # successful cleanup with a color cast
 
         try:
