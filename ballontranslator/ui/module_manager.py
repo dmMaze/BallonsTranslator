@@ -48,7 +48,7 @@ from ballontranslator.utils.py_package_manager import (
 from .custom_widget import ImgtransProgressMessageBox, ParamComboBox, ProgressMessageBox
 from .configpanel import ConfigPanel
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
-from ballontranslator.utils.config import pcfg, QwenBatchMode, RunStatus, save_config
+from ballontranslator.utils.config import pcfg, RunStatus, save_config
 from ballontranslator.utils.llm_profiles import (
     LLM_INPAINT_KEY, LLM_OCR_KEY, LLMProfile, profile_by_id, profile_from_config,
 )
@@ -1134,14 +1134,6 @@ class ImgtransThread(QThread):
         if self.parallel_trans and cfg_module.enable_translate:
             self.translate_thread.runTranslatePipeline(self.imgtrans_proj, self.stop_event)
 
-        qwen_mode = QwenBatchMode.AUTO
-        page_inpaint_options = {}
-        if cfg_module.enable_inpaint and getattr(self.inpainter, 'name', None) == 'qwen-image-2-1-turbo':
-            qwen_mode = cfg_module.qwen_batch_mode
-            if qwen_mode == QwenBatchMode.DRAW_MARGIN:
-                # Keep the same reference margin if the drawing tool changes during the run.
-                page_inpaint_options['brush_margin'] = pcfg.drawpanel.qwen_brush_margin
-
         for imgname in pages_to_iterate:
             
             # 检查是否请求停止
@@ -1297,11 +1289,7 @@ class ImgtransThread(QThread):
                     
                 if mask is not None or cfg_module.inpainter == LLM_INPAINT_KEY:
                     try:
-                        if qwen_mode == QwenBatchMode.WHOLE_PAGE:
-                            # Reuse one full-page view and let the detection mask limit the blend.
-                            height, width = img.shape[:2]
-                            page_inpaint_options['selection_rect'] = (0, 0, width, height)
-                        inpainted = self.inpainter.inpaint(img, mask, blk_list, **page_inpaint_options)
+                        inpainted = self.inpainter.inpaint(img, mask, blk_list)
                         self.imgtrans_proj.save_inpainted(imgname, inpainted)
                     except LLMUserActionRequiredError as e:
                         _show_llm_user_action_required_dialog(

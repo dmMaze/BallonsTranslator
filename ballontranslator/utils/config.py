@@ -70,19 +70,6 @@ class LLMGlossaryMode:
     Valid = (Matching, All)
 
 
-class QwenBatchMode:
-    """Reference areas for Qwen in the page pipeline.
-
-    >>> QwenBatchMode.WHOLE_PAGE
-    'whole_page'
-    """
-
-    AUTO = 'auto'
-    DRAW_MARGIN = 'draw_margin'
-    WHOLE_PAGE = 'whole_page'
-    Valid = (AUTO, DRAW_MARGIN, WHOLE_PAGE)
-
-
 class OCRTextPostprocess:
     """Canonical OCR text postprocessing modes stored in module config.
 
@@ -108,7 +95,6 @@ class ModuleConfig(Config):
     enable_ocr: bool = True
     enable_translate: bool = True
     enable_inpaint: bool = True
-    qwen_batch_mode: str = QwenBatchMode.AUTO
     # 是否在 OCR 后进行字体检测（默认不启用）
     ocr_font_detect: bool = False
     ocr_text_postprocess: str = OCRTextPostprocess.NONE
@@ -227,9 +213,6 @@ class ModuleConfig(Config):
                     f'Discard invalid module.{setting_name} config: expected a boolean.'
                 )
                 setattr(self, setting_name, default)
-        if self.qwen_batch_mode not in QwenBatchMode.Valid:
-            LOGGER.warning('Discard invalid module.qwen_batch_mode %r.', self.qwen_batch_mode)
-            self.qwen_batch_mode = QwenBatchMode.AUTO
         if self.ocr_text_postprocess not in OCRTextPostprocess.Valid:
             self.ocr_text_postprocess = OCRTextPostprocess.NONE
         if self.translate_context not in TranslateContext.Valid:

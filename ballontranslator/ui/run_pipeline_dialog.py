@@ -55,7 +55,6 @@ from ballontranslator.utils.config import (
     LLMGlossaryMode,
     LLMTranslateContext,
     OCRTextPostprocess,
-    QwenBatchMode,
     pcfg,
     save_config,
     TranslateContext,
@@ -893,7 +892,7 @@ class RunPipelineDialog(QDialog):
         self.llm_ocr_settings.setVisible(module_name == LLM_OCR_KEY)
         self._fit_to_current_workflow()
 
-    def _build_inpainting_settings(self, section: QWidget, layout: QVBoxLayout) -> None:
+    def _build_inpainting_settings(self, section: QWidget, layout: QVBoxLayout):
         self.skip_simple_cases = self._add_checkbox_setting(
             section,
             layout,
@@ -912,30 +911,6 @@ class RunPipelineDialog(QDialog):
             pcfg.module,
             'filter_mask_by_bboxes',
         )
-
-        self.qwen_batch_row = QWidget(section)
-        self.qwen_batch_row.setObjectName('RunPipelineGeneralSettingRow')
-        row = QHBoxLayout(self.qwen_batch_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        label = QLabel(self.tr('Qwen batch mode'), self.qwen_batch_row)
-        label.setObjectName('RunPipelineSettingLabel')
-        row.addWidget(label)
-        row.addStretch()
-        self.qwen_batch_combo = BottomBorderComboBox(self.qwen_batch_row)
-        self.qwen_batch_combo.addItem(self.tr('Regions (automatic margin)'), QwenBatchMode.AUTO)
-        self.qwen_batch_combo.addItem(self.tr('Regions (brush/R margin)'), QwenBatchMode.DRAW_MARGIN)
-        self.qwen_batch_combo.addItem(self.tr('Whole page (one pass)'), QwenBatchMode.WHOLE_PAGE)
-        self.qwen_batch_combo.setCurrentIndex(self.qwen_batch_combo.findData(pcfg.module.qwen_batch_mode))
-        self.qwen_batch_combo.setAccessibleName(label.text())
-        label.setBuddy(self.qwen_batch_combo)
-        self.qwen_batch_row.setToolTip(self.tr('Whole page runs Qwen once per page and updates only masked pixels.'))
-        self.qwen_batch_combo.currentIndexChanged.connect(self._on_qwen_batch_mode_changed)
-        row.addWidget(self.qwen_batch_combo)
-        layout.addWidget(self.qwen_batch_row)
-        self.qwen_batch_row.setVisible(pcfg.module.inpainter == 'qwen-image-2-1-turbo')
-
-    def _on_qwen_batch_mode_changed(self) -> None:
-        pcfg.module.qwen_batch_mode = self.qwen_batch_combo.currentData()
 
     def _translation_options(self, key: str, current: str):
         options = list(self.translator_metadata.get(key, ()))
@@ -1479,9 +1454,6 @@ class RunPipelineDialog(QDialog):
     def setModuleSelection(self, module_type: str, module_name: str) -> None:
         if module_type == 'ocr':
             self._set_llm_ocr_settings_visible(module_name)
-        elif module_type == 'inpainter':
-            self.qwen_batch_row.setVisible(module_name == 'qwen-image-2-1-turbo')
-            self._fit_to_current_workflow()
         for activator in self.module_activators:
             if activator.module_type == module_type:
                 activator.setModule(module_name)
