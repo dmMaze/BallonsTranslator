@@ -29,7 +29,7 @@ from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLab
 from .canvas import Canvas
 from .misc import ndarray2pixmap, themed_icon_path
 from ballontranslator.utils.config import DrawPanelConfig, MAX_QWEN_BRUSH_MARGIN, pcfg
-from ballontranslator.modules.inpaint import INPAINT_ALPHA_RADIUS, is_promptable_inpainter
+from ballontranslator.modules.inpaint import is_promptable_inpainter
 from ballontranslator.utils.llm_profiles import LLMProfile, LLM_INPAINT_KEY, profile_by_id
 from ballontranslator.utils.shared import CONFIG_COMBOBOX_SHORT, CONFIG_COMBOBOX_HEIGHT
 from ballontranslator.utils.logger import logger as LOGGER
@@ -1377,9 +1377,9 @@ class DrawingPanel(Widget):
         options = {}
         if pcfg.drawpanel.inpainter == 'qwen-image-2-1-turbo':
             margin = pcfg.drawpanel.qwen_brush_margin
-            # Even a zero-margin model edit needs nearby alpha for the final PNG.
+            # The shared alpha sampler needs a 7px border for its 15x15 dilation.
             has_alpha = page.ndim == 3 and page.shape[2] == 4
-            source_margin = max(margin, INPAINT_ALPHA_RADIUS) if has_alpha else margin
+            source_margin = max(margin, 7) if has_alpha else margin
             bounds = qwen_inpaint_window(edit_rect, width, height, brush_margin=source_margin)
             options.update(brush_margin=margin, edit_rect=edit_rect)
             if rectangle:
