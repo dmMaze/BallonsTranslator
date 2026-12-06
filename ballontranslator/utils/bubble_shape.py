@@ -130,13 +130,24 @@ def load_bubble_shape(value: object) -> Optional[BubbleShape]:
         return None
 
 
+_NECK_SEARCH_BUDGET = 256
+
+
 def _neck_cells(polygon: np.ndarray, anchors: np.ndarray, indices: list[int],
-                tolerance: float) -> Optional[dict[int, np.ndarray]]:
-    """Split at recessed corners only when every source anchor gets a lobe."""
+                tolerance: float, budget: Optional[list[int]] = None) -> Optional[dict[int, np.ndarray]]:
+    """Split at recessed corners only when every source anchor gets a lobe.
+
+    ``budget`` holds the sub-polygon searches left for the whole split. Failed
+    lobes backtrack into other cuts, which grows exponentially with recessed
+    corners, so an exhausted search gives up and callers use source bisectors.
+    """
     if len(indices) == 1:
         return {indices[0]: polygon}
-    if not 4 <= len(polygon) <= 128:
+    if budget is None:
+        budget = [_NECK_SEARCH_BUDGET]
+    if budget[0] <= 0 or not 4 <= len(polygon) <= 128:
         return None
+    budget[0] -= 1
     orientation = np.sign(cv2.contourArea(polygon, oriented=True))
     hull = cv2.convexHull(polygon)
     incoming = polygon - np.roll(polygon, 1, axis=0)
@@ -188,9 +199,9 @@ def _neck_cells(polygon: np.ndarray, anchors: np.ndarray, indices: list[int],
             (left_indices if in_left else right_indices).append(index)
         if not left_indices or not right_indices or len(left_indices) + len(right_indices) != len(indices):
             continue
-        first_cells = _neck_cells(left, anchors, left_indices, tolerance)
+        first_cells = _neck_cells(left, anchors, left_indices, tolerance, budget)
         if first_cells is not None:
-            second_cells = _neck_cells(right, anchors, right_indices, tolerance)
+            second_cells = _neck_cells(right, anchors, right_indices, tolerance, budget)
             if second_cells is not None:
                 return first_cells | second_cells
     return None

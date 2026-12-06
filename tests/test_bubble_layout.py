@@ -403,6 +403,27 @@ class BubbleLayoutTests(unittest.TestCase):
             self.assertFalse(np.any(cells[0] & cells[1]))
             self.assertFalse(np.any((cells[0] | cells[1]) & (mask == 0)))
 
+    def test_unsplittable_necks_stop_searching_and_use_source_bisectors(self) -> None:
+        angles = np.arange(20) * np.pi / 10
+        radii = np.where(np.arange(20) % 2, 55, 90)
+        star = 100 + radii[:, None] * np.column_stack((np.cos(angles), np.sin(angles)))
+        mask = np.zeros((200, 200), np.uint8)
+        cv2.fillPoly(mask, [np.round(star).astype(np.int32)], 1)
+        # No corner-to-corner cut separates the central pair, so no lobe split exists.
+        tips = 100 + 70 * np.column_stack((np.cos(angles[:8:2]), np.sin(angles[:8:2])))
+        anchors = np.concatenate((tips, [[100., 100.], [100.01, 100.]]))
+        convex_hull, searched = cv2.convexHull, []
+
+        def bounded_hull(polygon: np.ndarray) -> np.ndarray:
+            searched.append(None)  # One hull per searched sub-polygon.
+            self.assertLess(len(searched), 2000, 'neck search keeps backtracking')
+            return convex_hull(polygon)
+
+        with patch.object(cv2, 'convexHull', bounded_hull):
+            cells = partition_bubble(mask, (200, 200), anchors)
+        self.assertTrue(all(cell.any() for cell in cells))
+        np.testing.assert_array_equal(np.sum(cells, axis=0), mask != 0)
+
     def test_coincident_bubble_anchors_keep_separate_nonempty_flows(self) -> None:
         mask = np.zeros((80, 100), np.uint8)
         cv2.ellipse(mask, (50, 40), (45, 35), 0, 0, 360, 1, -1)
