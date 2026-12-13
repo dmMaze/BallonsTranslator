@@ -8,6 +8,7 @@ import textwrap
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from typing import Optional
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -295,6 +296,8 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 if font_id < 0:
                     raise RuntimeError('Cannot load the bundled test font')
                 cls.addClassCleanup(db.removeApplicationFont, font_id)
+        # Latin samples exercise the same UTF-16 ranges without missing glyphs.
+        cls._has_korean = bool(db.families(QFontDatabase.WritingSystem.Korean))
 
     @classmethod
     def _item(cls, stack: TextEffectStack, vertical: bool = False):
@@ -1561,6 +1564,15 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             with self.subTest(export=export):
                 self._check_outside_stroke(item, export=export)
 
+    def test_ime_preedit_follows_slanted_text_fill(self) -> None:
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                item = self._black_text('안!', vertical=vertical)
+                item.set_text_transform(TextTransformStack((
+                    ProjectiveTextTransform(vertical_scale=1.2),
+                ), glyph_slant_angle=20))
+                self._check_ime_fill(item, '녕', 1)
+
     def test_outside_stroke_keeps_overflowing_vertical_bubble_ink(self) -> None:
         item = self._black_text('안녕', vertical=True)
         frame = QRectF(140, 60, 40, 60)
@@ -1623,6 +1635,238 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         item.setTextCursor(cursor)
         item.setTateChuYoko(True)
         self.assertTrue(item.tate_chu_yoko_enabled())
+
+    def test_stroke_follows_ime_preedit_before_commit(self) -> None:
+        stack = TextEffectStack(effects=(self._white_stroke,))
+        # In vertical text the exclamation mark can use a different font
+        # from the composing syllable. Its outline must keep the same baseline.
+        for initial, syllable in (
+            ('', '안'), ('안!', '녕'), ('안! 오늘은\n날씨가 좋아요', '녕'),
+        ):
+            for vertical in (False, True):
+                with self.subTest(initial=initial, vertical=vertical):
+                    item = self._black_text(initial, vertical=vertical)
+                    item.set_text_effects(stack)
+                    self._begin_ime_edit(item, 1 if initial else 0)
+                    steps = item.document().availableUndoSteps()
+                    if '\n' in initial:
+                        # Split a shaped run, then shrink the composing glyph.
+                        # A fresh committed render must show no leftover ink.
+                        for text in ('Hi', '넓', 'ㄴ'):
+                            self._compose(item, text)
+                            self._render(item)
+                    self._compose(item, syllable)
+                    composing = self._render(item)
+                    self.assertTrue(np.any(composing[..., 0] > 200))
+                    self.assertEqual(item.toPlainText(), initial)
+                    self.assertEqual(item.document().availableUndoSteps(), steps)
+
+                    self._commit_ime(item, syllable)
+                    # Compare the same live paint path with the caret hidden.
+                    # Leaving edit mode can switch Qt from subpixel to grayscale
+                    # antialiasing, even with no stroke.
+                    with patch.object(item.layout, 'defer_cursor_paint', True):
+                        np.testing.assert_array_equal(self._render(item), composing)
+                    item.endEdit(keep_focus=False)
+                    self.assertEqual(
+                        item.toPlainText(), initial[:1] + syllable + initial[1:],
+                    )
+                    # The transparent scene still exposes exact outline coverage.
+                    np.testing.assert_array_equal(
+                        self._render(item)[..., 3], composing[..., 3],
+                    )
+                    item.undo()
+                    self.assertEqual(item.toPlainText(), initial)
+
+    def _begin_ime_edit(
+        self, item: TextBlkItem, pos: int, *, ruby: Optional[tuple[int, str]] = None, tcy: bool = False,
+    ) -> None:
+        view = QGraphicsView(item.scene())
+        self.addCleanup(view.deleteLater)
+        self.addCleanup(view.close)
+        view.show()
+        view.setFocus()
+        item.startEdit()
+        if tcy:
+            self._combine_digits(item)
+        cursor = item.textCursor()
+        if ruby:
+            start, reading = ruby
+            cursor.setPosition(start)
+            cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+            item.setTextCursor(cursor)
+            item.setRuby('group', reading, 'over')
+        cursor.setPosition(pos)
+        item.setTextCursor(cursor)
+        self.app.processEvents()
+
+    @staticmethod
+    def _compose(item: TextBlkItem, text: str) -> None:
+        # Keep the blinking caret out of pixel comparisons.
+        caret = QInputMethodEvent.Attribute(QInputMethodEvent.AttributeType.Cursor, 1, 0, None)
+        item.inputMethodEvent(QInputMethodEvent(text, [caret]))
+
+    @staticmethod
+    def _commit_ime(item: TextBlkItem, text: str) -> None:
+        event = QInputMethodEvent()
+        event.setCommitString(text)
+        item.inputMethodEvent(event)
+
+    def test_selection_spanning_preedit_leaves_the_composition_unselected(self) -> None:
+        item = self._black_text('AB')
+        self._begin_ime_edit(item, 1)
+        item.inputMethodEvent(QInputMethodEvent('X', []))
+        cursor = item.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        selection = QAbstractTextDocumentLayout.Selection()
+        selection.cursor = cursor
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor('red'))
+        fmt.setForeground(QColor('red'))
+        selection.format = fmt
+        context = QAbstractTextDocumentLayout.PaintContext()
+        context.selections = [selection]
+        renderer = item.effect_renderer
+        image = QImage(320, 180, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        try:
+            renderer._paint_preedit(painter, renderer._editing_feedback_context(context))
+        finally:
+            painter.end()
+        # A and B have separate highlight bands with an unselected X between.
+        pixels = pixmap2ndarray(image, keep_alpha=True)
+        red = (pixels[..., 0] > 200) & (pixels[..., 1] < 64) & (pixels[..., 3] > 128)
+        columns = red.any(axis=0)
+        self.assertEqual(np.count_nonzero(columns[1:] & ~columns[:-1]), 2)
+        item.inputMethodEvent(QInputMethodEvent())
+        item.endEdit(keep_focus=False)
+
+    def _check_ime_fill(
+        self, item: TextBlkItem, text: str, pos: int, *, reading: str = '',
+        tcy: bool = False, repaints: int = 1,
+    ) -> None:
+        initial = item.toPlainText()
+        fill = TextFillEffect(paint=self._constant_gradient((0, 0, 255)))
+        item.set_text_effects(TextEffectStack(
+            effects=(fill,) if reading else (self._white_stroke, fill),
+        ))
+        self._begin_ime_edit(item, pos, ruby=(0, reading) if reading else None, tcy=tcy)
+        self._compose(item, text)
+        # A borrowed Qt selection format can expire between repaints. Only
+        # the composing glyph should be black, and it must align on commit.
+        for _ in range(repaints):
+            pixels = self._render(item)
+            ink = (pixels[..., 3] > 160) & (pixels[..., :3].max(axis=2) < 64)
+            self.assertTrue(ink.any())
+            blue = (pixels[..., 3] > 160) & (pixels[..., 2] > 192) & (pixels[..., 0] < 64)
+            self.assertTrue(blue.any())
+        self.assertEqual(item.toPlainText(), initial)
+        self._commit_ime(item, text)
+        item.endEdit(keep_focus=False)
+        self.assertEqual(item.toPlainText(), initial[:pos] + text + initial[pos:])
+        committed = self._render(item)
+        blue = (committed[..., 3] > 64) & (committed[..., 2] > 128) & (committed[..., 0] < 160)
+        self.assertEqual(np.count_nonzero(ink & ~blue), 0)
+
+    def test_ime_feedback_keeps_committed_text_colored(self) -> None:
+        cases = (
+            ((False, '안!', '녕'), (True, '第12話', '3')) if self._has_korean
+            else ((False, 'A!', 'B'), (True, 'A12B', '3'))
+        )
+        for vertical, text, preedit in cases:
+            with self.subTest(text=text):
+                item = self._black_text(text, vertical=vertical)
+                self._check_ime_fill(item, preedit, 2 if vertical else 1, tcy=vertical, repaints=3)
+
+    def test_ime_cursor_stays_in_the_preedit(self) -> None:
+        base, reading, preedit = (
+            ('志', 'こころざし', '가나') if self._has_korean else ('A', 'reading', 'xy')
+        )
+        item = self._black_text(base)
+        self._begin_ime_edit(item, 1, ruby=(0, reading))
+
+        def caret_rect(offset: int) -> QRectF:
+            caret = QInputMethodEvent.Attribute(
+                QInputMethodEvent.AttributeType.Cursor, offset, 1, None,
+            )
+            item.inputMethodEvent(QInputMethodEvent(preedit, [caret]))
+            return QRectF(item.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle))
+
+        start, end = caret_rect(0), caret_rect(2)
+        self.assertLess(start.x(), end.x())
+        self.assertEqual(caret_rect(-1), start)
+        self.assertEqual(caret_rect(7), end)
+        item.inputMethodEvent(QInputMethodEvent())
+        item.endEdit(keep_focus=False)
+        self.assertEqual(item.toPlainText(), base)
+
+    def test_ime_after_wide_ruby_uses_the_committed_glyph_position(self) -> None:
+        base, reading, text = (
+            ('志', 'こころざし', '안') if self._has_korean else ('A', 'reading', 'B')
+        )
+        self._check_ime_fill(self._black_text(base), text, 1, reading=reading)
+
+    def test_ruby_hits_exclude_uncommitted_text(self) -> None:
+        text, reading, preedit = (
+            ('안日本', 'にほん', '가나') if self._has_korean else ('ABB', 'bbb', 'xy')
+        )
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                item = self._black_text(text, vertical=vertical)
+                item.setRect([0, 0, 360, 360])
+                self._begin_ime_edit(item, 1, ruby=(1, reading))
+                item.inputMethodEvent(QInputMethodEvent(preedit, []))
+                self.assertEqual(item.toPlainText(), text)
+                layout = item.layout
+                block = item.document().firstBlock()
+                self.assertEqual(block.layout().preeditAreaText(), preedit)
+                placement = (
+                    layout._vertical_ruby_placements(block)[0] if vertical
+                    else layout._ruby_line_placements(block, block.layout().lineAt(0))[0]
+                )
+                # Both the reading and the base must hit the original
+                # document positions even though two extra cells are visible.
+                for rect in (placement.cell, placement.ink_bounds):
+                    hits = []
+                    for fraction in (0.12, 0.5, 0.88):
+                        point = rect.center()
+                        if vertical:
+                            point.setY(rect.top() + rect.height() * fraction)
+                        else:
+                            point.setX(rect.left() + rect.width() * fraction)
+                        hits.append(layout.hitTest(point, Qt.HitTestAccuracy.FuzzyHit))
+                    self.assertEqual(hits, [1, 2, 3])
+                item.inputMethodEvent(QInputMethodEvent())
+                item.endEdit(keep_focus=False)
+
+    def test_preedit_moves_the_effect_surface_and_ruby_with_the_suffix(self) -> None:
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                item = self._black_text('안日本', vertical=vertical)
+                self._begin_ime_edit(item, 1, ruby=(1, 'にほん'))
+                item.set_text_effects(TextEffectStack(effects=(
+                    self._white_stroke,
+                    TextFillEffect(paint=self._constant_gradient((0, 0, 220))),
+                )))
+                self.app.processEvents()
+                self._compose(item, '녕')
+                before = self._render(item)
+                rect = item.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle)
+                self.assertEqual(item.toPlainText(), '안日本')
+                self._commit_ime(item, '녕')
+                self.assertFalse(rect.isEmpty())
+                self.assertEqual(
+                    rect, item.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle),
+                )
+                item.endEdit(keep_focus=False)
+                self.assertEqual(item.toPlainText(), '안녕日本')
+                # IME feedback owns the composing glyph's color. Compare ink
+                # positions since Qt 5 can round edge alpha differently on
+                # the first native paint of the reading.
+                np.testing.assert_array_equal(
+                    before[..., 3] > 0, self._render(item)[..., 3] > 0,
+                )
 
     def test_noop_filter_preserves_public_center_stroke_appearance(self):
         noop = FilterEffect('builtin:noise', params={

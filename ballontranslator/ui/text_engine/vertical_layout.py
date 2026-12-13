@@ -43,6 +43,7 @@ from .rendering.emphasis import (
 from .rendering.glyph import (
     GLYPH_DILATED_STROKE_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_RANGE_LENGTH,
+    _range_with_preedit,
     draw_slanted_line,
     glyph_geometry,
     stroke_alignment_format,
@@ -339,6 +340,28 @@ class _PlainColumnLayout(NamedTuple):
     draw_offsets: Optional[Tuple[Tuple[float, float], ...]] = None
 
 
+class _VerticalPreedit(NamedTuple):
+    """UTF-16 insertion in the one paragraph currently owned by the IME.
+
+    >>> ime = _VerticalPreedit(0, 1, 2, 'Aかな12', None)
+    >>> ime.display_span(1, 2), ime.document_offset(4)
+    ((3, 2), 2)
+    """
+
+    block_number: int
+    start: int
+    length: int
+    display_text: str
+    char_format: CharFontFormat
+
+    def document_offset(self, offset: int) -> int:
+        return offset - min(max(0, offset - self.start), self.length)
+
+    def display_span(self, start: int, length: int) -> tuple[int, int]:
+        lo, hi = _range_with_preedit(start, start + length, self.start, self.length)
+        return lo, hi - lo
+
+
 class VerticalTextDocumentLayout(SceneTextLayout):
     def __init__(self, doc: QTextDocument, fontformat: FontFormat):
         super().__init__(doc, fontformat)
@@ -364,6 +387,29 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._plain_column_context: Optional[tuple] = None
         self._plain_column_reused: set[int] = set()
         self._plain_column_stroke_format = stroke_alignment_format()
+        self._preedit: Optional[_VerticalPreedit] = None
+
+    def _block_preedit(self, block: QTextBlock) -> Optional[_VerticalPreedit]:
+        ime = self._preedit
+        return ime if ime and ime.block_number == block.blockNumber() else None
+
+    def _layout_text(self, block: QTextBlock) -> str:
+        ime = self._block_preedit(block)
+        return ime.display_text if ime else block.text()
+
+    def _document_position(self, block: QTextBlock, offset: int) -> int:
+        ime = self._block_preedit(block)
+        return block.position() + (ime.document_offset(offset) if ime else offset)
+
+    def get_char_fontfmt(
+        self, block_number: int, char_idx: int
+    ) -> Optional[CharFontFormat]:
+        preedit = self._preedit
+        if preedit is not None and preedit.block_number == block_number:
+            if preedit.start <= char_idx < preedit.start + preedit.length:
+                return preedit.char_format
+            char_idx = preedit.document_offset(char_idx)
+        return super().get_char_fontfmt(block_number, char_idx)
 
     def _plain_column_formats(self, layout: QTextLayout) -> Optional[tuple]:
         formats = layout.formats()
@@ -549,7 +595,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def _alignment_column_shift(self) -> float:
         if self.flow_profile is not None:
             return 0.0
-        slack = max(0.0, self.available_width - self._column_content_width())
+        # Anchor temporary overflow at the same edge as a committed resize.
+        slack = self.available_width - self._column_content_width()
+        if self._preedit is None:
+            slack = max(0.0, slack)
         if self.fontformat.alignment == TextAlignment.Left:
             target_left = self._effect_padding
         elif self.fontformat.alignment == TextAlignment.Center:
@@ -692,6 +741,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._selection_geometry_cache.clear()
         doc_margin = self._effect_padding
         for _ in self.flow_layout_passes(vertical=True):
+            self._preedit = None
             self.min_height = 0
             self.layout_left = 0
             self.line_spaces_lst = []
@@ -709,12 +759,14 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
         enlarged = False
         x_shift = 0
-        if self.layout_left < doc_margin and self.flow_profile is None:
+        # Transient composition can wrap, but only committed text may grow the frame.
+        can_enlarge = self.flow_profile is None and self._preedit is None
+        if can_enlarge and self.layout_left + 1e-9 < doc_margin:
             x_shift = doc_margin - self.layout_left
             self.max_width += x_shift
             self.available_width = self.max_width - 2*doc_margin
             enlarged = True
-        if self.min_height - doc_margin > self.available_height and self.flow_profile is None:
+        if can_enlarge and self.min_height - doc_margin > self.available_height + 1e-9:
             self.available_height = self.min_height - doc_margin
             self.max_height = self.available_height + doc_margin * 2
             enlarged = True
@@ -852,7 +904,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             hangul_baselines = {}
 
             layout = block.layout()
-            blk_text = block.text()
+            blk_text = self._layout_text(block)
             has_text_combine = bool(self.text_combine_ranges[blk_no])
             utf16_indexing = (
                 custom_rendering
@@ -1078,8 +1130,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             block_number
         ][line_number]
         # Column metrics belong to the visible run after native leading spaces.
+        ime = self._block_preedit(block)
+        last_position = block.length() - 2 + (ime.length if ime else 0)
         char_position = min(
-            line_position + leading, max(0, block.length() - 2),
+            line_position + leading, max(0, last_position),
         )
         return self.per_char_records[block_number].get(char_position, {})
 
@@ -1119,7 +1173,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             block.blockNumber()
         ][line_number]
         text_length = line.textLength()
-        if line_position + text_length > _utf16_length(block.text()):
+        text = self._layout_text(block)
+        if line_position + text_length > _utf16_length(text):
             return []
 
         # An all-whitespace QTextLine reports the same run as both leading
@@ -1163,13 +1218,13 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             ).get('ruby_trailing_gap', 0.0)
         if content_length > 0:
             content = _utf16_slice(
-                block.text(), content_start, content_length
+                text, content_start, content_length
             )
             graphemes = _grapheme_ranges(content)
             if graphemes:
                 run_height = max(content_bottom - content_top, 0.0)
                 cell_height = run_height / len(graphemes)
-                char = _utf16_char_at(block.text(), content_start)
+                char = _utf16_char_at(text, content_start)
                 char = self._line_record(block, line_number).get(
                     'orientation_char', char
                 )
@@ -1224,7 +1279,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         ][line_number]
         char_position = min(
             line_position + leading,
-            max(0, _utf16_length(block.text()) - 1),
+            max(0, _utf16_length(self._layout_text(block)) - 1),
         )
         # Empty blocks have no character-format fragment, but layoutBlock()
         # still records the real width of their editable column.
@@ -1353,23 +1408,31 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def _refresh_base_ink_bounds(self) -> None:
         """Cache vertical ink that can extend beyond the logical frame.
 
-        Bubble flow keeps its frame even when upright columns overflow. Normal
-        layout grows its frame, but rotated lines and Hangul can still overhang.
+        Bubble flow and IME composition keep their frames when upright columns
+        overflow. Rotated lines and Hangul can also overhang a growing frame.
 
         >>> callable(VerticalTextDocumentLayout._refresh_base_ink_bounds)
         True
         """
         bounds = QRectF()
+        # Avoid changing the source rectangle and discarding a transformed
+        # item's remap while the composition still fits its ordinary frame.
+        overset = self.flow_profile is not None or (
+            self._preedit is not None and (
+                self._column_content_width() > self.available_width + 1e-9
+                or self.min_height - self._effect_padding > self.available_height + 1e-9
+            )
+        )
         block = self.document().firstBlock()
         while block.isValid():
             text_layout = block.layout()
-            block_text = block.text()
+            block_text = self._layout_text(block)
             for line_number in range(text_layout.lineCount()):
                 placement = self.vertical_line_placement(block, line_number)
                 if placement is None:
                     continue
                 line, offset, orientation = placement
-                if self.flow_profile is None and orientation.isIdentity() and not _is_hangul(
+                if not overset and orientation.isIdentity() and not _is_hangul(
                     _utf16_slice(
                         block_text, line.textStart(), line.textLength()
                     ).lstrip()
@@ -1605,8 +1668,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         (abs(point.y() - y), position)
                         for y, position in boundaries
                     )
-                    return block.position() + local
-                return placement.unit.start
+                else:
+                    local = local_start
+                return self._document_position(block, local)
             block = block.next()
         return None
 
@@ -1714,9 +1778,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     line, transform, cell, point
                 )
                 trailing = self.line_spaces_lst[block.blockNumber()][line_number][0]
-                return block.position() + min(
-                    position, source_line.textStart() + source_line.textLength() - trailing
-                )
+                end = source_line.textStart() + source_line.textLength() - trailing
+                return self._document_position(block, min(position, end))
             block = block.next()
         return None
 
@@ -1741,7 +1804,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 tate_chu_yoko_transform(line, text_combine_cell),
             )
         block_number = block.blockNumber()
-        block_text = block.text()
+        block_text = self._layout_text(block)
         block_text_length = _utf16_length(block_text)
         _, leading_spaces, _, line_position = self.line_spaces_lst[
             block_number
@@ -1783,7 +1846,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 if block.blockNumber() < len(self._ruby_metrics):
                     metric = self._ruby_metrics[
                         block.blockNumber()
-                    ].containing(cursor_position)
+                    ].containing(block.position() + cpos)
                     if metric is not None:
                         start = metric.unit.start - block.position()
                         end = metric.unit.end - block.position()
@@ -1932,7 +1995,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         while block.isValid():
             blk_no = block.blockNumber()
             layout = block.layout()
-            blk_text = block.text()
+            blk_text = self._layout_text(block)
             has_tcy = bool(self.text_combine_ranges[blk_no])
             stroke_tcy_block = self._is_painting_stroke and has_tcy
             tcy_unpad = (
@@ -2189,7 +2252,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         break
                 break
             blk = blk.next()
-        return blk.position() + off
+        return self._document_position(blk, off)
 
     def hitTest(self, point: QPointF, accuracy: Qt.HitTestAccuracy) -> int:
         return self._source_hit_test(self.map_input_point(point))
@@ -2216,6 +2279,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         ]
         shared_formats = tuple(formats)
         run_formats = {}
+        preedit = self._block_preedit(block)
         for start, length, _group_id in ranges:
             end = start + length
             # Keep each run's overlays as they are built, so shaping does not
@@ -2227,9 +2291,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             text = _utf16_slice(block_text, start, length)
             grapheme_count = _grapheme_count(text)
             feature_name = _TATE_CHU_YOKO_WIDTH_FEATURES.get(grapheme_count)
+            source_start = preedit.document_offset(start) if preedit else start
+            source_end = preedit.document_offset(end) if preedit else end
             source_ranges = self.fragment_format_ranges(
-                block.blockNumber(), start, end
-            ) or ((start, end, block.charFormat()),)
+                block.blockNumber(), source_start, source_end
+            ) or ((source_start, source_end, block.charFormat()),)
             for range_start, range_end, source_format in source_ranges:
                 char_format = QTextCharFormat()
                 if abs(letter_spacing_value(
@@ -2262,6 +2328,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 entry = QTextLayout.FormatRange()
                 entry.start = range_start
                 entry.length = range_end - range_start
+                if preedit:
+                    entry.start, entry.length = preedit.display_span(
+                        entry.start, entry.length
+                    )
                 entry.format = char_format
                 formats.append(entry)
                 run_formats[start].append(entry)
@@ -2338,8 +2408,26 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         blk_line_spaces = []
 
         block_no = block.blockNumber()
+        # QTextLine positions include the temporary UTF-16 units, while
+        # block.text() and document fragments still describe committed text.
+        tl = block.layout()
+        preedit = tl.preeditAreaText()
+        if preedit:
+            start = tl.preeditAreaPosition()
+            prefix = _utf16_slice(blk_text, 0, start)
+            blk_text = prefix + preedit + blk_text[len(prefix):]
+            fmt = super().get_char_fontfmt(block_no, max(start - 1, 0))
+            self._preedit = _VerticalPreedit(
+                block_no, start, _utf16_length(preedit), blk_text,
+                fmt or CharFontFormat(block.charFormat(), self.letter_spacing),
+            )
         custom_rendering = self.render_delegate is not None
         text_combine_ranges = text_combine_upright_ranges(block)
+        if preedit and text_combine_ranges:
+            text_combine_ranges = tuple(
+                (*self._preedit.display_span(start, length), group)
+                for start, length, group in text_combine_ranges
+            )
         self.text_combine_ranges.append(text_combine_ranges)
         text_combine_formats = self._prepare_tate_chu_yoko_layout_formats(
             block, blk_text, text_combine_ranges
@@ -2376,7 +2464,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         blk_text_len = (
             _utf16_length(blk_text) if utf16_indexing else len(blk_text)
         )
-        if blk_text_len != 0:
+        if block.length() > 1:
             block_width = self.block_ideal_width[block_no]
         else:
             block_width = CharFontFormat(block.charFormat()).tbr.width()
@@ -2393,8 +2481,6 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             x_offset = self.x_offset_lst[-1]
 
         char_idx = 0
-        tl = block.layout()
-        has_preedit = bool(tl.preeditAreaText())
         tl.beginLayout()
         option = doc.defaultTextOption()
         option.setWrapMode(QTextOption.WrapAnywhere)
@@ -2511,7 +2597,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 # During IME, native lengths also contain temporary characters
                 # absent from the authored range; keep that native run intact.
                 num_lspaces = 0
-                num_rspaces = 0 if has_preedit else max(0, text_len - text_combine_length)
+                num_rspaces = 0 if preedit else max(0, text_len - text_combine_length)
             ink_start = line.textStart() + num_lspaces
             ink_length = max(
                 0,
@@ -2938,7 +3024,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             not custom_rendering and self.flow_profile is None and 0 < blk_text_len <= 128
             and '\ufffc' not in blk_text
             and not column_overflow and not text_combine_ranges
-            and not ruby_metrics and not tl.preeditAreaText()
+            and not ruby_metrics and not preedit
             and 0 < tl.lineCount() == len(ypos_list)
             and all(
                 emphasis_values(char_format)[0] == 'none'

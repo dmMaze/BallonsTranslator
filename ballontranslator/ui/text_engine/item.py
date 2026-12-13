@@ -49,7 +49,7 @@ from ..misc import td_pattern, table_pattern
 from .horizontal_layout import HorizontalTextDocumentLayout
 from .layout import DocumentFontSizes, font_point_size
 from .vertical_layout import VerticalTextDocumentLayout
-from .rendering.indexing import _grapheme_ranges
+from .rendering.indexing import _grapheme_ranges, _utf16_length
 from .effects.renderer import TextEffectRenderer
 from .geometry import TextItemGeometryController
 from .annotations import (
@@ -195,6 +195,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.geometry_controller = TextItemGeometryController(self)
         self.effect_renderer = TextEffectRenderer(self)
         self.pre_editing = False
+        self._preedit_cursor: Optional[int] = None
         self._resetting_ime = False
         self.blk: TextBlock = None
         self.fontformat: FontFormat = None
@@ -261,11 +262,22 @@ class TextBlkItem(QGraphicsTextItem):
             self.input_method_removed = (
                 cursor.selectionEnd() - cursor.selectionStart()
             )
-        if e.preeditString() == '':
+        preedit = e.preeditString()
+        self._preedit_cursor = None
+        if not preedit:
             self.pre_editing = False
             self.input_method_text = e.commitString()
         else:
             self.pre_editing = True
+            # The IME may query the candidate location before the next
+            # paint supplies the encoded cursor to vertical or Ruby layout.
+            length = _utf16_length(preedit)
+            offset = next((
+                attr.start for attr in e.attributes()
+                if attr.type == QInputMethodEvent.AttributeType.Cursor
+            ), length)
+            # Clamp before encoding. Qt reserves -1 for a hidden caret.
+            self._preedit_cursor = -(max(0, min(offset, length)) + 2)
         replacement_length = e.replacementLength()
         replacement_start = None
         replacement_end = None
@@ -312,7 +324,7 @@ class TextBlkItem(QGraphicsTextItem):
         else:
             super().inputMethodEvent(e)
         if (
-            e.preeditString() == ''
+            not preedit
             and not e.commitString()
             and replacement_length == 0
         ):
@@ -827,14 +839,15 @@ class TextBlkItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return self.geometry_controller.contains(point)
 
-    def inputMethodQuery(self, query):
+    def inputMethodQuery(self, query: Qt.InputMethodQuery) -> object:
         value = super().inputMethodQuery(query)
         if (
             query == Qt.InputMethodQuery.ImCursorRectangle
             and self.layout is not None
         ):
+            position = self._preedit_cursor if self.pre_editing else None
             cursor_rect = self.layout.source_cursor_rect(
-                self.textCursor().position()
+                self.textCursor().position() if position is None else position
             )
             if cursor_rect is not None:
                 value = cursor_rect

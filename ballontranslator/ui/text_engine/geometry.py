@@ -1077,7 +1077,9 @@ class TextItemGeometryController:
         cursor_position = layout.deferred_cursor_position
         cursor_changed = cursor_position != self._surface_cursor_position
         self._surface_cursor_position = cursor_position
-        if cursor_position < 0:
+        # Qt reserves -1 for a hidden caret and encodes an IME cursor as
+        # -(offset + 2). The vertical layout decodes this in source space.
+        if cursor_position == -1:
             if cursor_changed:
                 self.item.update()
             return

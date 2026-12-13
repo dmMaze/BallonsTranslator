@@ -74,6 +74,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._space_caret_rects = {}
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
+        self._preedit_block: Optional[int] = None
         self._annotation_ink_bounds = QRectF()
         self._plain_line_cache: dict[int, _PlainLineLayout] = {}
         self._plain_line_context: Optional[tuple] = None
@@ -503,10 +504,17 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         rect = self._space_caret_rects.get(cursor_position)
         if rect is not None:
             return QRectF(rect)
-        block = self.document().findBlock(cursor_position)
+        if cursor_position < -1:
+            if self._preedit_block is None:
+                return None
+            block = self.document().findBlockByNumber(self._preedit_block)
+        else:
+            block = self.document().findBlock(cursor_position)
         if not block.isValid() or block.blockNumber() >= len(self._ruby_metrics):
             return None
-        local_position = cursor_position - block.position()
+        local_position = _block_cursor_position(block, cursor_position)
+        if local_position < 0:
+            return None
         block_metrics = self._ruby_metrics[block.blockNumber()]
         if not block_metrics:
             return None
@@ -563,13 +571,11 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         block: QTextBlock,
         line: QTextLine,
         metrics: RubyBlockMetrics,
-        text: Optional[str] = None,
     ) -> None:
         """Fit complete Ruby cells without retrying QTextLine widths."""
-        if not metrics:
+        if not metrics or metrics.format_index is None:
             return
-        if text is None:
-            text = block.text()
+        text = metrics.format_index.text
         line_start = line.textStart()
         line_end = min(
             line_start + line.textLength(), _utf16_length(text)
@@ -689,13 +695,16 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             )))
         return tuple(segments)
 
-    def _draw_ruby_base_line(
+    def draw_ruby_base_line(
         self,
         painter: QPainter,
         block: QTextBlock,
         line_number: int,
         context: QAbstractTextDocumentLayout.PaintContext,
+        *,
+        ime_range: Optional[QTextLayout.FormatRange] = None,
     ) -> None:
+        """Use the same Ruby spacing for the fill and transient IME feedback."""
         line = block.layout().lineAt(line_number)
         segments = self._ruby_line_segments(block, line)
         if not segments:
@@ -704,46 +713,22 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             (start, end, shift) for start, end, shift, _clip in segments
         )
         painter.save()
-        if context.clip.isValid():
-            painter.setClipRect(
-                context.clip, Qt.ClipOperation.IntersectClip
-            )
         try:
-            self._draw_ruby_base_line_once(
-                painter, block, line_number, context, shifts
-            )
+            if context.clip.isValid():
+                painter.setClipRect(context.clip, Qt.ClipOperation.IntersectClip)
+            if self.render_delegate is None:
+                draw_slanted_line(
+                    painter, block, line, QPointF(), QTransform(), 0.0, context,
+                    self._report_render_failure, horizontal_shifts=shifts,
+                    ime_range=ime_range,
+                )
+            else:
+                self.render_delegate.draw_horizontal_line(
+                    painter, block, line_number, context,
+                    horizontal_shifts=shifts, ime_range=ime_range,
+                )
         finally:
             painter.restore()
-
-    def _draw_ruby_base_line_once(
-        self,
-        painter: QPainter,
-        block: QTextBlock,
-        line_number: int,
-        context: QAbstractTextDocumentLayout.PaintContext,
-        shifts: Tuple[Tuple[int, int, float], ...],
-    ) -> None:
-        line = block.layout().lineAt(line_number)
-        if self.render_delegate is None:
-            draw_slanted_line(
-                painter,
-                block,
-                line,
-                QPointF(),
-                QTransform(),
-                0.0,
-                context,
-                self._report_render_failure,
-                horizontal_shifts=shifts,
-            )
-        else:
-            self.render_delegate.draw_horizontal_line(
-                painter,
-                block,
-                line_number,
-                context,
-                horizontal_shifts=shifts,
-            )
 
     def annotation_ink_bounds(self) -> QRectF:
         return QRectF(self._annotation_ink_bounds)
@@ -787,6 +772,16 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             block = block.next()
         self._annotation_ink_bounds = bounds
 
+    def _document_position(self, block: QTextBlock, offset: int) -> int:
+        # Ruby cells and QTextLine include the temporary UTF-16 range. A
+        # hit inside it belongs to the insertion point in the document.
+        if self._preedit_block is not None and self._preedit_block == block.blockNumber():
+            layout = block.layout()
+            start = layout.preeditAreaPosition()
+            if offset > start:
+                offset = max(start, offset - _utf16_length(layout.preeditAreaText()))
+        return block.position() + offset
+
     def _ruby_hit_test(self, point: QPointF) -> Optional[int]:
         block = self.document().firstBlock()
         while block.isValid():
@@ -827,8 +822,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 local = int(line.xToCursor(
                     point.x() - shift
                 ))
-                return block.position() + max(
-                    local_start, min(local, local_end)
+                return self._document_position(
+                    block, max(local_start, min(local, local_end))
                 )
             block = block.next()
         return None
@@ -843,7 +838,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             if not cell.contains(point):
                 continue
             local = int(line.xToCursor(point.x() - shift))
-            return block.position() + max(start, min(local, end))
+            return self._document_position(block, max(start, min(local, end)))
         return None
 
     def _paint_ruby_selection_backgrounds(
@@ -925,6 +920,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self._relocated_spaces = []
             self._space_caret_rects = {}
             self._ruby_metrics = []
+            self._preedit_block = None
             self._annotation_ink_bounds = QRectF()
             self._last_row_advance = None
             block = doc.firstBlock()
@@ -1024,7 +1020,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         off = max(off, line.textStart() + line.textLength())
                 break
             blk = blk.next()
-        return blk.position() + off
+        return self._document_position(blk, off)
 
     def layoutBlock(self, block: QTextBlock) -> int:
         doc = self.document()
@@ -1040,14 +1036,13 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
 
         ruby_metrics = prepare_horizontal_ruby_layout(block)
         self._ruby_metrics.append(ruby_metrics)
+        if ruby_metrics and tl.preeditAreaText():
+            self._preedit_block = block.blockNumber()
 
         option = doc.defaultTextOption()
         # maybe an option for it
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         tl.setTextOption(option)
-        font = block.charFormat().font()
-
-        # fm = QFontMetrics(font)
         doc_margin = self._effect_padding
 
         block_height = self.block_ideal_height[block.blockNumber()]
@@ -1124,9 +1119,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 self.flow_line -= 1
                 self._flow_widths.pop()
             protect_horizontal_ruby_wrap(block, line, ruby_metrics)
-            self._settle_horizontal_ruby_wrap(
-                block, line, ruby_metrics, block_text
-            )
+            self._settle_horizontal_ruby_wrap(block, line, ruby_metrics)
             nchar = line.textLength()
 
             dy = 0
@@ -1143,6 +1136,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     tbr, _ = tgt_cfmt.punc_rect('木fg')
                     dy = -tbr.top() - line.ascent()
                     idea_height = tbr.height()
+                elif paragraph_ink is not None and tl.preeditAreaText():
+                    # An initial IME composition has no format fragment yet.
+                    dy = -paragraph_ink.top() - line.ascent()
 
             if idea_height == -1:
                 idea_height = block_height
@@ -1365,7 +1361,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         ].values(),
                     )
                     for line_number in range(layout.lineCount()):
-                        self._draw_ruby_base_line(
+                        self.draw_ruby_base_line(
                             painter,
                             block,
                             line_number,
@@ -1414,7 +1410,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     )
                     if self._ruby_metrics[block.blockNumber()]:
                         for line_number in range(layout.lineCount()):
-                            self._draw_ruby_base_line(
+                            self.draw_ruby_base_line(
                                 painter,
                                 block,
                                 line_number,

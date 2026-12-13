@@ -14,8 +14,10 @@ from qtpy.QtGui import (
     QImage,
     QPaintDevice,
     QPainter,
+    QPalette,
     QPen,
     QPixmap,
+    QTextBlock,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -47,6 +49,7 @@ from ballontranslator.utils.text_effects import (
     primary_stroke,
 )
 from ...misc import ndarray2pixmap, pixmap2ndarray
+from ..annotations import prepare_ruby_insertion, ruby_values
 from ..horizontal_layout import HorizontalTextDocumentLayout
 from ..layout import font_point_size
 from ..vertical_layout import VerticalTextDocumentLayout
@@ -56,12 +59,14 @@ from .paint import (
     colorize_effect_paint_rgba,
     colorize_texture_paint_rgba,
 )
+from ..rendering.indexing import _utf16_length
 from ..rendering.glyph import (
     GLYPH_DILATED_STROKE_FORMAT_PROPERTY,
     GLYPH_FEEDBACK_ONLY_FORMAT_PROPERTY,
     GLYPH_STROKE_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_LAYOUT_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_RANGE_LENGTH,
+    logical_span_rect,
     stroke_alignment_format,
 )
 from .filters import (
@@ -921,11 +926,11 @@ class TextEffectRenderer:
             self.item.update()
         return True
 
-    def _invalidate_stale_active_raster_state(self) -> bool:
+    def _invalidate_stale_active_raster_state(self, *, include_preedit: bool = False) -> bool:
         state = self._peek_raster_state()
         if (
             state is not None
-            and (not self.pre_editing or self._export_active)
+            and (not self.pre_editing or self._export_active or include_preedit)
             and not state.cache_dirty
             and state.cache_rendered_generation == state.cache_generation
             and state.cache_input_key != self._effect_cache_input_key()
@@ -1620,16 +1625,26 @@ class TextEffectRenderer:
                 image_rasters=image_rasters,
                 strict_assets=self.export_render,
             )
+            preedit = self.pre_editing and not self.export_render
+            if preedit:
+                # An identity filter leaves no completed foreground to replay.
+                # Keep the live prefix, preedit and suffix together in this case.
+                filters = self._retained_filter_indices(nodes)
+                if filters and not self._filter_execution_plan(
+                    self._paint_device_scale(painter), included_filters=filters
+                ):
+                    nodes = tuple(node for node in nodes if node[0] not in filters)
             paint_surface = any(self._effect_flags(nodes))
             hollow = self._hollow_enabled()
-            preedit = self.pre_editing and not self.export_render
-            if (not paint_surface or preedit) and not self._renders_completed_foreground(nodes):
+            if not paint_surface and not hollow:
                 option.state = QStyle.State_None
                 base_paint(painter, option, widget)
                 return
 
-            # A canceled preview can expose stale committed pixels.
-            self._invalidate_stale_active_raster_state()
+            # Composition can move both ends of a centered line. Even protected
+            # effects need the live layout underneath the native IME feedback.
+            replay_preedit = preedit and self._renders_completed_foreground(nodes)
+            self._invalidate_stale_active_raster_state(include_preedit=preedit)
             editing = self.item.isEditing()
             fade = 0.0 < painter.opacity() < 1.0
             cache_face = not editing and not self._direct_layout()
@@ -1651,15 +1666,15 @@ class TextEffectRenderer:
             if paint_surface:
                 self._draw_effects(
                     painter, option.exposedRect, nodes=nodes,
-                    image_rasters=image_rasters,
+                    image_rasters=image_rasters, include_preedit=preedit,
                 )
             native_face = paint_surface and self._raster_state().native_face
-            if hollow or preedit or (
+            if hollow or replay_preedit or (
                 not self.direct_stroke and not native_face
                 and (self.export_render or self._completed_foreground_ready())
             ):
                 self._paint_effect_interaction(
-                    painter, option, widget, base_paint,
+                    painter, option, widget, base_paint, replay_preedit=replay_preedit,
                 )
                 return
             if native_face and not editing:
@@ -1849,8 +1864,10 @@ class TextEffectRenderer:
         self,
         painter: QPainter,
         option: QStyleOptionGraphicsItem,
-        widget: QWidget,
-        base_paint,
+        widget: Optional[QWidget],
+        base_paint: _BasePaint,
+        *,
+        replay_preedit: bool = False,
     ) -> None:
         """Paint only selection/caret feedback over a completed foreground.
 
@@ -1880,7 +1897,7 @@ class TextEffectRenderer:
                 previous_observer(context)
             # A caret is painted separately. Avoid a second full layout pass
             # unless Qt supplied selection feedback or active IME preedit ink.
-            if context.selections or self.pre_editing:
+            if context.selections or replay_preedit:
                 captured_context = self._editing_feedback_context(context)
 
         layout.defer_cursor_paint = True
@@ -1895,7 +1912,10 @@ class TextEffectRenderer:
                 painter.restore()
             layout.paint_context_observer = None
             if captured_context is not None:
-                self._paint_live_layout(painter, captured_context)
+                if replay_preedit:
+                    self._paint_preedit(painter, captured_context)
+                else:
+                    self._paint_live_layout(painter, captured_context)
         finally:
             layout.deferred_cursor_position = deferred_cursor_position
             layout.defer_cursor_paint = previous_defer_cursor
@@ -1904,6 +1924,132 @@ class TextEffectRenderer:
             self.geometry_controller.paint_deferred_cursor(
                 painter, None, export_render=False
             )
+
+    def _paint_preedit(
+        self, painter: QPainter, context: QAbstractTextDocumentLayout.PaintContext,
+    ) -> None:
+        """Replay the preedit and any Qt selection over the completed effect surface.
+
+        >>> callable(TextEffectRenderer._paint_preedit)
+        True
+        """
+        block = self.item.textCursor().block()
+        layout = block.layout()
+        start = layout.preeditAreaPosition()
+        length = _utf16_length(layout.preeditAreaText())
+        if start < 0 or not length:
+            return
+        # PySide borrows formats from their Selection. Retain the owning list
+        # while replaying both parts of selections that cross the insertion.
+        selections = context.selections
+        muted = selections[0].format
+        for selection in selections[1:]:
+            cursor = selection.cursor
+            lo, hi = cursor.selectionStart(), cursor.selectionEnd()
+            selected = self.document().findBlock(lo)
+            while selected.isValid() and selected.position() < hi:
+                pos = selected.position()
+                first, last = max(0, lo - pos), min(selected.length() - 1, hi - pos)
+                # Document selections exclude the temporary UTF-16 units.
+                spans = ((first, last),)
+                if selected == block and last > start:
+                    spans = ((first, start), (max(first, start) + length, last + length))
+                for left, right in spans:
+                    if left < right:
+                        self._paint_ime_range(
+                            painter, context, selected, left, right, muted, selection.format,
+                        )
+                selected = selected.next()
+        self._paint_ime_range(painter, context, block, start, start + length, muted)
+
+    def _paint_ime_range(
+        self, painter: QPainter, context: QAbstractTextDocumentLayout.PaintContext,
+        block: QTextBlock, start: int, end: int, muted: QTextCharFormat,
+        highlight: Optional[QTextCharFormat] = None,
+    ) -> None:
+        """Replay a visible interval in QTextLayout's display coordinates.
+
+        >>> callable(TextEffectRenderer._paint_ime_range)
+        True
+        """
+        layout = block.layout()
+        doc_layout = self.layout
+        vertical = isinstance(doc_layout, VerticalTextDocumentLayout)
+        delegate = doc_layout.render_delegate
+        if not vertical and doc_layout._ruby_metrics[block.blockNumber()]:
+            # QTextLayout.draw omits the extra width reserved for readings.
+            draw_line = doc_layout.draw_ruby_base_line
+        elif delegate is not None:
+            draw_line = delegate.draw_vertical_line if vertical else delegate.draw_horizontal_line
+        else:
+            draw_line = None
+
+        def draw_range(lo: int, hi: int, offset: QPointF) -> None:
+            total = block.length() - 1 + _utf16_length(layout.preeditAreaText())
+            formats = []
+            for position, count, fmt in (
+                (0, lo, muted), (hi, total - hi, muted), (lo, hi - lo, highlight),
+            ):
+                if count and fmt is not None:
+                    span = QTextLayout.FormatRange()
+                    span.start, span.length, span.format = position, count, fmt
+                    formats.append(span)
+            layout.draw(painter, offset, formats, context.clip)
+
+        painter.save()
+        try:
+            painter.setPen(context.palette.color(QPalette.ColorRole.Text))
+            if draw_line is not None:
+                feedback = QTextLayout.FormatRange()
+                feedback.start, feedback.length = start, end - start
+                if highlight is not None:
+                    feedback.format = highlight
+                if context.clip.isValid():
+                    painter.setClipRect(context.clip, Qt.ClipOperation.IntersectClip)
+                feedback_context = self._effect_paint_context()
+            elif not vertical:
+                draw_range(start, end, QPointF())
+                return
+            for index in range(layout.lineCount()):
+                line = layout.lineAt(index)
+                first = line.textStart()
+                if first >= end:
+                    break
+                last = first + line.textLength()
+                if last <= start:
+                    continue
+                if draw_line is not None:
+                    draw_line(painter, block, index, feedback_context, ime_range=feedback)
+                    continue
+                placement = doc_layout.vertical_line_placement(block, index)
+                if placement is None:
+                    continue
+                line, offset, transform = placement
+                lo, hi = max(start, first), min(end, last)
+                painter.save()
+                try:
+                    if highlight is not None:
+                        # Qt 6 cannot draw a selection on QTextLine. Use its
+                        # shaped runs to avoid redrawing the block per cell.
+                        cell = logical_span_rect(line, lo, hi - lo, offset, transform)
+                        painter.setClipRect(cell, Qt.ClipOperation.IntersectClip)
+                        painter.fillRect(cell, highlight.background())
+                        painter.setPen(QPen(highlight.foreground(), 1.0))
+                        painter.setTransform(transform, True)
+                        for run in line.glyphRuns(lo, hi - lo):
+                            painter.drawGlyphRun(offset, run)
+                    else:
+                        painter.setTransform(transform, True)
+                        if lo == first and hi == last:
+                            line.draw(painter, offset)
+                        else:
+                            # A vertical cell can share punctuation or spaces
+                            # with committed ink. Mute it to preserve overhangs.
+                            draw_range(lo, hi, offset)
+                finally:
+                    painter.restore()
+        finally:
+            painter.restore()
 
     def _editing_feedback_context(
         self,
@@ -1982,10 +2128,12 @@ class TextEffectRenderer:
     def _outline_fragments(
         doc: QTextDocument,
     ) -> Iterator[Tuple[int, int, QTextCharFormat]]:
-        """Yield UTF-16 ranges and formats without changing the source document."""
+        """Include a composing paragraph before it has a committed fragment."""
         block = doc.firstBlock()
         while block.isValid():
             it = block.begin()
+            if it.atEnd() and block.layout().preeditAreaText():
+                yield block.position(), 0, block.charFormat()
             while not it.atEnd():
                 fragment = it.fragment()
                 yield fragment.position(), fragment.length(), fragment.charFormat()
@@ -2099,12 +2247,12 @@ class TextEffectRenderer:
             self.effective_text_effects().synthetic_bold.shape == 'ellipse'
             and math.isclose(x_ratio, y_ratio, abs_tol=1e-12)
         ):
-            # Native selection cells clip wide outlines. Apply formatting
-            # on a disposable document to keep the editable text intact.
+            # Native selection cells clip wide outlines. Build their fragment
+            # ranges on the same document that will include the IME text.
             clone = None
-            if (
+            if not self._has_layout_distortion() and (
                 isinstance(self.layout, HorizontalTextDocumentLayout)
-                and not self._has_layout_distortion()
+                or (self.pre_editing and not self.export_render)
             ):
                 clone = self._clone_outline_document()
             context = self._stroke_paint_context(
@@ -2438,6 +2586,8 @@ class TextEffectRenderer:
             if text:
                 cursor = QTextCursor(doc)
                 cursor.setPosition(block.position() + native.preeditAreaPosition())
+                if ruby_values(cursor.charFormat())[0]:
+                    prepare_ruby_insertion(cursor, text)
                 cursor.insertText(text)
         return doc
 
@@ -2451,7 +2601,11 @@ class TextEffectRenderer:
         )
         # Share the live profile's raster, including uncommitted anchor edits.
         layout.flow_profile = self.layout.flow_profile
-        layout._draw_offset = self.layout._draw_offset
+        # The clone shapes preedit as committed text. A fallback font can
+        # change the ascent of the next vertical cell, so the clone must
+        # compute its own offsets without clearing the live column list.
+        if not self.fontformat.vertical or (stroke and not self.pre_editing):
+            layout._draw_offset = self.layout._draw_offset
         layout._is_painting_stroke = stroke
         layout.setMaxSize(self.layout.max_width, self.layout.max_height, False)
         # Installing the layout starts shaping immediately. Match the live
@@ -4696,15 +4850,16 @@ class TextEffectRenderer:
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
         geometry_prepared: bool = False,
+        include_preedit: bool = False,
         native: bool = True,
     ) -> None:
         if (
             self.repainting
             or (self.layout is not None and not self.layout.relayout_on_changed)
             or (self.reshaping and not self._export_active)
-            or (self.pre_editing and not self._export_active)
+            or (self.pre_editing and not self._export_active and not include_preedit)
         ):
-            # Keep committed pixels while the document is still composing.
+            # Let scene paint build the current IME surface at device scale.
             # Formatting callers rebuild and repaint after resuming layout.
             # Until then, both foreground and stroke-clone placement are stale.
             return
@@ -4722,7 +4877,7 @@ class TextEffectRenderer:
         )
         if planned_here:
             self.item.refresh_cache_policy(retained)
-        empty = self.document().isEmpty()
+        empty = self.document().isEmpty() and not include_preedit
 
         # Immediate transitions already prepared this exact immutable plan.
         if not geometry_prepared:
@@ -5185,6 +5340,7 @@ class TextEffectRenderer:
         *,
         nodes: Tuple[Tuple[int, TextEffect], ...],
         image_rasters: Dict[RasterAssetRef, Optional[np.ndarray]],
+        include_preedit: bool,
     ) -> None:
         """Paint the resolved stack with a single full-to-tiles fallback.
 
@@ -5200,9 +5356,7 @@ class TextEffectRenderer:
                 br.height(),
                 self._raster_request(requested_scale),
             )
-            if plan.mode == 'full' and not self.force_tiles and (
-                not self.pre_editing or self.export_render
-            ):
+            if plan.mode == 'full' and not self.force_tiles:
                 native = self._allows_native_face(painter)
                 state = self._raster_state()
                 if (
@@ -5214,6 +5368,7 @@ class TextEffectRenderer:
                 ):
                     self.repaint_background(
                         requested_scale, nodes=nodes, image_rasters=image_rasters,
+                        geometry_prepared=include_preedit, include_preedit=include_preedit,
                         native=native,
                     )
             # A failed full allocation may have requested a bounded retry.
