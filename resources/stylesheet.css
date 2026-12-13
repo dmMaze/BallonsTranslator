@@ -14,7 +14,7 @@ Widget {
     background-color: @widgetBackgroundColor;
 }
 
-QSpinBox[paintSliderValueEditor="true"] {
+QAbstractSpinBox[paintSliderValueEditor="true"] {
     min-height: 22px;
     max-height: 22px;
     padding: 0px;
@@ -26,13 +26,13 @@ QSpinBox[paintSliderValueEditor="true"] {
     font-size: 12px;
 }
 
-QSpinBox[paintSliderValueEditor="true"]:hover,
-QSpinBox[paintSliderValueEditor="true"]:focus {
+QAbstractSpinBox[paintSliderValueEditor="true"]:hover,
+QAbstractSpinBox[paintSliderValueEditor="true"]:focus {
     border-bottom: 1px solid rgb(30, 147, 229);
 }
 
-QSpinBox[paintSliderValueEditor="true"]::up-button,
-QSpinBox[paintSliderValueEditor="true"]::down-button {
+QAbstractSpinBox[paintSliderValueEditor="true"]::up-button,
+QAbstractSpinBox[paintSliderValueEditor="true"]::down-button {
     width: 0px;
     height: 0px;
     border: none;

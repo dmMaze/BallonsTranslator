@@ -2419,17 +2419,37 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
     </message>
 </context>
 <context>
+    <name>QwenPaddingPanel</name>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="168"/>
+        <source>Area ratio</source>
+        <translation>면적 배율</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="185"/>
+        <source>Padding</source>
+        <translation>여백 범위</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="189"/>
+        <source>Minimum padding</source>
+        <translation>최소 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="189"/>
+        <source>Maximum padding</source>
+        <translation>최대 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="197"/>
+        <source>Target crop area relative to the edit area for all Qwen inpainting, including batch runs.
+Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges.</source>
+        <translation>편집 영역 대비 참조 영역의 목표 면적 배율입니다. 일괄 처리를 포함한 모든 Qwen 인페인팅에 적용됩니다.
+각 방향의 여백을 편집 영역 너비 또는 높이의 절반으로 제한한 뒤, 설정한 여백 범위에 맞추고 이미지 경계를 벗어난 부분을 잘라냅니다.</translation>
+    </message>
+</context>
+<context>
     <name>InpainterSelectorRow</name>
-    <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="248"/>
-        <source>Context margin</source>
-        <translation>참조 여백</translation>
-    </message>
-    <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="255"/>
-        <source>Extra source pixels Qwen sees on each side of the selection. Only selected pixels are edited.</source>
-        <translation>선택 영역의 상하좌우로 Qwen에 더 보여 줄 원본 픽셀 수입니다. 선택한 부분만 수정합니다.</translation>
-    </message>
     <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="206"/>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="216"/>

@@ -1,6 +1,7 @@
 import numpy as np
 import cv2
 import random
+from dataclasses import dataclass
 from math import sqrt
 from typing import List, Optional, Sequence, Tuple, Union
 
@@ -197,34 +198,71 @@ def enlarge_window(rect, im_w, im_h, ratio=2.5, aspect_ratio=1.0) -> List:
     rect[1::2] = np.clip(rect[1::2], 0, im_h)
     return rect.tolist()
 
-def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int, *, brush_margin: Optional[int] = None) -> List[int]:
-    """Use the requested brush margin in page pixels, or automatic padding for other edits.
+
+@dataclass(frozen=True)
+class QwenPadding:
+    """Area multiplier and per-side pixel limits for one Qwen inpaint request.
+
+    >>> QwenPadding().ratio
+    2.5
+    """
+
+    ratio: float = 2.5
+    minimum: int = 64
+    maximum: int = 256
+
+    MAX_RATIO = 10.0
+    MAX_PIXELS = 2048
+
+    def __post_init__(self) -> None:
+        if type(self.ratio) not in (int, float) or not 1 <= self.ratio <= self.MAX_RATIO:
+            raise ValueError('Invalid Qwen area ratio.')
+        if (type(self.minimum) is not int or type(self.maximum) is not int
+                or not 0 <= self.minimum <= self.maximum <= self.MAX_PIXELS):
+            raise ValueError('Invalid Qwen padding limits.')
+
+
+def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int,
+                        padding: QwenPadding = QwenPadding()) -> List[int]:
+    """Scale the edit area, bound each margin, then clip to the available image.
 
     >>> qwen_inpaint_window([351, 322, 617, 708], 2297, 3123)
     [259, 230, 709, 800]
-    >>> qwen_inpaint_window([0, 80, 12, 90], 1200, 1000, brush_margin=384)
-    [0, 0, 780, 778]
-    >>> qwen_inpaint_window([0, 80, 12, 90], 1200, 1000, brush_margin=0)
-    [0, 80, 12, 90]
+    >>> qwen_inpaint_window([0, 80, 12, 90], 1200, 1000)
+    [0, 16, 76, 154]
+    >>> qwen_inpaint_window([100, 100, 300, 300], 500, 500, QwenPadding(ratio=4))
+    [0, 0, 400, 400]
     """
     x1, y1, x2, y2 = rect
     width, height = x2 - x1, y2 - y1
     if width <= 0 or height <= 0:
         return [0, 0, 0, 0]
-    if brush_margin is not None:
-        if type(brush_margin) is not int or brush_margin < 0:
-            raise ValueError('brush_margin must be a nonnegative integer')
-        # At a page edge, take the missing margin from the opposite side when possible.
-        crop_w = min(im_w, width + 2 * brush_margin)
-        crop_h = min(im_h, height + 2 * brush_margin)
-        left = min(max(0, x1 - brush_margin), im_w - crop_w)
-        top = min(max(0, y1 - brush_margin), im_h - crop_h)
-        return [left, top, left + crop_w, top + crop_h]
-    # Solve (width + 2p) * (height + 2p) = 2.5 * width * height.
+    # Solve (width + 2p) * (height + 2p) = ratio * width * height.
     span = width + height
-    padding = round((sqrt(span * span + 6 * width * height) - span) / 4)
-    dx, dy = min(padding, width // 2, 256), min(padding, height // 2, 256)
+    margin = round((sqrt(span * span + 4 * (padding.ratio - 1) * width * height) - span) / 4)
+    # The minimum takes precedence over the old half-side cap for tiny strokes.
+    margin = min(margin, padding.maximum)
+    dx = max(padding.minimum, min(margin, width // 2))
+    dy = max(padding.minimum, min(margin, height // 2))
     return [max(0, x1 - dx), max(0, y1 - dy), min(im_w, x2 + dx), min(im_h, y2 + dy)]
+
+
+def inpaint_crop(page: np.ndarray, mask: np.ndarray, rect: Sequence[int],
+                 padding: Optional[QwenPadding] = None) -> Tuple[np.ndarray, np.ndarray, List[int]]:
+    """Expand a local edit with read-only context and a zero mask outside the edit.
+
+    >>> page = np.zeros((200, 200, 3), np.uint8)
+    >>> inpaint_crop(page, np.ones((10, 10), np.uint8), [0, 0, 10, 10], QwenPadding())[2]
+    [0, 0, 74, 74]
+    """
+    height, width = page.shape[:2]
+    bounds = (enlarge_window(rect, width, height) if padding is None
+              else qwen_inpaint_window(rect, width, height, padding))
+    x1, y1, x2, y2 = rect
+    left, top, right, bottom = bounds
+    padded = cv2.copyMakeBorder(mask, y1 - top, bottom - y2, x1 - left, right - x2, cv2.BORDER_CONSTANT)
+    return page[top:bottom, left:right], padded, bounds
+
 
 def draw_connected_labels(num_labels, labels, stats, centroids, names="draw_connected_labels", skip_background=True):
     labdraw = np.zeros((labels.shape[0], labels.shape[1], 3), dtype=np.uint8)

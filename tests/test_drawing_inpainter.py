@@ -23,6 +23,7 @@ from ballontranslator.ui.mainwindow import MainWindow
 from ballontranslator.ui.module_manager import ModuleManager
 from ballontranslator.ui.module_tool_button import ModuleSelectionWidget
 from ballontranslator.utils.config import DrawPanelConfig, pcfg
+from ballontranslator.utils.imgproc_utils import QwenPadding
 from ballontranslator.utils.llm_profiles import default_codex_profile, default_profile
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
 
@@ -142,6 +143,34 @@ class DrawingInpainterTest(unittest.TestCase):
         self.assertTrue(self.rect.prompt_panel.isHidden())
         self.assertEqual(pcfg.drawpanel.inpaint_prompt_override, '  \n ')
         self.assertEqual(self.api.image_prompt, original_prompt)
+
+    def test_qwen_context_controls_follow_the_active_inpaint_tool(self) -> None:
+        key = 'qwen-image-2-1-turbo'
+        self.panel.setInpainterOptions(['opencv-tela', key])
+        self.panel.inpaintTool.click()
+        controls = self.panel.qwen_padding
+        self.assertTrue(controls.isHidden())
+        self.choose(self.brush.menu, key)
+        self.assertFalse(controls.isHidden())
+        self.assertEqual(controls.ratio.value(), 2.5)
+        controls.ratio_slider.setValue(32)
+        self.assertEqual(controls.ratio.value(), 3.2)
+        controls.minimum.setValue(32)
+        controls.maximum.setValue(768)
+        self.assertEqual(pcfg.drawpanel.qwen_padding, QwenPadding(3.2, 32, 768))
+        self.panel.handTool.click()
+        self.assertTrue(controls.isHidden())
+        self.panel.rectTool.click()
+        self.assertFalse(controls.isHidden())
+        controls.ratio.setValue(2.1)
+        self.assertEqual(controls.ratio_slider.value(), 21)
+        controls.maximum.setValue(0)
+        self.assertEqual(pcfg.drawpanel.qwen_padding, QwenPadding(2.1, 32, 32))
+        self.panel.penTool.click()
+        self.assertTrue(controls.isHidden())
+        self.panel.rectTool.click()
+        self.choose(self.rect.menu, 'opencv-tela')
+        self.assertTrue(controls.isHidden())
 
     def test_qwen_rectangle_shares_the_brush_prompt_without_an_image_profile(self) -> None:
         pcfg.module.llm_profiles = []

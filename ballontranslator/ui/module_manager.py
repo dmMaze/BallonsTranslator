@@ -15,7 +15,7 @@ from .package_manager import create_package_manager
 from .torch_install_dialog import confirm_torch_install_device
 from ballontranslator.utils.logger import logger as LOGGER
 from ballontranslator.utils.registry import LazyModuleError, Registry
-from ballontranslator.utils.imgproc_utils import enlarge_window, get_block_mask
+from ballontranslator.utils.imgproc_utils import QwenPadding, enlarge_window, get_block_mask, inpaint_crop
 from ballontranslator.utils.io_utils import text_is_empty
 from ballontranslator.modules.translators import MissingTranslatorParams
 from ballontranslator.modules.exceptions import (
@@ -436,23 +436,20 @@ class InpaintThread(ModuleThread):
     def inpaint(
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
-        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
-        selection_rect: tuple[int, int, int, int] | None = None,
+        use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
         qwen_placement: Optional[QwenPlacement] = None,
     ) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
         self._qwen_placement = qwen_placement
         self.pipeline_stop_event = threading.Event()
         self.job = lambda: self._inpaint(img, mask, img_key, inpaint_rect, profile=profile,
-                                        use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
-                                        selection_rect=selection_rect)
+                                        use_mask=use_mask, prompt=prompt, qwen_padding=qwen_padding)
         self.start()
     
     def _inpaint(
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
-        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
-        selection_rect: tuple[int, int, int, int] | None = None,
+        use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
     ) -> None:
         inpaint_dict = {}
         self.inpainting = True
@@ -475,10 +472,8 @@ class InpaintThread(ModuleThread):
             options = {} if profile is None else {'profile': profile, 'use_mask': use_mask}
             if prompt is not None:
                 options['prompt'] = prompt
-            if brush_margin is not None:
-                options['brush_margin'] = brush_margin
-            if selection_rect is not None:
-                options['selection_rect'] = selection_rect
+            if qwen_padding is not None:
+                options['qwen_padding'] = qwen_padding
             inpainted = self.inpainter.inpaint(img, mask, **options)
             inpaint_dict = {
                 'inpainted': inpainted,
@@ -1035,6 +1030,10 @@ class ImgtransThread(QThread):
                 self.inpaint_thread.inpainter.set_stop_event(self.stop_event)
             to_inpaint = self.imgtrans_proj.inpainted_array
             im_h, im_w = tgt_img.shape[:2]
+            inpainter_name = getattr(self.inpainter, 'name', cfg_module.inpainter)
+            padding = pcfg.drawpanel.qwen_padding if inpainter_name == 'qwen-image-2-1-turbo' else None
+            options = {'qwen_padding': padding} if padding is not None else {}
+            maskseg_method = region_mask if inpainter_name == LLM_INPAINT_KEY else get_maskseg_method()
             progress_prod = 100. / len(blk_list) if len(blk_list) > 0 else 0
             for ii, blk in enumerate(blk_list):
                 if self.isStopRequested():
@@ -1042,19 +1041,23 @@ class ImgtransThread(QThread):
                 xyxy_ori = np.array(blk.xyxy, dtype=np.int64)
                 xyxy_ori[::2] = np.clip(xyxy_ori[::2], 0, im_w)
                 xyxy_ori[1::2] = np.clip(xyxy_ori[1::2], 0, im_h)
-                ox1, oy1, ox2, oy2 = xyxy_ori
+                edit_rect = xyxy_ori.tolist()
+                ox1, oy1, ox2, oy2 = edit_rect
                 blk.region_inpaint_dict = None
                 if oy2 - oy1 > 2 and ox2 - ox1 > 2:
-                    xyxy = enlarge_window(xyxy_ori.tolist(), im_w, im_h)
-                    xyxy = np.array(xyxy, dtype=np.int64)
-                    x1, y1, x2, y2 = xyxy.astype(np.int64)
+                    x1, y1, x2, y2 = enlarge_window(edit_rect, im_w, im_h)
                     im = np.copy(to_inpaint[y1: y2, x1: x2])
-                    maskseg_method = region_mask if cfg_module.inpainter == LLM_INPAINT_KEY else get_maskseg_method()
-                    inpaint_mask_array, ballon_mask, bub_dict = maskseg_method(im, mask=tgt_mask[y1: y2, x1: x2])
+                    inpaint_mask_array, _, _ = maskseg_method(im, mask=tgt_mask[y1: y2, x1: x2])
                     mask = self.post_process_mask(inpaint_mask_array)
-                    if mask.sum() > 0:
+                    if padding is not None:
+                        # Keep segmentation independent of Qwen's context. Nearby
+                        # lettering in the extra margin is reference artwork only.
+                        mask = mask[oy1 - y1:oy2 - y1, ox1 - x1:ox2 - x1]
+                    if mask.any():
+                        if padding is not None:
+                            im, mask, (x1, y1, x2, y2) = inpaint_crop(to_inpaint, mask, edit_rect, padding)
                         try:
-                            inpainted = self.inpaint_thread.inpainter.inpaint(im, mask)
+                            inpainted = self.inpainter.inpaint(im, mask, **options)
                         except LLMUserActionRequiredError as e:
                             _show_llm_user_action_required_dialog(
                                 e,
@@ -1074,11 +1077,13 @@ class ImgtransThread(QThread):
                         rx1, ry1 = max(0, ox1 - x1), max(0, oy1 - y1)
                         rx2, ry2 = min(x2 - x1, ox2 - x1), min(y2 - y1, oy2 - y1)
                         if ry2 > ry1 and rx2 > rx1:
+                            # Keep undo/redo from retaining the whole context window.
+                            region = np.s_[ry1:ry2, rx1:rx2]
                             blk.region_inpaint_dict = {
-                                'img': im[ry1: ry2, rx1: rx2],
-                                'mask': mask[ry1: ry2, rx1: rx2],
-                                'inpaint_rect': [int(ox1), int(oy1), int(ox2), int(oy2)],
-                                'inpainted': inpainted[ry1: ry2, rx1: rx2]
+                                'img': im[region].copy(),
+                                'mask': mask[region].copy(),
+                                'inpaint_rect': edit_rect,
+                                'inpainted': inpainted[region].copy(),
                             }
                     self.finish_blktrans_stage.emit('inpaint', int((ii+1) * progress_prod))
         self.finish_blktrans.emit(mode, blk_ids)
@@ -2059,16 +2064,15 @@ class ModuleManager(QObject):
     def inpaint(
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
-        use_mask: bool = True, prompt: Optional[str] = None, brush_margin: Optional[int] = None,
-        selection_rect: tuple[int, int, int, int] | None = None,
+        use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
         qwen_placement: Optional[QwenPlacement] = None, **kwargs: object,
     ) -> None:
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
         self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile,
-                                    use_mask=use_mask, prompt=prompt, brush_margin=brush_margin,
-                                    selection_rect=selection_rect, qwen_placement=qwen_placement)
+                                    use_mask=use_mask, prompt=prompt, qwen_padding=qwen_padding,
+                                    qwen_placement=qwen_placement)
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():
@@ -2456,6 +2460,7 @@ class ModuleManager(QObject):
         if draw.inpainter == 'qwen-image-2-1-turbo':
             params = self.moduleParams('inpainter', draw.inpainter)
             self._pending_canvas_inpaint['qwen_placement'] = QwenPlacement.capture(params)
+            self._pending_canvas_inpaint['qwen_padding'] = draw.qwen_padding
         override = draw.inpaint_prompt_override.strip()
         if override and is_promptable_inpainter(draw.inpainter):
             if profile is None:

@@ -52,6 +52,11 @@ freeze settings and input when submitted, then validate the source before both
 starting and applying work. Page identity alone is insufficient because undo
 can change pixels in the same image object.
 
+Qwen uses the same area ratio and per-side padding limits for drawing, selected
+blocks and full pages. Extra context must stay outside the edit mask and undo
+region. With **Use mask** enabled, the drawn rectangle also bounds the source
+pixels available for context and alpha sampling.
+
 Tool/page changes and late worker results must be safe in either order. Discard
 obsolete results without terminating native inference. Preparation completion
 is not necessarily thread completion; preserve the continuation path that waits
