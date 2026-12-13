@@ -573,17 +573,14 @@ class TextBlkItem(QGraphicsTextItem):
         if blk.angle != 0:
             self.setRotation(blk.angle)
         
-        set_char_fmt = False
-        if blk.translation:
-            set_char_fmt = True
-
-        font_fmt = blk.fontformat
         if set_format:
             self.set_fontformat(
-                font_fmt,
-                set_char_format=set_char_fmt,
-                set_stroke_width=False,
+                blk.fontformat,
+                set_char_format=bool(blk.translation),
+                repaint_background=False,
             )
+        else:
+            self.set_text_effects(blk.fontformat.text_effects)
 
         # Import restores HTML, annotation formats, and the initial cursor in
         # several synchronous document changes. Keep layout/signals live, but
@@ -604,7 +601,6 @@ class TextBlkItem(QGraphicsTextItem):
                 cursor.setCharFormat(cfmt)
                 cursor.setBlockCharFormat(cfmt)
                 self.setTextCursor(cursor)
-            self.setStrokeWidth(font_fmt.stroke_width, repaint_background=False)
         finally:
             self.repainting = was_repainting
         self.repaint_background()
@@ -1613,8 +1609,8 @@ class TextBlkItem(QGraphicsTextItem):
     def set_fontformat(
         self,
         ffmat: FontFormat,
-        set_char_format=False,
-        set_stroke_width=True,
+        set_char_format: bool = False,
+        repaint_background: bool = True,
     ) -> None:
         was_repainting = self.repainting
         self.repainting = True
@@ -1678,14 +1674,11 @@ class TextBlkItem(QGraphicsTextItem):
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.setTextCursor(cursor)
         # Apply while the canonical model still contains the previous stack;
-        # merging first would skip renderer/cache invalidation.
+        # merging first would skip renderer/cache invalidation. Keep the typed
+        # width even when the legacy view reports zero for a hidden stroke.
         self.set_text_effects(ffmat.text_effects)
         self.stroke_qcolor = QColor(*ffmat.stroke_color())
 
-        if set_stroke_width:
-            self.setStrokeWidth(ffmat.stroke_width, repaint_background=False)
-        self.setOpacity(ffmat.opacity)
-        
         self.setAlignment(ffmat.alignment, repaint_background=False)
         self.setVerticalAlignment(ffmat.vertical_alignment, repaint_background=False)
         
@@ -1713,7 +1706,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.fontformat.merge(ffmat)
 
         self.repainting = was_repainting
-        if set_stroke_width:
+        if repaint_background:
             self.repaint_background()
 
     def updateBlkFormat(self):

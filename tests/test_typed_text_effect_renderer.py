@@ -1869,6 +1869,38 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                     before[..., 3] > 0, self._render(item)[..., 3] > 0,
                 )
 
+    def test_reopen_and_reapply_preserve_inactive_stroke_width(self) -> None:
+        stroke = self._white_stroke
+        inactive = (replace(stroke, enabled=False), replace(stroke, opacity=0.0))
+        with tempfile.TemporaryDirectory() as directory:
+            Image.new('RGB', (320, 180)).save(os.path.join(directory, 'page.png'))
+            project = ProjImgTrans(directory)
+            project.pages['page.png'] = [
+                TextBlock(
+                    [0, 0, 320, 180], _bounding_rect=[0, 0, 320, 180],
+                    translation='Hello', text_layout_version=1,
+                    fontformat=FontFormat(
+                        text_effects=TextEffectStack(effects=(effect,)),
+                    ),
+                )
+                for effect in inactive
+            ]
+            project.save()
+            blocks = ProjImgTrans(directory).pages['page.png']
+            self.assertEqual(len(blocks), len(inactive))
+            for block, expected in zip(blocks, inactive):
+                with self.subTest(stroke=expected):
+                    item = TextBlkItem(block)
+                    self.addCleanup(item.deleteLater)
+                    # The legacy width reads zero while the stroke is hidden.
+                    # Reapplying the style must preserve the stored width.
+                    self.assertEqual(item.effective_text_effects().effects, (expected,))
+                    item.set_fontformat(block.fontformat)
+                    saved = item.effective_text_effects().effects[0]
+                    visible = replace(saved, enabled=True, opacity=1.0)
+                    item.set_text_effects(TextEffectStack(effects=(visible,)))
+                    self.assertEqual(block.fontformat.stroke_width, stroke.width)
+
     def test_noop_filter_preserves_public_center_stroke_appearance(self):
         noop = FilterEffect('builtin:noise', params={
             'amount': 0.0, 'mode': 'monochrome', 'seed': 1,
