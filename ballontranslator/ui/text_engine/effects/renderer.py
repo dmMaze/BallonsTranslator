@@ -7,7 +7,7 @@ from typing import Callable, Dict, Iterator, NamedTuple, Optional, Set, Tuple, U
 import cv2
 import numpy as np
 from qtpy import QT6
-from qtpy.QtCore import QPointF, QRectF, Qt
+from qtpy.QtCore import QPointF, QRect, QRectF, Qt
 from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QColor,
@@ -49,7 +49,7 @@ from ballontranslator.utils.text_effects import (
     primary_stroke,
 )
 from ...misc import ndarray2pixmap, pixmap2ndarray
-from ..annotations import prepare_ruby_insertion, ruby_values
+from ..annotations import emphasis_values, prepare_ruby_insertion, ruby_values
 from ..horizontal_layout import HorizontalTextDocumentLayout
 from ..layout import font_point_size
 from ..vertical_layout import VerticalTextDocumentLayout
@@ -60,6 +60,7 @@ from .paint import (
     colorize_texture_paint_rgba,
 )
 from ..rendering.indexing import _utf16_length
+from ..rendering.native_paint import OutlineSignature, draw_edit_outline
 from ..rendering.glyph import (
     GLYPH_DILATED_STROKE_FORMAT_PROPERTY,
     GLYPH_FEEDBACK_ONLY_FORMAT_PROPERTY,
@@ -120,6 +121,12 @@ class _ExteriorLayer(NamedTuple):
     exterior: QPixmap
 
 
+class _StrokeCoverage(NamedTuple):
+    # Edit signatures share the same lifetime and two-entry limit as their pixels.
+    alpha: np.ndarray
+    outline: Optional[OutlineSignature]
+
+
 class _EffectRasterState:
     """Allocate raster/cache state only after an effect needs it.
 
@@ -156,7 +163,7 @@ class _EffectRasterState:
         self.effect_source_cache = {}
         # Stroke paint and opacity consume, but do not change, native outline
         # coverage. Keep the same bounded full/tile working set.
-        self.positioned_stroke_coverage_cache: Dict[tuple, np.ndarray] = {}
+        self.positioned_stroke_coverage_cache: Dict[tuple, _StrokeCoverage] = {}
 
     def invalidate_output(self) -> None:
         """Drop the completed group, retaining reusable source and filter pixels."""
@@ -2632,8 +2639,15 @@ class TextEffectRenderer:
                         font.alphaMapForGlyph(space[0])
         return layout
 
-    def _paint_cloned_document_stroke(self, painter: QPainter) -> None:
-        """Apply stroke formatting only to the disposable document."""
+    def _paint_cloned_document_stroke(
+        self, painter: QPainter, *, incremental: bool = False,
+        previous: Optional[OutlineSignature] = None,
+    ) -> tuple[Optional[OutlineSignature], Optional[QRect]]:
+        """Shape the disposable document once, even if a path probe falls back.
+
+        >>> callable(TextEffectRenderer._paint_cloned_document_stroke)
+        True
+        """
         doc = self._clone_outline_document()
         cursor = QTextCursor(doc)
         width = self._stroke_width()
@@ -2648,6 +2662,9 @@ class TextEffectRenderer:
         foreground.setAlpha(1)
         # Format changes invalidate native fragment iterators. Snapshot first.
         for position, length, char_format in list(self._outline_fragments(doc)):
+            if incremental and emphasis_values(char_format)[0] != 'none':
+                # Emphasis marks can emit primitives other than paths.
+                incremental = False
             stroke_pen.setWidthF(pt2px(self._stroke_font_size(doc, char_format)) * width)
             cursor.setPosition(position)
             cursor.setPosition(
@@ -2663,8 +2680,16 @@ class TextEffectRenderer:
                 char_format.setProperty(GLYPH_DILATED_STROKE_FORMAT_PROPERTY, True)
             cursor.mergeCharFormat(char_format)
 
-        self._prepare_outline_layout(doc, stroke=True)
-        doc.drawContents(painter)
+        layout = self._prepare_outline_layout(doc, stroke=True)
+        # The strip rasterizer needs a real device. Check the final wrapped
+        # lines, including any preedit text inserted into this clone.
+        if incremental and not (
+            isinstance(layout, HorizontalTextDocumentLayout) and layout.long_line_blocks
+        ):
+            result = draw_edit_outline(painter, doc.drawContents, previous)
+        else:
+            doc.drawContents(painter)
+            result = None, None
         if isinstance(self.layout, HorizontalTextDocumentLayout):
             live = self.document().firstBlock()
             copied = doc.firstBlock()
@@ -2680,6 +2705,7 @@ class TextEffectRenderer:
                     break
                 live = live.next()
                 copied = copied.next()
+        return result
 
     def _paint_vertical_stroke(
         self,
@@ -3975,6 +4001,17 @@ class TextEffectRenderer:
         """
         return source_key, float(stroke.width), stroke.position
 
+    @staticmethod
+    def _outline_alpha(layer: QPixmap) -> np.ndarray:
+        rgba = pixmap2ndarray(layer, keep_alpha=True)
+        if rgba is None:
+            raise EffectRasterAllocationError('unable to access positioned Stroke pixels')
+        # Alpha 1 keeps Qt from suppressing textOutline. It is a capture
+        # sentinel, not visible foreground in the persistent band.
+        alpha = rgba[..., 3]
+        alpha[alpha <= 1] = 0
+        return alpha
+
     def _positioned_stroke_coverage(
         self,
         surface_rect: QRectF,
@@ -3994,25 +4031,66 @@ class TextEffectRenderer:
         )
         cached = cache.get(key)
         if cached is not None:
-            return cached
+            return cached.alpha
 
+        editing = self.item.isEditing() and not self.export_render
+        # Keep the first two widths of this surface. Cycling a third width
+        # through both slots would evict every reusable mask on the next edit.
+        retain = not editing or len(cache) < 2 or any(
+            source != key[0] for source, _, _ in cache
+        )
         previous = self._render_stroke
         previous_outline_only = self._outline_only_stroke
         self._render_stroke = stroke
         self._outline_only_stroke = True
         try:
             layer = self._new_effect_pixmap(render_scale, surface_rect)
+            prior = None
+            outline = dirty = None
             with self._begin_effect_layer_painter(
                 layer, surface_rect, render_scale
             ) as painter:
-                self.paint_stroke(painter, render_scale, surface_rect)
-            rgba = pixmap2ndarray(layer, keep_alpha=True)
-            if rgba is None:
-                raise EffectRasterAllocationError('unable to access positioned Stroke pixels')
-            # Alpha 1 keeps Qt from suppressing textOutline. It is a capture
-            # sentinel, not visible foreground in the persistent band.
-            alpha = rgba[..., 3]
-            alpha[alpha <= 1] = 0
+                # Short runs are cheaper to draw than to record and compare.
+                # Inside clipping and synthetic bold also depend on other ink.
+                if (
+                    editing and retain
+                    and stroke.position == 'outside'
+                    and not self._has_layout_distortion()
+                    and not self.has_synthetic_bold()
+                    and self.document().characterCount() >= 10
+                    and not any(self.layout._ruby_metrics)
+                    and not (
+                        isinstance(self.layout, VerticalTextDocumentLayout)
+                        and any(self.layout.text_combine_ranges)
+                    )
+                ):
+                    # Different widths can share a surface, but their pen
+                    # paths never match. The source key ends in raster scale.
+                    prior = next((
+                        entry for (source, width, position), entry in reversed(cache.items())
+                        if width == stroke.width and position == stroke.position
+                        and source[-1] == render_scale and entry.outline is not None
+                        and entry.alpha.shape == (layer.height(), layer.width())
+                    ), None)
+                    outline, dirty = self._paint_cloned_document_stroke(
+                        painter, incremental=True,
+                        previous=prior.outline if prior is not None else None,
+                    )
+                else:
+                    self.paint_stroke(painter, render_scale, surface_rect)
+
+            if dirty is None or prior is None:
+                alpha = self._outline_alpha(layer)
+            elif dirty.isEmpty():
+                alpha = prior.alpha
+            else:
+                # The old mask may still be used by a preview. Include the
+                # previous outline's bounds so a shrinking glyph leaves no tail.
+                alpha = prior.alpha.copy()
+                x, y, width, height = dirty.getRect()
+                alpha[y:y + height, x:x + width] = self._outline_alpha(
+                    layer.copy(dirty)
+                )
             # Stroke geometry is already rasterized. Expanding its coverage
             # here replaces the quadratic grid of translated pixmap draws.
             alpha = self._dilate_synthetic_bold_alpha(alpha, render_scale)
@@ -4028,9 +4106,10 @@ class TextEffectRenderer:
                 alpha = product.astype(np.uint8)
             alpha = np.ascontiguousarray(alpha)
             alpha.setflags(write=False)
-            cache[key] = alpha
-            if len(cache) > 2:
-                cache.pop(next(iter(cache)))
+            if retain:
+                cache[key] = _StrokeCoverage(alpha, outline)
+                if len(cache) > 2:
+                    cache.pop(next(iter(cache)))
             return alpha
         except RASTER_BOUNDARY_FAILURES as error:
             if isinstance(error, EffectRasterAllocationError):

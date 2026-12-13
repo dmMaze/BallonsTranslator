@@ -51,6 +51,11 @@ from .rendering.ruby import (
 )
 
 
+# Only a single long shaped line needs strip rasterization. A paragraph
+# wrapped into short lines can still reuse unchanged outlines while editing.
+_STRIP_LINE_LENGTH = 128
+
+
 class _PlainLineLayout(NamedTuple):
     """Retain placement inputs, never a QTextLine that Qt may invalidate."""
 
@@ -74,6 +79,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._space_caret_rects = {}
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
+        self.long_line_blocks: set[int] = set()
         self._preedit_block: Optional[int] = None
         self._annotation_ink_bounds = QRectF()
         self._plain_line_cache: dict[int, _PlainLineLayout] = {}
@@ -115,6 +121,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         if not line.isValid() or line.textStart() != 0 or line.textLength() != text_length:
             return False
 
+        if text_length >= _STRIP_LINE_LENGTH:
+            self.long_line_blocks.add(block.blockNumber())
         self._ruby_metrics.append(RubyBlockMetrics.empty())
         self._space_rows.append([])
         self._relocated_spaces.append({})
@@ -920,6 +928,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self._relocated_spaces = []
             self._space_caret_rects = {}
             self._ruby_metrics = []
+            self.long_line_blocks.clear()
             self._preedit_block = None
             self._annotation_ink_bounds = QRectF()
             self._last_row_advance = None
@@ -1121,6 +1130,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             protect_horizontal_ruby_wrap(block, line, ruby_metrics)
             self._settle_horizontal_ruby_wrap(block, line, ruby_metrics)
             nchar = line.textLength()
+            if nchar >= _STRIP_LINE_LENGTH:
+                self.long_line_blocks.add(blk_no)
 
             dy = 0
             idea_height = -1
@@ -1368,19 +1379,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                             ruby_context,
                         )
                 else:
-                    native_outline = bllen >= 128 and (
+                    long_native_line = block.blockNumber() in self.long_line_blocks and (
                         self._is_painting_stroke
                         or any(
                             entry.format.textOutline().style() != Qt.PenStyle.NoPen
                             for entry in layout.formats()
                         )
-                    )
-                    # Short wrapped lines already rasterize cheaply. Forwarding
-                    # an entire long paragraph through the path engine adds
-                    # overhead unless a shaped line itself contains many units.
-                    long_native_line = native_outline and any(
-                        layout.lineAt(index).textLength() >= 128
-                        for index in range(layout.lineCount())
                     )
                     if long_native_line:
                         draw_native_layout(layout, painter, selections, clip)

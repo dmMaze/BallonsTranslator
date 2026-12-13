@@ -411,6 +411,19 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             char_idx = preedit.document_offset(char_idx)
         return super().get_char_fontfmt(block_number, char_idx)
 
+    def _block_has_emphasis(self, block: QTextBlock) -> bool:
+        # Vertical layout resolves one cell at a time. Only split its paint
+        # spans if a document fragment or a transient format can add a mark.
+        if emphasis_values(block.charFormat())[0] != 'none':
+            return True
+        return any(
+            emphasis_values(fmt)[0] != 'none'
+            for fmt in self.block_qcharfmt_lst[block.blockNumber()]
+        ) or any(
+            emphasis_values(entry.format)[0] != 'none'
+            for entry in block.layout().formats()
+        )
+
     def _plain_column_formats(self, layout: QTextLayout) -> Optional[tuple]:
         formats = layout.formats()
         if not formats:
@@ -776,8 +789,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._translate_columns(self._alignment_column_shift())
         self.updateDrawOffsets()
         self._align_column_ink()
-        self._refresh_base_ink_bounds()
-        self._refresh_annotation_ink_bounds()
+        # The disposable stroke document only paints into the live item's
+        # surface. Its own overflow bounds are never used for sizing.
+        if not self._is_painting_stroke:
+            self._refresh_base_ink_bounds()
+            self._refresh_annotation_ink_bounds()
         # A contour layout cannot seed the rectangular resize shortcut after disabling it.
         self._resize_layout_max_width = self.max_width if self.flow_profile is None else None
         self._resize_layout_available_height = self.available_height
@@ -925,7 +941,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 line = layout.lineAt(ii)
                 if line.textLength() == 0:
                     continue
-                if self.is_tate_chu_yoko_line(block, ii):
+                if has_text_combine and self.is_tate_chu_yoko_line(block, ii):
                     # The run-level transform performs all cell alignment.
                     continue
                 num_rspaces, num_lspaces, _, line_pos  = line_spaces_lst[ii]
@@ -1793,17 +1809,20 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         line = text_layout.lineAt(line_number)
         if not line.isValid() or line.textLength() <= 0:
             return None
-        text_combine_cell = self.tate_chu_yoko_cell_rect(block, line_number)
+        block_number = block.blockNumber()
+        text_combine_cell = (
+            self.tate_chu_yoko_cell_rect(block, line_number)
+            if self.text_combine_ranges[block_number] else None
+        )
         if text_combine_cell is not None:
             line = self._tate_chu_yoko_runs.get(
-                (block.blockNumber(), line.textStart()), line
+                (block_number, line.textStart()), line
             )
             return (
                 line,
                 QPointF(),
                 tate_chu_yoko_transform(line, text_combine_cell),
             )
-        block_number = block.blockNumber()
         block_text = self._layout_text(block)
         block_text_length = _utf16_length(block_text)
         _, leading_spaces, _, line_position = self.line_spaces_lst[
@@ -1997,6 +2016,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             layout = block.layout()
             blk_text = self._layout_text(block)
             has_tcy = bool(self.text_combine_ranges[blk_no])
+            has_emphasis = has_selection or self._block_has_emphasis(block)
             stroke_tcy_block = self._is_painting_stroke and has_tcy
             tcy_unpad = (
                 QTransform.fromTranslate(-padding, -padding)
@@ -2047,7 +2067,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 )
                 line_context = context
                 selection_backgrounds = ()
-                is_combined = self.is_tate_chu_yoko_line(block, ii)
+                is_combined = has_tcy and self.is_tate_chu_yoko_line(block, ii)
                 if intersects:
                     cells = self._vertical_line_cells(block, ii)
                     if is_combined:
@@ -2082,6 +2102,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                             line_context,
                             background_overlays=selection_backgrounds,
                         )
+                    if not has_emphasis:
+                        continue
                     placement = self.vertical_line_placement(block, ii)
                     if placement is not None:
                         placed_line, offset, orientation = placement
@@ -2151,7 +2173,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 else:
                     line.draw(painter, QPointF(xoff, yoff))
 
-                if placement is not None:
+                if has_emphasis and placement is not None:
                     placed_line, offset, orientation = placement
                     draw_emphasis_marks(
                         painter,
@@ -2429,6 +2451,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 for start, length, group in text_combine_ranges
             )
         self.text_combine_ranges.append(text_combine_ranges)
+        has_emphasis = self._block_has_emphasis(block)
         text_combine_formats = self._prepare_tate_chu_yoko_layout_formats(
             block, blk_text, text_combine_ranges
         )
@@ -2832,7 +2855,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 if text_combine_line_metrics is None:
                     right_margin, left_margin = emphasis_margins(
                         block, line, vertical=True
-                    )
+                    ) if has_emphasis else (0.0, 0.0)
                     ruby_right, ruby_left = ruby_side_margins(
                         block, line, ruby_metrics, vertical=True
                     )
@@ -3026,10 +3049,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             and not column_overflow and not text_combine_ranges
             and not ruby_metrics and not preedit
             and 0 < tl.lineCount() == len(ypos_list)
-            and all(
-                emphasis_values(char_format)[0] == 'none'
-                for char_format in self.block_qcharfmt_lst[block_no]
-            )
+            and not has_emphasis
             and tl.lineAt(0).textStart() == 0
             and tl.lineAt(tl.lineCount() - 1).textStart()
             + tl.lineAt(tl.lineCount() - 1).textLength() == blk_text_len

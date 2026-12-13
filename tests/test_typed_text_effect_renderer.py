@@ -45,6 +45,7 @@ from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.text_engine.bubble_layout import fit_text_in_shape
 from ballontranslator.ui.text_engine.item import TextBlkItem
+from ballontranslator.ui.text_engine.rendering import native_paint
 from ballontranslator.ui.text_engine.rendering.native_paint import draw_native_layout
 from ballontranslator.ui.text_engine.rendering.raster import (
     EFFECT_RASTER_GUARD,
@@ -3166,6 +3167,61 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         inherited.setFontPointSize(inherited.font().pointSizeF())
         cursor.setCharFormat(inherited)
         np.testing.assert_array_equal(self._render(item), before)
+
+    def test_edit_outlines_reuse_matching_stroke_widths(self) -> None:
+        strokes = tuple(replace(self._white_stroke, width=w) for w in (0.18, 0.4, 0.6))
+        item = self._item(TextEffectStack(effects=strokes))
+        self.addCleanup(item.deleteLater)
+        item.startEdit()
+        renderer = item.effect_renderer
+        renderer._raster_state().positioned_stroke_coverage_cache.clear()
+        bounds = item.boundingRect()
+
+        def cover(stroke: StrokeEffect) -> np.ndarray:
+            return renderer._positioned_stroke_coverage(bounds, 1.0, stroke, None)
+
+        thin, thick = map(cover, strokes[:2])
+        self.assertLess(thin.sum(), thick.sum())
+        # A third width must not evict both working masks in turn.
+        self.assertGreater(cover(strokes[2]).sum(), thick.sum())
+        # A fresh layout generation misses the full cache key. When paths
+        # haven't moved, each width should still reuse its own immutable mask.
+        item.layout.reLayoutEverything()
+        self.assertIs(cover(strokes[0]), thin)
+        self.assertIs(cover(strokes[1]), thick)
+        item.endEdit(keep_focus=False)
+
+    def test_outline_fallback_shapes_once(self) -> None:
+        for text, width, limit in (
+            ('i' * 150, 3600, native_paint._MAX_CACHED_PATH_ELEMENTS),
+            ('Short outline', 360, 1),
+        ):
+            with self.subTest(width=width):
+                item = self._black_text(text)
+                item.setRect([0, 0, width, 150])
+                item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+                renderer = item.effect_renderer
+                bounds = item.boundingRect()
+
+                def coverage() -> np.ndarray:
+                    renderer._raster_state().positioned_stroke_coverage_cache.clear()
+                    return renderer._positioned_stroke_coverage(
+                        bounds, 1.0, self._white_stroke, None,
+                    )
+
+                reference = coverage()
+                self.assertTrue(reference.any())
+                item.startEdit()
+                # Exercise both the long-line rasterizer and an outline
+                # that exceeds the path budget only after shaping.
+                with patch.object(
+                    native_paint, '_MAX_CACHED_PATH_ELEMENTS', limit,
+                ), patch.object(
+                    renderer, '_clone_outline_document', wraps=renderer._clone_outline_document,
+                ) as clone:
+                    np.testing.assert_array_equal(coverage(), reference)
+                    self.assertEqual(clone.call_count, 1)
+                item.endEdit(keep_focus=False)
 
     def test_positioned_stroke_coverage_cache_misses_and_lifecycle(self):
         stroke = StrokeEffect(
