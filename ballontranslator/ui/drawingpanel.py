@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSignalBlocker, QTimer
-from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
+from qtpy.QtWidgets import QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
 from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage
 
 from typing import Union, Tuple, List
@@ -12,7 +12,9 @@ import cv2
 
 from ballontranslator.utils.imgproc_utils import (
     QwenPadding,
+    enlarge_window,
     inpaint_crop,
+    qwen_inpaint_window,
     magic_wand_mask,
     magic_wand_preview_overlay,
     MagicWandFillMode,
@@ -25,7 +27,7 @@ from .module_manager import ModuleManager
 from .module_tool_button import ModuleSelectionMenu, ModuleSelectionToolButton
 from .llm_modality import LLM_MODALITY_IMAGE
 from .image_edit import ImageEditMode, PenShape, PixmapItem, StrokeImgItem, shape_fill_image
-from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLabel
+from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLabel, configure_slider_value_editor
 from .canvas import Canvas
 from .misc import ndarray2pixmap, themed_icon_path
 from ballontranslator.utils.config import DrawPanelConfig, pcfg
@@ -77,18 +79,6 @@ class _BrushThicknessSlider(PaintQSlider):
         return round(minimum * (maximum / minimum) ** ratio)
 
 
-def _configure_value_editor(spinbox: QSpinBox | QDoubleSpinBox, suffix: str) -> None:
-    spinbox.setProperty('paintSliderValueEditor', True)
-    spinbox.setSuffix(suffix)
-    spinbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    button_symbols = getattr(
-        QAbstractSpinBox, 'ButtonSymbols', QAbstractSpinBox
-    )
-    spinbox.setButtonSymbols(button_symbols.NoButtons)
-    spinbox.setKeyboardTracking(False)
-    spinbox.setFixedSize(60, 22)
-
-
 def _create_thickness_control(
     parent: Widget,
 ) -> tuple[_BrushThicknessSlider, QSpinBox, QHBoxLayout]:
@@ -97,7 +87,7 @@ def _create_thickness_control(
     slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     slider.show_hover_value = False
     spinbox = QSpinBox(parent)
-    _configure_value_editor(spinbox, ' px')
+    configure_slider_value_editor(spinbox, ' px')
     spinbox.setRange(slider.minimum(), slider.maximum())
     spinbox.setValue(slider.value())
     layout = QHBoxLayout()
@@ -164,7 +154,8 @@ class QwenPaddingPanel(Widget):
     def __init__(self, parent: Widget) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(-1, 0, -1, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
         label = self.tr('Area ratio')
         row, self.ratio_slider = _labeled_paint_slider(
             self, label, 10, round(QwenPadding.MAX_RATIO * 10), round(pcfg.drawpanel.qwen_padding.ratio * 10),
@@ -173,7 +164,7 @@ class QwenPaddingPanel(Widget):
         self.ratio_slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.ratio_slider.setAccessibleName(label)
         self.ratio = QDoubleSpinBox(row)
-        _configure_value_editor(self.ratio, '×')
+        configure_slider_value_editor(self.ratio, '×')
         self.ratio.setDecimals(1)
         self.ratio.setRange(1, QwenPadding.MAX_RATIO)
         self.ratio.setSingleStep(0.1)
@@ -187,7 +178,7 @@ class QwenPaddingPanel(Widget):
         self.minimum = QSpinBox(self)
         self.maximum = QSpinBox(self)
         for editor, name in ((self.minimum, self.tr('Minimum padding')), (self.maximum, self.tr('Maximum padding'))):
-            _configure_value_editor(editor, ' px')
+            configure_slider_value_editor(editor, ' px')
             editor.setAccessibleName(name)
             editor.setToolTip(name)
         limits.addWidget(self.minimum)
@@ -886,7 +877,6 @@ class DrawingPanel(Widget):
         layout.addLayout(toolboxlayout)
         layout.addWidget(SeparatorWidget())
         layout.addWidget(self.toolConfigStackwidget)
-        layout.addWidget(self.qwen_padding)
         layout.addWidget(SeparatorWidget())
         layout.addLayout(masklayout)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -908,11 +898,18 @@ class DrawingPanel(Widget):
         self._sync_padding_visibility()
 
     def _sync_padding_visibility(self) -> None:
-        self.qwen_padding.setVisible(
+        panel = self.toolConfigStackwidget.currentWidget()
+        visible = (
             pcfg.drawpanel.inpainter == 'qwen-image-2-1-turbo'
             and not self.handTool.isChecked()
-            and self.toolConfigStackwidget.currentWidget() in (self.inpaintConfigPanel, self.rectPanel)
+            and panel in (self.inpaintConfigPanel, self.rectPanel)
         )
+        # Keep the shared editors just before the active prompt. The stack itself
+        # reserves space for the tallest tool, even when that tool is hidden.
+        if visible and self.qwen_padding.parentWidget() is not panel:
+            layout = panel.layout()
+            layout.insertWidget(layout.indexOf(panel.inpainter_selector.prompt_panel), self.qwen_padding)
+        self.qwen_padding.setVisible(visible)
 
     def setCurrentToolByName(self, tool_name: str):
         try:
@@ -1406,10 +1403,18 @@ class DrawingPanel(Widget):
         page = self.canvas.imgtrans_proj.inpainted_array
         draw = pcfg.drawpanel
         padding = draw.qwen_padding if draw.inpainter == 'qwen-image-2-1-turbo' else None
-        image, padded, bounds = inpaint_crop(page, mask, edit_rect, padding)
+        alpha_bounds = None
+        if padding is not None and page.shape[2:] == (4,):
+            # Preserve each tool's original alpha neighborhood as RGB padding changes.
+            h, w = page.shape[:2]
+            alpha_bounds = (qwen_inpaint_window(edit_rect, w, h, QwenPadding(minimum=0))
+                            if self.currentTool is self.rectTool else enlarge_window(edit_rect, w, h))
+        image, padded, bounds, alpha_region = inpaint_crop(page, mask, edit_rect, padding, alpha_bounds=alpha_bounds)
         request = {'img': image, 'mask': padded, 'inpaint_rect': bounds}
         if padding is not None:
             request['edit_rect'] = edit_rect
+        if alpha_region is not None:
+            request['alpha_region'] = alpha_region
         return request
 
     def runInpaint(self, inpaint_dict: dict | None = None) -> None:

@@ -9,7 +9,7 @@ import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from qtpy.QtCore import QCoreApplication, QEvent, QRectF, Qt
+from qtpy.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt
 from qtpy.QtGui import QHelpEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QToolTip
@@ -147,11 +147,12 @@ class DrawingInpainterTest(unittest.TestCase):
     def test_qwen_context_controls_follow_the_active_inpaint_tool(self) -> None:
         key = 'qwen-image-2-1-turbo'
         self.panel.setInpainterOptions(['opencv-tela', key])
+        self.panel.show()
         self.panel.inpaintTool.click()
         controls = self.panel.qwen_padding
         self.assertTrue(controls.isHidden())
         self.choose(self.brush.menu, key)
-        self.assertFalse(controls.isHidden())
+        self.assertTrue(controls.isVisible())
         self.assertEqual(controls.ratio.value(), 2.5)
         controls.ratio_slider.setValue(32)
         self.assertEqual(controls.ratio.value(), 3.2)
@@ -161,7 +162,14 @@ class DrawingInpainterTest(unittest.TestCase):
         self.panel.handTool.click()
         self.assertTrue(controls.isHidden())
         self.panel.rectTool.click()
-        self.assertFalse(controls.isHidden())
+        self.app.processEvents()
+        self.assertTrue(controls.isVisible())
+        mask_y = self.panel.rectPanel.use_mask_checker.mapTo(self.panel, QPoint()).y()
+        prompt_y = self.rect.prompt_edit.mapTo(self.panel, QPoint()).y()
+        for editor in (controls.ratio, controls.minimum, controls.maximum):
+            editor_y = editor.mapTo(self.panel, QPoint()).y()
+            self.assertLess(mask_y, editor_y)
+            self.assertLess(editor_y, prompt_y)
         controls.ratio.setValue(2.1)
         self.assertEqual(controls.ratio_slider.value(), 21)
         controls.maximum.setValue(0)

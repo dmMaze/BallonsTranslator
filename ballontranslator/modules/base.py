@@ -1,6 +1,6 @@
 import gc
 import os
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 from copy import deepcopy
 import re
 import importlib
@@ -469,7 +469,7 @@ def soft_empty_cache():
 
 
 
-def DEVICE_SELECTOR(not_supported: list[str] = None):
+def DEVICE_SELECTOR(not_supported: Optional[List[str]] = None) -> dict:
     refresh_torch_device_info()
     if not_supported is None:
         not_supported = []

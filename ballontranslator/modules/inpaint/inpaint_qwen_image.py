@@ -6,11 +6,11 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 from threading import Event, Lock
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
-from weakref import WeakValueDictionary
+from weakref import WeakValueDictionary, ref
 
 import cv2
 import numpy as np
@@ -18,11 +18,10 @@ from PIL import Image
 
 from .base import InpainterBase, register_inpainter
 from .qwen_placement import QwenPlacement
-from ..base import DEVICE_SELECTOR
+from ..base import DEVICE_SELECTOR, soft_empty_cache
 from ..exceptions import LLMRequestStopped
 from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.imgproc_utils import QwenPadding, qwen_inpaint_window
-from ballontranslator.utils.shared import ON_WINDOWS
 from ballontranslator.utils.textblock import TextBlock
 
 
@@ -78,9 +77,14 @@ def _edit_windows(mask: np.ndarray, blocks: list[TextBlock] | None,
         i = 0
         while i < len(merged):
             xx, yy, rr, bb, others = merged[i]
+            if x >= rr or xx >= r or y >= bb or yy >= b:
+                i += 1
+                continue
             union = min(x, xx), min(y, yy), max(r, rr), max(b, bb)
             area = (union[2] - union[0]) * (union[3] - union[1])
-            if x < rr and xx < r and y < bb and yy < b and area <= 1024**2:
+            # The size limit prevents losing detail to a larger crop. A window
+            # already covering the other mask needs no additional downsampling.
+            if area <= 1024**2 or union == (x, y, r, b) or union == (xx, yy, rr, bb):
                 x, y, r, b = union
                 others.extend(members)
                 members = others
@@ -282,16 +286,16 @@ def _composite(original: np.ndarray, edited: np.ndarray, masked: np.ndarray,
 _T = TypeVar('_T')
 
 
-@cache
+@lru_cache(maxsize=None)
 def _cuda_worker(device: str) -> ThreadPoolExecutor:
-    # Reuse the same native thread across edits and model reloads. Windows can
-    # otherwise retain several GiB of CPU tensor allocations per retired thread.
+    # Reuse the same native thread across edits and model reloads. Short-lived
+    # Qt workers can leave GiBs of CPU tensor allocations in separate arenas.
     # The executor lives for the process lifetime. Runtimes own the weights.
     return ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'Qwen-{device}')
 
 
 def _run_on_weight_thread(device: str, work: Callable[[], _T]) -> _T:
-    if ON_WINDOWS and device.split(':', 1)[0] == 'cuda':
+    if device.split(':', 1)[0] == 'cuda':
         return _cuda_worker(device).submit(work).result()
     return work()
 
@@ -331,12 +335,12 @@ class _QwenRuntime:
         if self.blocks:
             self._clear_blocks()
         self.offload = None  # Allow a retry after a partial transfer.
-        if blocks:
-            from .qwen_image_weights import enable_block_offload
+        if offload and backend == 'cuda':
+            from .qwen_image_weights import enable_cuda_offload
 
             self.blocks = blocks
             try:
-                self.stage_hooks = enable_block_offload(self.pipeline, self.device, blocks)
+                self.stage_hooks = enable_cuda_offload(self.pipeline, self.device, blocks)
             except Exception:
                 self._clear_blocks()
                 raise
@@ -344,20 +348,22 @@ class _QwenRuntime:
             self.pipeline.enable_model_cpu_offload(device=self.device)
         else:
             self.pipeline.remove_all_hooks()
+            self.stage_hooks = ()
             self.pipeline.to(self.device)
         self.offload = offload
 
     def finish(self, *, interrupted: bool = False) -> None:
-        if interrupted:
-            if self.blocks:
-                self._clear_blocks()
-            else:
-                self.pipeline.maybe_free_model_hooks()
-        elif self.blocks:
+        if interrupted and not self.blocks:
+            self.pipeline.maybe_free_model_hooks()
+        # A split encoder can be paired with whole-stage offload hooks. Recover
+        # their CPU weights before detaching them on cancellation.
+        for hook in self.stage_hooks:
+            hook.offload()
+        if interrupted and self.blocks:
+            self._clear_blocks()
+        elif self.blocks or self.stage_hooks:
             import torch
 
-            for hook in self.stage_hooks:
-                hook.offload()
             # Return unused CUDA reservations between brush strokes.
             torch.cuda.empty_cache()
 
@@ -439,6 +445,18 @@ class QwenImageTurboInpainter(InpainterBase):
                 runtime = _run_on_weight_thread(device, load)
                 _runtimes[device] = runtime
             self._runtime = runtime
+
+    def unload_model(self, empty_cache: bool = False) -> bool:
+        if getattr(self, '_runtime', None) is None:
+            return False
+        # Image cards can unload without a subsequent cache sweep. Collect
+        # cycles between modules and forward hooks only after the last owner
+        # releases the runtime, never while Draw or an active edit shares it.
+        runtime = ref(self._runtime)
+        unloaded = super().unload_model(empty_cache=empty_cache)
+        if not empty_cache and runtime() is None:
+            soft_empty_cache()
+        return unloaded
 
     def set_stop_event(self, event: Event) -> None:
         self.stop_event = event

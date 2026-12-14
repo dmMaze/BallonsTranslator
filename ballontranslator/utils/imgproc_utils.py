@@ -247,9 +247,15 @@ def qwen_inpaint_window(rect: Sequence[int], im_w: int, im_h: int,
     return [max(0, x1 - dx), max(0, y1 - dy), min(im_w, x2 + dx), min(im_h, y2 + dy)]
 
 
-def inpaint_crop(page: np.ndarray, mask: np.ndarray, rect: Sequence[int],
-                 padding: Optional[QwenPadding] = None) -> Tuple[np.ndarray, np.ndarray, List[int]]:
-    """Expand a local edit with read-only context and a zero mask outside the edit.
+INPAINT_ALPHA_RADIUS = 7
+AlphaRegion = Tuple[slice, slice]
+
+
+def inpaint_crop(
+    page: np.ndarray, mask: np.ndarray, rect: Sequence[int], padding: Optional[QwenPadding] = None,
+    *, alpha_bounds: Optional[Sequence[int]] = None,
+) -> Tuple[np.ndarray, np.ndarray, List[int], Optional[AlphaRegion]]:
+    """Pad a local edit and translate its alpha sampling bounds into crop coordinates.
 
     >>> page = np.zeros((200, 200, 3), np.uint8)
     >>> inpaint_crop(page, np.ones((10, 10), np.uint8), [0, 0, 10, 10], QwenPadding())[2]
@@ -260,8 +266,20 @@ def inpaint_crop(page: np.ndarray, mask: np.ndarray, rect: Sequence[int],
               else qwen_inpaint_window(rect, width, height, padding))
     x1, y1, x2, y2 = rect
     left, top, right, bottom = bounds
+    alpha_region = None
+    if alpha_bounds is not None and page.shape[2:] == (4,):
+        # Keep the original sampling ring even with zero RGB padding. Qwen
+        # computes its own inference windows from the mask inside this snapshot.
+        ax1, ay1, ax2, ay2 = alpha_bounds
+        radius = INPAINT_ALPHA_RADIUS
+        ax1, ay1 = max(ax1, x1 - radius), max(ay1, y1 - radius)
+        ax2, ay2 = min(ax2, x2 + radius), min(ay2, y2 + radius)
+        left, top = min(left, ax1), min(top, ay1)
+        right, bottom = max(right, ax2), max(bottom, ay2)
+        bounds = [left, top, right, bottom]
+        alpha_region = np.s_[ay1 - top:ay2 - top, ax1 - left:ax2 - left]
     padded = cv2.copyMakeBorder(mask, y1 - top, bottom - y2, x1 - left, right - x2, cv2.BORDER_CONSTANT)
-    return page[top:bottom, left:right], padded, bounds
+    return page[top:bottom, left:right], padded, bounds, alpha_region
 
 
 def draw_connected_labels(num_labels, labels, stats, centroids, names="draw_connected_labels", skip_background=True):

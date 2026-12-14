@@ -15,7 +15,7 @@ from .package_manager import create_package_manager
 from .torch_install_dialog import confirm_torch_install_device
 from ballontranslator.utils.logger import logger as LOGGER
 from ballontranslator.utils.registry import LazyModuleError, Registry
-from ballontranslator.utils.imgproc_utils import QwenPadding, enlarge_window, get_block_mask, inpaint_crop
+from ballontranslator.utils.imgproc_utils import AlphaRegion, QwenPadding, enlarge_window, get_block_mask, inpaint_crop
 from ballontranslator.utils.io_utils import text_is_empty
 from ballontranslator.modules.translators import MissingTranslatorParams
 from ballontranslator.modules.exceptions import (
@@ -437,19 +437,21 @@ class InpaintThread(ModuleThread):
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
         use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
-        qwen_placement: Optional[QwenPlacement] = None,
+        qwen_placement: Optional[QwenPlacement] = None, alpha_region: Optional[AlphaRegion] = None,
     ) -> None:
         # A canvas request must not inherit a stopped pipeline's event.
         self._qwen_placement = qwen_placement
         self.pipeline_stop_event = threading.Event()
         self.job = lambda: self._inpaint(img, mask, img_key, inpaint_rect, profile=profile,
-                                        use_mask=use_mask, prompt=prompt, qwen_padding=qwen_padding)
+                                        use_mask=use_mask, prompt=prompt, qwen_padding=qwen_padding,
+                                        alpha_region=alpha_region)
         self.start()
     
     def _inpaint(
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
         use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
+        alpha_region: Optional[AlphaRegion] = None,
     ) -> None:
         inpaint_dict = {}
         self.inpainting = True
@@ -474,6 +476,8 @@ class InpaintThread(ModuleThread):
                 options['prompt'] = prompt
             if qwen_padding is not None:
                 options['qwen_padding'] = qwen_padding
+            if alpha_region is not None:
+                options['alpha_region'] = alpha_region
             inpainted = self.inpainter.inpaint(img, mask, **options)
             inpaint_dict = {
                 'inpainted': inpainted,
@@ -1055,7 +1059,10 @@ class ImgtransThread(QThread):
                         mask = mask[oy1 - y1:oy2 - y1, ox1 - x1:ox2 - x1]
                     if mask.any():
                         if padding is not None:
-                            im, mask, (x1, y1, x2, y2) = inpaint_crop(to_inpaint, mask, edit_rect, padding)
+                            im, mask, (x1, y1, x2, y2), alpha_region = inpaint_crop(
+                                to_inpaint, mask, edit_rect, padding, alpha_bounds=(x1, y1, x2, y2),
+                            )
+                            options['alpha_region'] = alpha_region
                         try:
                             inpainted = self.inpainter.inpaint(im, mask, **options)
                         except LLMUserActionRequiredError as e:
@@ -2065,14 +2072,14 @@ class ModuleManager(QObject):
         self, img: np.ndarray, mask: np.ndarray, img_key: Optional[str] = None,
         inpaint_rect: Optional[List[int]] = None, *, profile: Optional[LLMProfile] = None,
         use_mask: bool = True, prompt: Optional[str] = None, qwen_padding: Optional[QwenPadding] = None,
-        qwen_placement: Optional[QwenPlacement] = None, **kwargs: object,
+        qwen_placement: Optional[QwenPlacement] = None, alpha_region: Optional[AlphaRegion] = None, **kwargs: object,
     ) -> None:
         if self.inpaint_thread.isRunning():
             LOGGER.warning('Waiting for inpainting to finish')
             return
         self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, profile=profile,
                                     use_mask=use_mask, prompt=prompt, qwen_padding=qwen_padding,
-                                    qwen_placement=qwen_placement)
+                                    qwen_placement=qwen_placement, alpha_region=alpha_region)
 
     def terminateRunningThread(self) -> None:
         if self.textdetect_thread.isRunning():

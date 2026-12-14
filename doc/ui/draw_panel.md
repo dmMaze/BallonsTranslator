@@ -54,8 +54,9 @@ can change pixels in the same image object.
 
 Qwen uses the same area ratio and per-side padding limits for drawing, selected
 blocks and full pages. Extra context must stay outside the edit mask and undo
-region. With **Use mask** enabled, the drawn rectangle also bounds the source
-pixels available for context and alpha sampling.
+region. For local edits, sample transparency within the tool's original 2.5×
+window independently of the RGB context settings. With **Use mask** enabled,
+the drawn rectangle bounds both RGB context and alpha sampling.
 
 Tool/page changes and late worker results must be safe in either order. Discard
 obsolete results without terminating native inference. Preparation completion

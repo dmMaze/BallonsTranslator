@@ -1,4 +1,4 @@
-from .custom_widget import PaintQSlider, ParamComboBox, ParamNameLabel
+from .custom_widget import PaintQSlider, ParamComboBox, ParamNameLabel, configure_slider_value_editor
 from ballontranslator.utils.shared import (
     CONFIG_COMBOBOX_HEIGHT,
     CONFIG_COMBOBOX_LONG,
@@ -309,7 +309,8 @@ class ParamIntSlider(QWidget):
         self.editor.setAccessibleName(label)
         self.setFixedWidth(size2width('short'))
         self.slider.show_hover_value = False
-        self.editor.setKeyboardTracking(False)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        configure_slider_value_editor(self.editor)
         self.editor.setRange(spec['minimum'], spec['maximum'])
         if self.zero_is_default:
             self.editor.setSpecialValueText(self.tr('Default'))
@@ -321,6 +322,7 @@ class ParamIntSlider(QWidget):
         self.slider.setValue(self.slider.maximum() if self.zero_is_default and value == 0 else value)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         layout.addWidget(self.slider, 1)
         layout.addWidget(self.editor)
         self.slider.valueChanged.connect(self._on_slider_changed)
