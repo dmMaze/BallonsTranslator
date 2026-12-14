@@ -185,6 +185,8 @@ Sugoi translatorは、[mingshiba](https://www.patreon.com/mingshiba)によって
 ## 文字検出
 英語と日本語のテキスト検出をサポートし、学習コードと詳細は[comic-text-detector](https://github.com/dmMaze/comic-text-detector)に掲載されています
 
+`koharu-layout-highres` は [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) を使用し、一般的な日本の漫画に適しています。「設定 → 組版」で「自動レイアウト」を有効にすることをおすすめします。
+
 ## OCR
  * mit_32pxのテキスト認識モデルは、manga-image-translatorのもので、英語と日本語の認識とテキスト色の抽出をサポートしています。
  * mit_48pxのテキスト認識モデルは、manga-image-translatorのもので、英語、日本語、韓国語の認識とテキストカラーの抽出をサポートしています。

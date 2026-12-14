@@ -203,6 +203,7 @@ O [Sugoi translator](https://sugoitranslator.com/) foi criado por [mingshiba](ht
 * Suporta detecção de texto em inglês e japonês. O código de treinamento e mais detalhes podem ser encontrados em [comic-text-detector](https://github.com/dmMaze/comic-text-detector).
 * Suporta o uso de detecção de texto do [Starriver Cloud (Tuanzi Manga OCR)](https://cloud.stariver.org.cn/). O nome de usuário e a senha precisam ser preenchidos, e o login automático será realizado a cada vez que o programa for iniciado.
   * Para instruções detalhadas, consulte [Manual do TuanziOCR](../doc/Manual_TuanziOCR_pt-BR.md).
+* `koharu-layout-highres` usa [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) e é recomendado para mangás japoneses em geral. Ative “Layout automático” em Configurações → Diagramação.
 
 ## OCR
 * Todos os modelos mit* são do manga-image-translator e suportam reconhecimento de inglês, japonês e coreano, além da extração da cor do texto.

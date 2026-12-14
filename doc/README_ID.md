@@ -191,6 +191,8 @@ Sugoi translator dibuat oleh [mingshiba](https://www.patreon.com/mingshiba).
 ## Deteksi teks
 Deteksi teks bahasa Inggris dan Jepang, kode pelatihan, dan rincian lebih lanjut dapat ditemukan di [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
 
+`koharu-layout-highres` menggunakan [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) dan cocok untuk manga Jepang pada umumnya. Sebaiknya aktifkan “Tata letak otomatis” di Pengaturan → Tata huruf.
+
 ## OCR
 * Model pengenalan teks mit_32px berasal dari manga-image-translator, mendukung pengenalan teks bahasa Inggris dan Jepang dan warna teks.
  * Model pengenalan teks mit_48px berasal dari manga-image-translator, mendukung pengenalan teks bahasa Inggris, Jepang, dan Korea serta warna teks.

@@ -208,6 +208,8 @@ python launch.py --headless --exec_dirs "[DIR_1],[DIR_2]..."
 * [Starriver Cloud (Tuanzi Manga OCR)](https://cloud.stariver.org.cn/)의 텍스트 감지를 지원합니다. 사용자 이름과 비밀번호는 입력해야 하며, 매 프로그램 실행 시 자동으로 로그인 됩니다.
 
    * 자세한 지침에 대해서는 **Tuanzi OCR 지침**: ([Chinese](./团子OCR说明.md) & [Brazilian Portuguese](./Manual_TuanziOCR_pt-BR.md) 만)
+* `koharu-layout-highres`는 [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) 모델을 사용하며 일반적인 일본 만화에 적합합니다. 설정 → 글꼴에서 ‘자동 레이아웃’을 켜는 것을 권장합니다.
+
 ## OCR
  * 모든 mit* 모델은 manga-image-translator 에 기반하며, 영어, 일본어 및 한국어의 인식 및 텍스트 색상 추출을 지원합니다.
  * [kha-white](https://github.com/kha-white) 의 [manga_ocr](https://github.com/kha-white/manga-ocr) 는 , 일본어의 텍스트 인식을 수행하며, 일본어 만화의 초점을 맞췄습니다.
