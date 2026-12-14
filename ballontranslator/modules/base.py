@@ -1,6 +1,6 @@
 import gc
 import os
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 from copy import deepcopy
 import re
 import importlib
@@ -47,6 +47,12 @@ def patch_module_params(cfg_param, module_params, module_name: str = ''):
                         v = mparam['value']
                 else:
                     v = cparam
+                if mparam.get('type') == 'int_slider' and (
+                    (isinstance(cparam, dict) and 'value' not in cparam)
+                    or type(v) is not int or not mparam['minimum'] <= v <= mparam['maximum']
+                ):
+                    LOGGER.warning('Using default %s for invalid %s.%s slider value.', mparam['value'], module_name, mk)
+                    v = mparam['value']
                 valid = True
                 if tgt_type != type(v):
                     try:
@@ -376,6 +382,9 @@ def require_torch():
         return _TORCH
     try:
         import torch
+        if torch.version.hip:
+            # Interactive crops change shape frequently; avoid benchmarking new convolutions.
+            os.environ.setdefault('MIOPEN_FIND_MODE', '2')
         enable_zluda_config()
     except ModuleNotFoundError as e:
         _TORCH_CHECKED = True
@@ -460,7 +469,7 @@ def soft_empty_cache():
 
 
 
-def DEVICE_SELECTOR(not_supported: list[str] = None):
+def DEVICE_SELECTOR(not_supported: Optional[List[str]] = None) -> dict:
     refresh_torch_device_info()
     if not_supported is None:
         not_supported = []

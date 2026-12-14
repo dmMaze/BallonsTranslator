@@ -1,6 +1,7 @@
 
 from enum import Enum
 from typing import List, Optional, Sequence, Union, Tuple
+from uuid import uuid4
 import numpy as np
 import copy
 
@@ -13,7 +14,7 @@ except:
     from qtpy.QtGui import QUndoCommand
 
 from ..item import TextBlkItem, TextBlock
-from ..bubble_layout import fit_text_in_shape
+from ..bubble_layout import TextFit, fit_text_in_shape, limit_dialogue_sizes
 from ..rendering.indexing import _grapheme_ranges, _utf16_slice
 from ...canvas import Canvas
 from .widgets import TransTextEdit, SourceTextEdit, TransPairWidget, TextEditListScrollArea, QVBoxLayout, Widget
@@ -422,6 +423,11 @@ class SceneTextManager(QObject):
 
         self._text_move_snapshot = {}
 
+    def refresh_bubble_layouts(self) -> None:
+        for item in self.textblk_item_list:
+            if item.layout.flow_profile is not None:
+                item.refresh_layout()
+
     def refresh_vertical_layouts(self, _enabled: bool) -> None:
         """Refresh current vertical items after a global layout change."""
         for item in self.textblk_item_list:
@@ -520,13 +526,26 @@ class SceneTextManager(QObject):
             self.textEditList.removeWidget(textwidget)
         self.pairwidget_list.clear()
 
-    def populateSceneTextitems(self):
+    def populateSceneTextitems(self) -> None:
         """Create scene items for the project's already-selected current page."""
         self.hovering_transwidget = None
+        fit_page = self.auto_textlayout_flag and pcfg.let_fntsize_flag == 0
+        prepared: list[TextBlkItem] = []
+        fits: list[TextFit] = []
         for textblock in self.imgtrans_proj.current_block_list():
             if textblock.font_family is None or textblock.font_family.strip() == '':
                 textblock.font_family = self.formatpanel.familybox.currentText()
-            self.addTextBlock(textblock)
+            if fit_page:
+                prepared.append(self._create_text_item(textblock, len(prepared), fits))
+            else:
+                self.addTextBlock(textblock)
+        if fit_page:
+            # Fit before connecting the scene's editing and undo signals.
+            limit_dialogue_sizes(fits)
+            for fit in fits:
+                fit.apply()
+            for item in prepared:
+                self.addTextBlock(item)
         if self.auto_textlayout_flag:
             self.updateTextBlkList()
 
@@ -544,26 +563,34 @@ class SceneTextManager(QObject):
         self.clearSceneTextitems(reason)
         self.populateSceneTextitems()
 
+    def _create_text_item(self, blk: TextBlock, idx: int, fits: Optional[list[TextFit]] = None) -> TextBlkItem:
+        translation = ''
+        measured_layout = self.auto_textlayout_flag and (blk.det_model == 'koharu' or blk.bubble_layout)
+        use_bubble_frame = measured_layout and blk._bounding_rect is None
+        fit_rect = blk.bounding_rect() if measured_layout else None
+        if self.auto_textlayout_flag and self.auto_textlayout_legacy and not blk.vertical and not measured_layout:
+            translation = blk.translation
+            blk.translation = ''
+        item = TextBlkItem(blk, idx, show_rect=self.canvas.textblock_mode)
+        if measured_layout and item.toPlainText().strip():
+            fit = TextFit(item, auto_size=pcfg.let_fntsize_flag == 0, bounding_rect=QRectF(*fit_rect),
+                          use_bubble_frame=use_bubble_frame)
+            if fits is None:
+                fit.apply()
+            else:
+                fits.append(fit)
+        elif translation:
+            blk.translation = translation
+            if self.layout_textblk(item, text=translation) is None:
+                item.setPlainText(translation)
+        return item
+
     def addTextBlock(self, blk: Union[TextBlock, TextBlkItem] = None) -> TextBlkItem:
         if isinstance(blk, TextBlkItem):
             blk_item = blk
             blk_item.idx = len(self.textblk_item_list)
         else:
-            translation = ''
-            measured_layout = self.auto_textlayout_flag and (blk.det_model == 'koharu' or blk.bubble_layout)
-            use_bubble_frame = measured_layout and blk._bounding_rect is None
-            fit_rect = blk.bounding_rect() if measured_layout else None
-            if self.auto_textlayout_flag and self.auto_textlayout_legacy and not blk.vertical and not measured_layout:
-                translation = blk.translation
-                blk.translation = ''
-            blk_item = TextBlkItem(blk, len(self.textblk_item_list), show_rect=self.canvas.textblock_mode)
-            if measured_layout:
-                self.layout_textblk(blk_item, bounding_rect=fit_rect, use_bubble_frame=use_bubble_frame)
-            elif translation:
-                blk.translation = translation
-                rst = self.layout_textblk(blk_item, text=translation)
-                if rst is None:
-                    blk_item.setPlainText(translation)
+            blk_item = self._create_text_item(blk, len(self.textblk_item_list))
         self.addTextBlkItem(blk_item)
 
         pair_widget = TransPairWidget(len(self.pairwidget_list), pcfg.fold_textarea)
@@ -630,11 +657,14 @@ class SceneTextManager(QObject):
             # it must be called after updateTextBlkItemIdx if blk.idx changed
             self.on_incanvas_selection_changed()
 
-    def recoverTextblkItemList(self, blkitem_list: List[TextBlkItem], p_widget_list: List[TransPairWidget]):
+    def recoverTextblkItemList(self, blkitem_list: List[TextBlkItem], p_widget_list: List[TransPairWidget]) -> None:
         self.canvas.block_selection_signal = True
         for blkitem, p_widget in zip(blkitem_list, p_widget_list):
             self.textblk_item_list.insert(blkitem.idx, blkitem)
             self.canvas.attach_text_item(blkitem)
+            # Detached undo items miss changes to the global bubble margin.
+            if blkitem.layout.flow_profile is not None:
+                blkitem.refresh_layout()
             self.pairwidget_list.insert(p_widget.idx, p_widget)
             self.textEditList.insertPairWidget(p_widget, p_widget.idx)
             if self.txtblkShapeControl.blk_item is not None and blkitem.isSelected():
@@ -809,8 +839,13 @@ class SceneTextManager(QObject):
             pos_x = int(pos_x / self.canvas.scale_factor)
             pos_y = int(pos_y / self.canvas.scale_factor)
         blkitem_list, pair_widget_list = [], []
+        groups: dict[str, str] = {}
         for blk in self.canvas.clipboard_blks:
             blk = copy.deepcopy(blk)
+            if blk.bubble_group is not None:
+                if blk.bubble_group not in groups:
+                    groups[blk.bubble_group] = uuid4().hex
+                blk.bubble_group = groups[blk.bubble_group]
             blk.adjust_pos(pos_x, pos_y)
             blkitem = self.addTextBlock(blk)
             pairw = self.pairwidget_list[-1]
@@ -836,7 +871,19 @@ class SceneTextManager(QObject):
                          or blk.blk.det_model == 'koharu' or blk.blk.bubble_layout]
         if len(selected_blks) > 0:
             editors = [self.pairwidget_list[item.idx].e_trans for item in selected_blks]
-            self.canvas.push_undo_command(AutoLayoutCommand(selected_blks, editors, self.layout_textblk))
+            fits = {}
+            if pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
+                fits = {item: TextFit(item, auto_size=True) for item in selected_blks
+                        if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip()}
+                limit_dialogue_sizes(list(fits.values()))
+
+            def apply(item: TextBlkItem) -> Optional[bool]:
+                if item in fits:
+                    fits[item].apply()
+                    return True
+                return self.layout_textblk(item)
+
+            self.canvas.push_undo_command(AutoLayoutCommand(selected_blks, editors, apply))
 
     def onResetAngle(self) -> None:
         self.formatpanel.resolve_text_transform_edits_for_history_change()
@@ -880,7 +927,8 @@ class SceneTextManager(QObject):
             self._update_selection_panels([item])
         session.activate_last_projective(item)
 
-    def layout_textblk(self, blkitem: TextBlkItem, text: Optional[str] = None, mask: Optional[np.ndarray] = None, bounding_rect: Optional[List] = None, region_rect: Optional[List] = None, *, use_bubble_frame: bool = False) -> Optional[bool]:
+    def layout_textblk(self, blkitem: TextBlkItem, text: Optional[str] = None, mask: Optional[np.ndarray] = None,
+                       bounding_rect: Optional[List] = None, region_rect: Optional[List] = None) -> Optional[bool]:
         
         '''
         Koharu and explicit constraints use measured flow; other blocks retain legacy layout.
@@ -892,7 +940,6 @@ class SceneTextManager(QObject):
             if not blkitem.toPlainText().strip():
                 return None
             fit_text_in_shape(blkitem, auto_size=pcfg.let_fntsize_flag == 0,
-                              use_bubble_frame=use_bubble_frame,
                               bounding_rect=QRectF(*bounding_rect) if bounding_rect is not None else None)
             return True
 

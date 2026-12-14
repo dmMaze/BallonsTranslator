@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from qtpy.QtCore import QLocale, QRectF, Qt
+from qtpy.QtCore import QEvent, QLocale, QRectF, Qt
 from qtpy.QtGui import QTextCursor, QTextCharFormat
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
@@ -49,6 +49,10 @@ class FontSizeEditingTests(unittest.TestCase):
         self.session = self.panel.font_size_session
         self.box = self.panel.fontsizebox
         self.item.push_undo_stack.connect(self._push_document_edit)
+        # Delete the scene while this fixture still owns it, before another
+        # test's event loop can dispatch its queued bounds update.
+        self.addCleanup(self.app.sendPostedEvents, None, QEvent.Type.DeferredDelete)
+        self.addCleanup(self.canvas.deleteLater)
         self.addCleanup(self.canvas.gv.deleteLater)
         self.addCleanup(self.panel.deleteLater)
 

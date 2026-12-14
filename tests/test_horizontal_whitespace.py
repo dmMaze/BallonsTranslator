@@ -16,6 +16,8 @@ from qtpy.QtGui import (
 from qtpy.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
 
 from ballontranslator.ui.text_engine.item import TextBlkItem
+from ballontranslator.utils.bubble_shape import BubbleShape
+from ballontranslator.utils.fontformat import TextAlignment
 from ballontranslator.utils.textblock import TextBlock
 
 
@@ -100,6 +102,36 @@ class HorizontalWhitespaceTest(unittest.TestCase):
         # The shared position before B belongs to Qt's following line.
         self.assertIsNone(spaced.layout.source_cursor_rect(12))
         self.assertEqual(spaced.toPlainText(), 'AAAA        B')
+
+    def test_merged_bubble_row_keeps_carets_on_each_leading_space(self) -> None:
+        text = 'AAAA        B'
+        item = self._make_item(text, width=120)
+        self.addCleanup(item.deleteLater)
+        frame = item.absBoundingRect(qrect=True)
+        item.set_bubble_shape(BubbleShape.rectangle(frame.getRect()), True, frame)
+        item.startEdit()
+        for alignment in (TextAlignment.Center, TextAlignment.Right):
+            with self.subTest(alignment=alignment):
+                item.setAlignment(alignment)
+                cursor = item.textCursor()
+                cursor.setPosition(text.index('B'))
+                item.setTextCursor(cursor)
+                query = Qt.InputMethodQuery.ImCursorRectangle
+                following = QRectF(item.inputMethodQuery(query))
+                self.assertIsNone(item.layout.source_cursor_rect(cursor.position()))
+                self.assertIsNotNone(item.layout.source_cursor_rect(cursor.position() - 1))
+                while cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter):
+                    if item.layout.source_cursor_rect(cursor.position()) is None:
+                        break
+                    item.setTextCursor(cursor)
+                    caret = QRectF(item.inputMethodQuery(query))
+                    self.assertLess(caret.center().x(), following.center().x())
+                    self.assertTrue(caret.top() < following.center().y() < caret.bottom())
+                    self.assertEqual(
+                        item.layout.hitTest(caret.center() + QPointF(1, 0), Qt.HitTestAccuracy.FuzzyHit),
+                        cursor.position(),
+                    )
+                    following = caret
 
     def test_terminal_spaces_create_hittable_continuation_rows(self):
         item = self._make_item(' ' * 20, width=50.0)

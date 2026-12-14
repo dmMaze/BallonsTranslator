@@ -1,24 +1,30 @@
 """Raster profiles and measured fitting for the existing Qt text layouts."""
 
-from copy import deepcopy
+from bisect import bisect_left, bisect_right
+from copy import copy
 from dataclasses import dataclass
+from itertools import accumulate
 import math
+from numbers import Real
 import re
-from typing import Optional, TYPE_CHECKING
+from statistics import median, median_high
+from typing import Optional, Sequence, TYPE_CHECKING
 import unicodedata
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, QTextBoundaryFinder
-from qtpy.QtGui import QImage, QPainter, QTransform
+from qtpy.QtGui import QFontMetricsF, QImage, QPainter, QTextCursor, QTransform
 
 from ballontranslator.utils.bubble_shape import BubbleShape, bubble_path
+from ballontranslator.utils.config import pcfg
+from ballontranslator.utils.fontformat import TextAlignment
 from ballontranslator.utils.logger import logger as LOGGER
 from .rendering.glyph import glyph_geometry
 from .rendering.indexing import _grapheme_ranges, _utf16_slice
 
 if TYPE_CHECKING:
     from .item import TextBlkItem
-    from .layout import SceneTextLayout
+    from .layout import DocumentFontSizes, SceneTextLayout
 
 
 class BubbleProfile:
@@ -34,6 +40,7 @@ class BubbleProfile:
     def __init__(self, shape: BubbleShape) -> None:
         self.shape = shape
         path = bubble_path(shape.nodes)
+        self.bounds = path.boundingRect().intersected(QRectF(0., 0., 1., 1.))
         # The raster is normalized and never exceeds 512 squared pixels,
         # independent of page resolution. Leave one sample of safety at edges.
         side = 512
@@ -80,6 +87,38 @@ class BubbleProfile:
         first = max(0, math.floor(start * len(left)))
         last = min(len(left), max(first + 1, math.ceil(end * len(left))))
         return float(left[first:last].max()), float(right[first:last].min())
+
+    def nested_envelope(self, vertical: bool, alignment: TextAlignment = TextAlignment.Center) -> 'BubbleProfile':
+        """Fill inward pinches to bound a search without rasterizing again.
+
+        >>> callable(BubbleProfile.nested_envelope)
+        True
+        """
+        left, right = self.intervals[int(vertical)]
+        axis = self.bounds.center().x() if vertical else self.bounds.center().y()
+        middle = round(axis * len(left))
+        low, high = left.copy(), right.copy()
+        for side in (slice(middle, None), slice(middle - 1, None, -1)):
+            # Each row inherits the reach of all rows farther from the center.
+            np.minimum.accumulate(low[side][::-1], out=low[side][::-1])
+            np.maximum.accumulate(high[side][::-1], out=high[side][::-1])
+        # Filling a cut can pull the median axis toward it and *reduce*
+        # symmetric room in other bands. Give all relaxed spans a common
+        # midpoint so each retains at least its original usable length.
+        if alignment == TextAlignment.Center:
+            half = (high - low) / 2
+            low, high = .5 - half, .5 + half
+        elif vertical and (not np.array_equal(left, left[::-1]) or not np.array_equal(right, right[::-1])):
+            # Top/Bottom can slide columns sideways. The relaxed profile
+            # need not try the same origins, so allow any column's height.
+            low.fill(left.min())
+            high.fill(right.max())
+        if np.array_equal(low, left) and np.array_equal(high, right):
+            return self
+        envelope = copy(self)
+        envelope.intervals = self.intervals.copy()
+        envelope.intervals[int(vertical)] = low, high
+        return envelope
 
 
 @dataclass(frozen=True)
@@ -195,11 +234,18 @@ def measure_flow_units(layout: 'SceneTextLayout', vertical: bool) -> list[FlowUn
     return units
 
 
-def balanced_flow_breaks(units: list[FlowUnit], widths: list[float]) -> Optional[list[int]]:
+@dataclass(frozen=True)
+class FlowBreaks:
+    ends: list[int]
+    used: list[float]
+    cost: float
+
+
+def balanced_flow_breaks(units: list[FlowUnit], widths: list[float]) -> Optional[FlowBreaks]:
     """Choose legal breaks that fill every planned line, preserving paragraphs.
 
     >>> units = [FlowUnit(i + 1, 10., 0., True, i == 5, 0.) for i in range(6)]
-    >>> balanced_flow_breaks(units, [40., 40.])
+    >>> balanced_flow_breaks(units, [40., 40.]).ends
     [3, 6]
     """
     size, count = len(units), len(widths)
@@ -212,15 +258,25 @@ def balanced_flow_breaks(units: list[FlowUnit], widths: list[float]) -> Optional
     costs = np.full(size + 1, np.inf)
     costs[0] = 0.
     previous = np.full((count, size + 1), -1, np.int32)
+    prefix = list(accumulate((unit.advance for unit in units), initial=0.))
+    mandatory = [i for i, unit in enumerate(units, 1) if unit.mandatory]
+    widest_gap = max(unit.trailing for unit in units)
+    remaining = sum(widths)
     for row, width in enumerate(widths):
         following = np.full(size + 1, np.inf)
-        last = size - (count - row - 1)
+        remaining -= width
+        rows_left = count - row - 1
+        # Skip prefixes whose suffix cannot fit, even if each later row
+        # discards the largest trailing gap. Never jump a paragraph break.
+        earliest = bisect_left(prefix, prefix[-1] - remaining - rows_left * (widest_gap + .1) - 1e-7)
         for start in np.flatnonzero(np.isfinite(costs)):
-            advance = 0.
-            for end in range(start + 1, last + 1):
+            next_break = bisect_right(mandatory, start)
+            last = size - rows_left
+            if next_break < len(mandatory):
+                last = min(last, mandatory[next_break])
+            for end in range(max(start + 1, earliest), last + 1):
                 unit = units[end - 1]
-                advance += unit.advance
-                visible = advance - unit.trailing
+                visible = prefix[end] - prefix[start] - unit.trailing
                 if visible > width + .1:
                     break
                 if unit.breakable:
@@ -228,49 +284,214 @@ def balanced_flow_breaks(units: list[FlowUnit], widths: list[float]) -> Optional
                     if cost < following[end]:
                         following[end] = cost
                         previous[row, end] = start
-                if unit.mandatory:
-                    break
         costs = following
     if not np.isfinite(costs[size]):
         return None
-    ends = []
+    ends, used = [], []
     end = size
     for row in range(count - 1, -1, -1):
         ends.append(units[end - 1].end)
-        end = int(previous[row, end])
-    return ends[::-1]
+        start = int(previous[row, end])
+        used.append(prefix[end] - prefix[start] - units[end - 1].trailing)
+        end = start
+    return FlowBreaks(ends[::-1], used[::-1], float(costs[size]) / 1000.)
 
 
-def _ink_fits(item: 'TextBlkItem', rect: QRectF) -> bool:
-    layout = item.layout
+def flow_anchor(slots: list[QRectF], axis: float, used: Sequence[float],
+                vertical: bool, alignment: TextAlignment) -> tuple[float, bool]:
+    """Return the common text anchor and whether the block exceeds its bands.
+
+    >>> flow_anchor([QRectF(10, 0, 60, 20)], 50., [50.], False, TextAlignment.Left)
+    (20.0, False)
+    """
+    if alignment == TextAlignment.Center or not used:
+        return axis, False
+    half = max(used) / 2
+    start = QRectF.top if vertical else QRectF.left
+    end = QRectF.bottom if vertical else QRectF.right
+    # Every short line needs only its own far edge inside its band.
+    if alignment == TextAlignment.Left:
+        low = start(slots[0])
+        high = min(end(slot) - length for slot, length in zip(slots, used))
+        target = axis - half
+    else:
+        low = max(start(slot) + length for slot, length in zip(slots, used))
+        high = end(slots[0])
+        target = axis + half
+    if low > high + .1:
+        return target, True
+    return max(low, min(target, high)), False
+
+
+@dataclass(frozen=True)
+class FlowPlan:
+    slots: list[QRectF]
+    axis: float
+    ends: list[int]
+    cost: float
+
+
+def _bubble_inset(extent: float) -> float:
+    return max(4., extent * pcfg.bubble_margin_ratio)
+
+
+class BubbleFlow:
+    """Compare placements at one measured font size without reshaping text.
+
+    >>> callable(BubbleFlow.ranked_plans)
+    True
+    """
+
+    def __init__(self, layout: 'SceneTextLayout', extent: float) -> None:
+        self.profile = layout.flow_profile
+        self.vertical = layout.flow_vertical
+        self.extent = extent
+        self.step = layout.flow_step
+        self.inset = _bubble_inset(extent)
+        bounds = self.profile.bounds
+        if self.vertical:
+            self.across, self.inline = layout.available_width, layout.available_height
+            self.center, span = bounds.center().x(), bounds.width()
+            self.alignment = TextAlignment(layout.fontformat.vertical_alignment)
+        else:
+            self.across, self.inline = layout.available_height, layout.available_width
+            self.center, span = bounds.center().y(), bounds.height()
+            self.alignment = layout.fontformat.alignment
+        self.remaining = span * self.across - self.inset * 2 - extent
+        self.maximum = min(64, int(max(0., self.remaining) / self.step) + 1)
+
+    def bands(self, count: int, offset: float = 0.) -> tuple[list[QRectF], float]:
+        origin = self.center * self.across - ((count - 1) * self.step + self.extent) / 2 + offset
+        starts = [origin + index * self.step for index in range(count)]
+        spans = []
+        across = max(self.across, 1.)
+        for start in starts:
+            low, high = self.profile.band(start / across, (start + self.extent) / across, self.vertical)
+            spans.append((low * self.inline + self.inset, high * self.inline - self.inset))
+        common_left = max(low for low, _ in spans)
+        common_right = min(high for _, high in spans)
+        # Inside the shared interval, total symmetric room is greatest at
+        # the median midpoint. A single bulge cannot pull the axis aside.
+        axis = median((low + high) / 2 for low, high in spans)
+        if common_left <= common_right:
+            axis = min(max(axis, common_left), common_right)
+        slots = []
+        for start, (low, high) in zip(starts, spans):
+            # Wrap from the shared edge to each band's own far edge. Only
+            # after wrapping do we know how far the block can move.
+            if self.alignment == TextAlignment.Left:
+                begin, length = common_left, max(0., high - common_left)
+            elif self.alignment == TextAlignment.Right:
+                length = max(0., common_right - low)
+                begin = common_right - length
+            else:
+                half = max(0., min(axis - low, high - axis))
+                begin, length = axis - half, half * 2
+            slots.append(QRectF(start, begin, self.extent, length) if self.vertical
+                         else QRectF(begin, start, length, self.extent))
+        if self.vertical:
+            slots.reverse()
+        return slots, axis
+
+    def ranked_plans(self, units: list[FlowUnit], center: float) -> list[FlowPlan]:
+        """Prefer full, balanced bands near the middle of the usable contour.
+
+        >>> callable(BubbleFlow.ranked_plans)
+        True
+        """
+        plans = []
+        total = sum(unit.advance for unit in units)
+        required = total - sum(unit.trailing for unit in units)
+        mandatory = [unit.penalty for unit in units if unit.mandatory]
+        optional = min((unit.penalty for unit in units if not unit.mandatory), default=0.)
+        best = float('inf')
+        for count in range(max(2, len(mandatory)), min(self.maximum, len(units)) + 1):
+            break_cost = (sum(mandatory) + (count - len(mandatory)) * optional) / 1000.
+            if break_cost >= best:
+                break
+            if (self.inline - 2 * self.inset + .1) * count < required:
+                continue
+            slots, axis = self.bands(count)
+            offsets = [0.]
+            if self.vertical and self.alignment != TextAlignment.Center:
+                # A cut can hold every column against the opposite edge.
+                # Try nearby origins only when it costs meaningful space.
+                room = (self.remaining - (count - 1) * self.step) / 2
+                edge = (slots[0].top() - center if self.alignment == TextAlignment.Left
+                        else center - slots[0].bottom())
+                drift = edge + required / (2 * count)
+                heights = [slot.height() for slot in slots]
+                tight = sum(heights) < required and max(heights) - min(heights) > .5
+                if room > .5 and (tight or max(drift, abs(axis - center)) > self.extent / 4):
+                    offsets.extend(sign * room * part / 4 for part in range(1, 5) for sign in (-1, 1))
+            for offset in offsets:
+                if offset:
+                    slots, axis = self.bands(count, offset)
+                widths = [slot.height() if self.vertical else slot.width() for slot in slots]
+                capacity = sum(widths)
+                if capacity + .1 * count < required or min(widths) < 1.:
+                    continue
+                # Cauchy-Schwarz bounds the sum of squared unused shares.
+                # Even perfect breaking cannot beat that lower bound.
+                shift_cost = .25 * (offset / self.extent) ** 2
+                slack_cost = max(0., capacity - total) ** 2 / sum(w * w for w in widths)
+                if break_cost + slack_cost + shift_cost >= best:
+                    continue
+                breaks = balanced_flow_breaks(units, widths)
+                if breaks is None:
+                    continue
+                longest = max(breaks.used)
+                spread = (longest - min(breaks.used)) / max(longest, 1.)
+                anchor, _ = flow_anchor(slots, axis, breaks.used, self.vertical, self.alignment)
+                midpoint = anchor + (1 - int(self.alignment)) * longest / 2
+                cost = breaks.cost + spread ** 2 + shift_cost + .5 * ((midpoint - center) / self.extent) ** 2
+                plans.append(FlowPlan(slots, axis, breaks.ends, cost))
+                best = min(best, cost)
+        return sorted(plans, key=lambda plan: plan.cost)
+
+
+def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
     if layout.flow_overflow or layout.shrink_width > rect.width() + .1:
         return False
-    if not item.fontformat.vertical and layout.shrink_height > rect.height():
+    if not layout.fontformat.vertical and layout.shrink_height > rect.height():
         return False
     padding = layout.effectPadding()
     # Font metrics and raw glyph paths can disagree by a fractional pixel at
     # the baseline; this must not reject every size in an otherwise roomy box.
     frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
-    block = item.document().firstBlock()
+    if layout.flow_profile is not None:
+        slot = layout.flow_slots[0]
+        inset = _bubble_inset(slot.width() if layout.fontformat.vertical else slot.height())
+    # Native shaping can split a word anywhere to keep it editable. In
+    # vertical text a QTextLine can be one glyph, so check column ends.
+    native_ends = (layout.flow_actual_ends if layout.flow_profile is not None
+                   and layout.flow_breaks is None and len(layout.flow_actual_ends) > 1 else ())
+    block = layout.document().firstBlock()
     while block.isValid():
         text_layout = block.layout()
-        finder = None
-        if not item.fontformat.vertical and layout.flow_profile is None and text_layout.lineCount() > 1:
+        if native_ends:
+            start = block.position()
+            first = bisect_right(native_ends, start)
+            last = bisect_left(native_ends, start + block.length() - 1, first)
+            ends = [end - start for end in native_ends[first:last]]
+        elif layout.flow_profile is None and not layout.fontformat.vertical:
+            ends = [text_layout.lineAt(i).textStart() for i in range(1, text_layout.lineCount())]
+        else:
+            ends = ()
+        if ends:
             finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Line, block.text())
+            for end in ends:
+                finder.setPosition(end)
+                if not finder.isAtBoundary():
+                    return False
         for index in range(text_layout.lineCount()):
-            if item.fontformat.vertical:
+            if layout.fontformat.vertical:
                 placement = layout.vertical_line_placement(block, index)
                 if placement is None:
                     continue
                 line, offset, orientation = placement
             else:
                 line, offset, orientation = text_layout.lineAt(index), QPointF(), QTransform()
-                if finder is not None:
-                    # Qt's editable fallback can split a long word anywhere. That
-                    # must not let automatic sizing claim a larger font fits.
-                    finder.setPosition(line.textStart() + line.textLength())
-                    if not finder.isAtBoundary():
-                        return False
             ink = glyph_geometry(line, line.textStart(), line.textLength(), offset, orientation, 0.).bounds
             if ink.isEmpty():
                 continue
@@ -278,98 +499,249 @@ def _ink_fits(item: 'TextBlkItem', rect: QRectF) -> bool:
                 return False
             if layout.flow_profile is not None:
                 local = ink.translated(-padding, -padding)
-                if item.fontformat.vertical:
+                if layout.fontformat.vertical:
                     low, high = layout.flow_profile.band(local.left() / rect.width(), local.right() / rect.width(), vertical=True)
                     first, last, extent = local.top(), local.bottom(), rect.height()
                 else:
                     low, high = layout.flow_profile.band(local.top() / rect.height(), local.bottom() / rect.height())
                     first, last, extent = local.left(), local.right(), rect.width()
-                if first < low * extent - .1 or last > high * extent + .1:
+                # A negative bearing can place ink beyond the advance used
+                # to wrap the line, even when the slot itself fits.
+                if first < low * extent + inset - .1 or last > high * extent - inset + .1:
                     return False
         block = block.next()
     annotations = layout.annotation_ink_bounds()
     return annotations.isEmpty() or frame.contains(annotations)
 
 
+def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
+                  profile: Optional[BubbleProfile], cap: Optional[float] = None) -> tuple[float, float]:
+    """Return the target and its fitted Qt size, zero for an overset fallback.
+
+    >>> callable(_maximum_size)
+    True
+    """
+    source = item.layout
+    original = source.max_font_size(to_px=True)
+    vertical = item.fontformat.vertical
+    inline = rect.height() if vertical else rect.width()
+    doc = item.document().clone()
+    try:
+        doc.setUndoRedoEnabled(False)
+        # Qt clones can revert to a default document margin. Match the live
+        # layout's origin without rendering or recomputing effects in probes.
+        padding = source.effectPadding()
+        doc.setDocumentMargin(padding)
+        layout = type(source)(doc, item.fontformat)
+        layout.relayout_on_changed = False
+        device = source.paintDevice()
+        layout.setPaintDevice(device)
+        doc.setDocumentLayout(layout)
+        cursor = QTextCursor(doc)
+        actual = 0.
+
+        def measure(size: float, *, ceiling: bool = False) -> bool:
+            nonlocal actual
+            # Free layout can auto-grow. Always reset the original bounds
+            # before the single synchronous layout of this candidate.
+            layout.setMaxSize(rect.width() + 2 * padding, rect.height() + 2 * padding, False)
+            sizes.apply(cursor, size / original)
+            layout.reLayoutEverything()
+            if layout.flow_overflow:
+                return False
+            drawn = layout.max_font_size(to_px=True)
+            if cap is not None and drawn > cap + 1e-6:
+                return False
+            # Resolve Qt fallback glyphs during the search too. Deferring
+            # them until the final pass can change the line metrics on refit.
+            if _ink_fits(layout, rect):
+                actual = drawn if layout.flow_profile is profile else 0.
+                return True
+            # A larger size can move an overhanging glyph or a native word
+            # break to another row. Only the band capacity bounds that search.
+            if ceiling and profile is not None:
+                actual = 0.
+                return True
+            return False
+
+        def refine(low: float, high: float, *, ceiling: bool = False) -> float:
+            while high - low > .05:
+                mid = (low + high) / 2
+                if measure(mid, ceiling=ceiling):
+                    low = mid
+                else:
+                    high = mid
+            # Reapplying nearly identical ratios to a mixed-size document
+            # can move one run by a hundredth of a point on every invocation.
+            if (layout.flow_profile is profile and minimum <= original <= limit
+                    and abs(low - original) <= .05 and measure(original)):
+                return original
+            return low
+
+        # A notch can clear the gap between two lines as their pitch grows.
+        # A single unbreakable line always straddles the same center.
+        layout.flow_profile = profile
+        if cap is not None and measure(cap):
+            return cap, actual
+        if profile is not None:
+            first = doc.firstBlock()
+            finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Line, first.text())
+            if doc.blockCount() > 1 or 0 < finder.toNextBoundary() < first.length() - 1:
+                alignment = item.fontformat.vertical_alignment if vertical else item.fontformat.alignment
+                layout.flow_profile = profile.nested_envelope(vertical, alignment)
+        # Narrow glyphs can fit at an em larger than the inline dimension.
+        # Bound growth for zero-ink text by the size editor's range or the
+        # page-scale frame, whichever is larger.
+        limit = cap if cap is not None else max(1000., rect.width(), rect.height())
+        high = min(limit, max(.5, inline))
+        minimum = low = min(9., high)
+        while (high != cap or layout.flow_profile is not profile) and measure(high, ceiling=True):
+            low = high
+            if high >= limit:
+                break
+            high = min(limit, high * 2)
+        chosen = refine(low, high, ceiling=True)
+        if actual:
+            return chosen, actual
+        layout.flow_profile = profile
+        if chosen == minimum:
+            return minimum, actual if measure(minimum) else 0.
+
+        # Qt rounds each run to a physical pixel after the editor rounds its
+        # point size. Descend across the next change in *any* run, then refine
+        # the highest fitting interval with the actual contour.
+        dpis = {QFontMetricsF(doc.defaultFont()).fontDpi()}
+        if device is not None:
+            dpis.add(device.logicalDpiY())
+        scales = {size / original for _, _, size in sizes.ranges}
+        scales.update(size / original for _, size in sizes.blocks)
+        failed = chosen
+        while chosen > minimum and scales:
+            if measure(chosen):
+                return refine(chosen, failed), actual
+            failed = chosen
+            chosen = minimum
+            for scale in scales:
+                points = round(failed * scale, 2)
+                for dpi in dpis:
+                    pixels = math.floor(points * dpi / 72. + .5)
+                    # Last representable hundredth of a point below the
+                    # half-pixel boundary, in the editor's two-decimal format.
+                    boundary = (pixels - .5) * 7200. / dpi
+                    previous = (math.ceil(boundary) - 1) / (100 * scale)
+                    if previous < failed:
+                        chosen = max(chosen, previous)
+        return minimum, actual if measure(minimum) else 0.
+    finally:
+        doc.deleteLater()
+
+
+class TextFit:
+    """A measured layout ready to apply once, inside the caller's undo boundary.
+
+    >>> callable(TextFit.apply)
+    True
+    """
+
+    def __init__(self, item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame: bool = False,
+                 bounding_rect: Optional[QRectF] = None) -> None:
+        from .layout import DocumentFontSizes
+
+        self.item = item
+        block = item.blk
+        self.rect = QRectF(*block.bubble_shape.frame) if use_bubble_frame and block.bubble_layout else (
+            QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
+        )
+        self.original = self.target = item.layout.max_font_size(to_px=True)
+        self.fitted = 0.
+        self.sizes = None
+        self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
+        if auto_size and self.original > 0:
+            self.sizes = DocumentFontSizes(item.document())
+            self.target, self.fitted = _maximum_size(item, self.rect, self.sizes, self.profile)
+
+    def limit(self, cap: float) -> None:
+        # A smaller size can move a row into a notch. Keep the individual
+        # fit if there is no valid size at or below the requested cap.
+        if self.fitted > cap:
+            target, fitted = _maximum_size(self.item, self.rect, self.sizes, self.profile, cap)
+            if fitted:
+                self.target, self.fitted = target, fitted
+
+    def apply(self) -> FitResult:
+        item = self.item
+        item.layout.flow_profile = self.profile
+        was_repainting = item.repaint_on_changed
+        item.repaint_on_changed = False
+        try:
+            if self.target != self.original:
+                item.setRelFontSize(self.target / self.original, sizes=self.sizes)
+            item.setRect(self.rect, repaint=False)
+        finally:
+            item.repaint_on_changed = was_repainting
+        item.repaint_background()
+        actual = item.layout.max_font_size(to_px=True)
+        item.fontformat.font_size = item.minFontSize()
+        # Qt rounds rich-text sizes independently; diagnose the applied layout.
+        result = FitResult(actual, not _ink_fits(item.layout, self.rect), actual < 9 - .1)
+        if result.overflow:
+            LOGGER.warning('Text block %s does not fit its flow area at %.1f px.', item.idx, actual)
+        elif result.below_readability_floor:
+            LOGGER.warning('Koharu text block %s fitted below 9 px (%.1f px).', item.idx, actual)
+        return result
+
+
+def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
+    """Cap successful measured dialogue on one page or in one selection.
+
+    >>> limit_dialogue_sizes([])
+    """
+    dialogue = [fit for fit in fits if fit.fitted and fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
+    bubbles = [fit for fit in dialogue if fit.item.blk.bubble_layout]
+    dialogue = bubbles or dialogue
+    if len(dialogue) < 2:
+        return
+    page_size = median_high(fit.fitted for fit in dialogue)
+    groups: dict[str, list[tuple[float, TextFit]]] = {}
+    for fit in dialogue:
+        block = fit.item.blk
+        if not block.bubble_layout or block.bubble_group is None:
+            fit.limit(page_size)
+            continue
+        # A Koharu crop has no measured source font. Keep unknowns together,
+        # independent of the translated sizes saved by a previous fitting.
+        source = block._detected_font_size
+        if not isinstance(source, Real) or isinstance(source, bool) or not 0 < source <= np.finfo(float).max:
+            source = 0.
+        groups.setdefault(block.bubble_group, []).append((source, fit))
+
+    for members in groups.values():
+        members.sort(key=lambda pair: pair[0], reverse=True)
+        first = 0
+        while first < len(members):
+            last = first + 1
+            while last < len(members) and members[last][0] >= .85 * members[first][0]:
+                last += 1
+            alike = [fit for _, fit in members[first:last]]
+            cap = min(page_size, min(fit.fitted for fit in alike))
+            # A gap in one member's valid sizes can lower the common target.
+            # Each retry strictly decreases a measured, rounded font size.
+            while True:
+                previous = cap
+                for fit in alike:
+                    fit.limit(cap)
+                    cap = min(cap, fit.fitted)
+                if cap == previous:
+                    break
+            first = last
+
+
 def fit_text_in_shape(item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame: bool = False,
                       bounding_rect: Optional[QRectF] = None) -> FitResult:
-    """Fit or lay out text in its flow area without rewriting text.
-
-    Automatic sizing probes detached Qt layouts. Coarse descending probes avoid
-    assuming monotonic fits in tapered bubbles, then refine the final interval.
+    """Fit text in its flow area, preserving authored breaks and rich ranges.
 
     >>> FitResult(8, False, True).below_readability_floor
     True
     """
-    from .item import TextBlkItem
-
-    block = item.blk
-    rect = QRectF(*block.bubble_shape.frame) if use_bubble_frame and block.bubble_layout else (
-        QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
-    )
-    original_size = item.layout.max_font_size(to_px=True)
-    if auto_size:
-        block = deepcopy(block)
-        block.rich_text = item.toHtml()
-        block.translation = item.toPlainText()
-        block._bounding_rect = list(rect.getRect())
-        scratch = TextBlkItem(block, item.idx)
-        scratch.repainting = True
-        scratch.repaint_on_changed = False
-        current_size = max(scratch.layout.max_font_size(to_px=True), .5)
-
-        def measure(size: float) -> bool:
-            nonlocal current_size
-            if abs(size - current_size) > .001:
-                scratch.setRelFontSize(size / current_size)
-                current_size = max(scratch.layout.max_font_size(to_px=True), .5)
-            if scratch.absBoundingRect(qrect=True) != rect:
-                scratch.setRect(rect, repaint=False)
-            return _ink_fits(scratch, rect)
-
-        try:
-            maximum = max(.5, rect.height() if block.vertical else rect.width())
-            minimum = min(9., maximum)
-            chosen = minimum
-            previous = maximum
-            # Geometric probes also cover useful sizes on high-resolution pages.
-            for size in np.geomspace(maximum, minimum, 1 if maximum == minimum else 9):
-                if measure(float(size)):
-                    chosen = float(size)
-                    low, high = chosen, previous
-                    for _ in range(10):
-                        if high - low < .1:
-                            break
-                        mid = (low + high) / 2
-                        if measure(mid):
-                            low = mid
-                        else:
-                            high = mid
-                    chosen = low
-                    break
-                previous = float(size)
-            measure(chosen)
-            chosen = current_size
-        finally:
-            scratch.geometry_controller.release_render_resources()
-            scratch.deleteLater()
-
-    item.layout.set_flow_shape(block.bubble_shape if block.bubble_layout else None)
-    was_repainting = item.repaint_on_changed
-    item.repaint_on_changed = False
-    try:
-        if auto_size and original_size > 0:
-            item.setRelFontSize(chosen / original_size)
-        item.setRect(rect, repaint=False)
-    finally:
-        item.repaint_on_changed = was_repainting
-    item.repaint_background()
-    actual = item.layout.max_font_size(to_px=True)
-    item.fontformat.font_size = item.minFontSize()
-    # Qt rounds rich-text sizes independently; diagnose the applied layout.
-    result = FitResult(actual, not _ink_fits(item, rect), actual < 9 - .1)
-    if result.overflow:
-        LOGGER.warning('Text block %s does not fit its flow area at %.1f px.', item.idx, actual)
-    elif result.below_readability_floor:
-        LOGGER.warning('Koharu text block %s fitted below 9 px (%.1f px).', item.idx, actual)
-    return result
+    return TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
+                   bounding_rect=bounding_rect).apply()

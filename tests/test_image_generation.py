@@ -116,6 +116,33 @@ class ImageGenerationTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_promptable_inpainter_menu_and_backend_without_profiles(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+        from ballontranslator.ui.text_engine.effects.cards import ImageGenerationModelSelector
+        from ballontranslator.ui.text_engine.effects.image_generation import create_image_generation_backend
+        from ballontranslator.utils.config import pcfg
+
+        key = 'qwen-image-2-1-turbo'
+        with patch.object(pcfg.module, 'llm_profiles', []):
+            selector = ImageGenerationModelSelector()
+            selector._rebuild_menu()
+            next(a for a in selector.menu.actions() if a.text() == key).trigger()
+            self.assertTrue(selector.has_available_selection())
+            recipe = ImageGenerationRecipe(backend=selector.backend, model=selector.model,
+                                           context='none', prompt='A star')
+            restored = ImageGenerationRecipe(**recipe.to_serializable_dict())
+            backend = create_image_generation_backend(restored)
+            pixels = np.zeros((4, 6, 4), np.uint8)
+            with patch('ballontranslator.ui.text_engine.effects.image_generation.ensure_module_files',
+                       return_value=True) as prepare, patch.object(
+                    QwenImageTurboInpainter, 'generate_image', return_value=pixels) as generate:
+                stop = threading.Event()
+                result = backend.generate(ImageGenerationRequest(restored, None), stop)
+                self.assertIs(result, pixels)
+                generate.assert_called_once_with(None, 'A star')
+                self.assertIs(prepare.call_args.kwargs['cancel_event'], stop)
+            backend.close()
+
     def test_logical_crop_uses_full_fractional_bounds_without_clamping(self):
         image = np.zeros((20, 30, 3), np.uint8)
 

@@ -4,11 +4,12 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
-from qtpy.QtGui import QCursor
+from qtpy.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from qtpy.QtGui import QCursor, QMouseEvent
 from qtpy.QtWidgets import (
     QApplication,
     QGraphicsRectItem,
+    QGraphicsView,
     QHBoxLayout,
     QStackedWidget,
     QWidget,
@@ -27,6 +28,50 @@ def qapp() -> QApplication:
 
 
 _APP = qapp()
+
+
+class InitialCanvasCursorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.canvas = Canvas()
+        self.view = self.canvas.gv
+        # Place the view under the pointer without sending it a mouse move.
+        self.view.resize(400, 400)
+        self.view.move(QCursor.pos() - QPoint(150, 150))
+        self.view.show()
+        _APP.processEvents()
+        self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.canvas.set_canvas_cursor(Qt.CursorShape.CrossCursor)
+
+    def tearDown(self) -> None:
+        self.view.close()
+        self.view.deleteLater()
+        self.canvas.deleteLater()
+        _APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def _leave_paint_mode(self) -> None:
+        # Some headless Qt plugins omit the initial enter event. Exercise
+        # cursor restoration under the pointer even on those platforms.
+        self.view.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        self.assertIs(self.view.itemAt(self.view.mapFromGlobal(QCursor.pos())), self.canvas.baseLayer)
+        self.canvas.setPaintMode(False)
+        self.assertFalse(self.canvas.baseLayer.hasCursor())
+        self.assertTrue(self.view.underMouse())
+        self.assertEqual(self.view.viewport().cursor().shape(), Qt.CursorShape.OpenHandCursor)
+
+    def test_leave_paint_mode_before_first_mouse_move(self) -> None:
+        self._leave_paint_mode()
+
+    def test_ignored_mouse_move_does_not_enable_native_cursor_restore(self) -> None:
+        viewport = self.view.viewport()
+        pos = QCursor.pos()
+        move = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(viewport.mapFromGlobal(pos)), QPointF(pos),
+            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        )
+        self.view.setEnabled(False)
+        _APP.sendEvent(viewport, move)
+        self.view.setEnabled(True)
+        self._leave_paint_mode()
 
 
 class CanvasCursorLifecycleTest(unittest.TestCase):

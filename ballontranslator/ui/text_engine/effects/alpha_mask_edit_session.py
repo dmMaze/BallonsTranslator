@@ -225,7 +225,7 @@ class TextAlphaMaskEditSession(QObject):
                 if item.cursor() != self._native_cursor:
                     continue
                 if previous is None:
-                    item.unsetCursor()
+                    self.canvas.clear_canvas_cursor(item)
                 else:
                     item.setCursor(previous)
             except RuntimeError:

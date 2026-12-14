@@ -6,8 +6,9 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qtpy import QT6
-from qtpy.QtCore import QCoreApplication, QEvent
+from qtpy.QtCore import QCoreApplication, QEvent, Qt
 from qtpy.QtGui import QFont, QTextCharFormat, QTextCursor, QTextDocument
+from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
 from ballontranslator.ui import shared_widget as SW
@@ -169,6 +170,52 @@ class FontWeightUiTest(unittest.TestCase):
             panel = FontFormatPanel(self.app)
         self.addCleanup(panel.deleteLater)
         return panel
+
+    def test_enter_reapplies_displayed_family_to_mixed_item(self) -> None:
+        family = 'DejaVu Sans'
+        alternate = 'DejaVu Serif'
+        entries = [FontEntry(name, name, name, 'system') for name in (family, alternate)]
+        shared.FONT_REGISTRY = FontRegistry(system_entries=entries)
+        block = TextBlock([0, 0, 300, 100], translation='ABCD')
+        block._bounding_rect = [0, 0, 300, 100]
+        block.font_family = family
+        block.rich_text = (
+            f'<span style="font-family:{family}">ABC</span>'
+            f'<span style="font-family:{alternate};font-style:italic">D</span>'
+        )
+        item = TextBlkItem(block)
+        self.addCleanup(item.deleteLater)
+        panel = self._make_panel()
+        panel.global_format = FontFormat()
+        panel.set_textblk_item(item)
+        panel.show()
+        combo = panel.familybox
+        combo.setFocus()
+        self.app.processEvents()
+
+        def families() -> list[str]:
+            cursor = QTextCursor(item.document())
+            result = []
+            for pos in range(1, 5):
+                cursor.setPosition(pos)
+                result.append(cursor.charFormat().font().family())
+            return result
+
+        mixed = [family, family, family, alternate]
+        # A saved family can also be displayed while excluded from the list.
+        for visible, key in ((entries, Qt.Key.Key_Return), (entries[1:], Qt.Key.Key_Enter)):
+            with self.subTest(key=key):
+                panel.update_font_entries(visible)
+                self.assertEqual(families(), mixed)
+                self.assertEqual(combo.currentText(), family)
+                self.assertFalse(combo.completer().popup().isVisible())
+                QTest.keyClick(panel.windowHandle(), key)
+                self.assertEqual(families(), [family] * 4)
+                cursor = QTextCursor(item.document())
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                self.assertTrue(cursor.charFormat().fontItalic())
+                item.document().undo()
+                self.assertEqual(families(), mixed)
 
     def test_selector_exposes_all_supported_weights(self):
         selector = FontWeightComboBox()

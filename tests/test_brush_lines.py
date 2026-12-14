@@ -189,6 +189,18 @@ class BrushLineTests(unittest.TestCase):
         self.assertEqual(self.pixels()[50, 60, 3], 128)
         self.assertEqual(self.pixels()[50, 40, 3], 0)
 
+    def test_qwen_brush_gives_small_strokes_context_without_expanding_the_mask(self) -> None:
+        pcfg.drawpanel.inpainter = 'qwen-image-2-1-turbo'
+        self.panel.setCurrentToolByName('inpaint')
+        self.click(60, 60)
+        request = self.panel.module_manager.canvas_inpaint.call_args.args[0]
+        self.assertEqual(request['inpaint_rect'], [0, 0, 120, 120])
+        x1, y1, x2, y2 = request['edit_rect']
+        mask = request['mask']
+        self.assertEqual(mask[60, 60], 255)
+        self.assertEqual(np.count_nonzero(mask), np.count_nonzero(mask[y1:y2, x1:x2]))
+        self.assertEqual(mask[40, 40], 0)
+
     def test_inpaint_anchor_survives_completion_and_submits_line_mask(self) -> None:
         self.panel.setCurrentToolByName('inpaint')
         self.click(20, 20)

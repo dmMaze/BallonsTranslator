@@ -2419,6 +2419,36 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
     </message>
 </context>
 <context>
+    <name>QwenPaddingPanel</name>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="168"/>
+        <source>Area ratio</source>
+        <translation>면적 배율</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="185"/>
+        <source>Padding</source>
+        <translation>여백 범위</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="189"/>
+        <source>Minimum padding</source>
+        <translation>최소 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="189"/>
+        <source>Maximum padding</source>
+        <translation>최대 여백</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="197"/>
+        <source>Target crop area relative to the edit area for all Qwen inpainting, including batch runs.
+Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges.</source>
+        <translation>편집 영역 대비 참조 영역의 목표 면적 배율입니다. 일괄 처리를 포함한 모든 Qwen 인페인팅에 적용됩니다.
+각 방향의 여백을 편집 영역 너비 또는 높이의 절반으로 제한한 뒤, 설정한 여백 범위에 맞추고 이미지 경계를 벗어난 부분을 잘라냅니다.</translation>
+    </message>
+</context>
+<context>
     <name>InpainterSelectorRow</name>
     <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="206"/>
@@ -3138,7 +3168,22 @@ All existing translation results will be cleared!</source>
     </message>
 </context>
 <context>
+    <name>ParamIntSlider</name>
+    <message>
+        <source>Default</source>
+        <translation>기본</translation>
+    </message>
+</context>
+<context>
     <name>ModuleParamDialog</name>
+    <message>
+        <source>GPU blocks</source>
+        <translation>GPU 블록 수</translation>
+    </message>
+    <message>
+        <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
+        <translation>기본은 저 VRAM 모드 설정을 따릅니다. CUDA에서 32는 입력 인코더만 나눕니다. 더 낮은 값은 생성 모델도 나눠 VRAM을 더 절약합니다.</translation>
+    </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="8"/>
         <source>Inpaint using the selected image-capable LLM profile.</source>

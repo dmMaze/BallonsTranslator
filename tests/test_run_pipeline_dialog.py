@@ -256,6 +256,59 @@ class RunPipelineDialogTests(unittest.TestCase):
             panel.close()
             pcfg.let_letter_case = original
 
+    @patch.object(pcfg, 'let_autolayout_flag', False)
+    @patch.object(pcfg, 'bubble_margin_ratio', 0.35)
+    def test_auto_layout_toggle_preserves_hidden_bubble_margin(self) -> None:
+        panel = ConfigPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.setupConfig()
+        panel.showSection('typesetting')
+        self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
+        panel.let_autolayout_checker.click()
+        self.assertTrue(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertEqual(panel.bubble_margin_spin.value(), 0.35)
+        panel.bubble_margin_spin.setValue(0.6)
+        panel.let_autolayout_checker.click()
+        self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertEqual(pcfg.bubble_margin_ratio, 0.6)
+        panel.let_autolayout_checker.click()
+        self.assertEqual(panel.bubble_margin_spin.value(), 0.6)
+
+    def test_retired_dialogue_option_is_dropped_without_losing_other_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'config.json')
+            for value in (False, True):
+                with self.subTest(value=value):
+                    with open(path, 'w', encoding='utf8') as stream:
+                        json.dump({'consistent_dialogue_size': value, 'bubble_margin_ratio': 0.4}, stream)
+                    with patch('ballontranslator.utils.config.LOGGER.warning') as warning:
+                        loaded = ProgramConfig.load(path)
+                    warning.assert_called_once()
+                    self.assertEqual(loaded.bubble_margin_ratio, 0.4)
+                    self.assertNotIn('consistent_dialogue_size', json.loads(json_dump_program_config(loaded)))
+
+    def test_bubble_margin_config_defaults_and_round_trip(self) -> None:
+        self.assertEqual(ProgramConfig().bubble_margin_ratio, 0.75)
+        for ratio in (0, 0.35, 1):
+            config = ProgramConfig(bubble_margin_ratio=ratio)
+            restored = ProgramConfig(**json.loads(json_dump_program_config(config)))
+            self.assertEqual(restored.bubble_margin_ratio, ratio)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'config.json')
+            for invalid in (None, True, '0.5', [], -0.01, 1.01, float('nan')):
+                with self.subTest(invalid=invalid):
+                    with open(path, 'w', encoding='utf8') as stream:
+                        json.dump({'darkmode': True, 'bubble_margin_ratio': invalid}, stream)
+                    with patch('ballontranslator.utils.config.LOGGER.warning') as warning:
+                        loaded = ProgramConfig.load(path)
+                    warning.assert_called_once()
+                    self.assertEqual(loaded.bubble_margin_ratio, 0.75)
+                    self.assertTrue(loaded.darkmode)
+                    loaded.bubble_margin_ratio = invalid
+                    with self.assertRaises(ValueError):
+                        json_dump_program_config(loaded)
+
     def test_quick_insert_characters_config_defaults_and_round_trip(self):
         default_characters = '『』「」♥♡★☆※♩♬'
         self.assertEqual(
@@ -1542,20 +1595,9 @@ class RunPipelineDialogTests(unittest.TestCase):
             shadow_offset=[2, 1],
         )
         blocks = [TextBlock(), TextBlock()]
-        extra_strokes = []
-        for block in blocks:
-            extra = StrokeEffect(
-                width=0.7,
-                paint=SolidPaint((70, 80, 90)),
-            )
-            extra_strokes.append(extra)
-            block.fontformat.text_effects = TextEffectStack(
-                0.4,
-                (
-                    StrokeEffect(width=0.05),
-                    extra,
-                ),
-            )
+        blocks[1].fontformat.text_effects = TextEffectStack(effects=(
+            StrokeEffect(width=0.05), StrokeEffect(width=0.7),
+        ))
         project = SimpleNamespace(
             num_pages=1,
             get_blklist_byidx=lambda _: blocks,
@@ -1606,7 +1648,7 @@ class RunPipelineDialogTests(unittest.TestCase):
 
         self.assertEqual(auto_layout_at_render, [True])
 
-        for block, extra in zip(blocks, extra_strokes):
+        for block in blocks:
             self.assertEqual(block.font_size, 47)
             self.assertEqual(block.stroke_width, 0.18)
             self.assertEqual(block.fontformat.frgb, [1, 2, 3])
@@ -1616,43 +1658,22 @@ class RunPipelineDialogTests(unittest.TestCase):
             self.assertTrue(block.vertical)
             self.assertEqual(block.font_family, 'Render Font')
             self.assertEqual(block.fontformat.opacity, 0.75)
-            effects = block.fontformat.text_effects.effects
-            self.assertIs(effects[-1], extra)
-            self.assertEqual(effects[-2].paint, SolidPaint((4, 5, 6)))
-            self.assertEqual(
-                effects,
-                (
-                    global_format.text_effects.effects[0],
-                    global_format.text_effects.effects[1],
-                    global_format.text_effects.effects[4],
-                    global_format.text_effects.effects[5],
-                    global_format.text_effects.effects[6],
-                    effects[-2],
-                    extra,
-                ),
-            )
+            self.assertEqual(block.fontformat.text_effects, global_format.text_effects)
             self.assertEqual(block.fontformat.shadow_radius, 0.0)
             self.assertEqual(block.fontformat.shadow_strength, 1.0)
             self.assertEqual(block.fontformat.shadow_color, [0, 0, 0])
             self.assertEqual(block.fontformat.shadow_offset, [0.0, 0.0])
 
-    def test_width_only_run_preserves_gradient_and_inserts_primary_stroke(self):
-        global_format = FontFormat(text_effects=TextEffectStack(effects=(
-            StrokeEffect(width=0.42),
-        )))
-        gradient = LinearGradientPaint(stops=(
-            GradientStop(0.0, (4, 5, 6), 1.0),
-            GradientStop(1.0, (40, 50, 60), 0.0),
+    def test_stroke_options_copy_only_global_stroke_cards(self):
+        strokes = (
+            StrokeEffect(width=0.42, paint=LinearGradientPaint(), position='inside'),
+            StrokeEffect(width=0.8, paint=SolidPaint((4, 5, 6))),
+        )
+        global_format = FontFormat(text_effects=TextEffectStack(
+            0.75, (strokes[0], GlowEffect(), strokes[1]),
         ))
-        existing = TextBlock()
-        existing.fontformat.text_effects = TextEffectStack(effects=(
-            StrokeEffect(
-                width=0.1,
-                paint=gradient,
-                position='outside',
-            ),
-        ))
-        missing = TextBlock()
+        shadow = ShadowEffect()
+        existing, missing = TextBlock(), TextBlock()
         blocks = [existing, missing]
         project = SimpleNamespace(
             num_pages=1,
@@ -1700,16 +1721,18 @@ class RunPipelineDialogTests(unittest.TestCase):
             enable_translate=False,
             enable_inpaint=False,
         ):
-            MainWindow.on_pagtrans_finished(owner, 0)
-
-        existing_stroke = existing.fontformat.text_effects[0]
-        self.assertEqual(existing_stroke.width, 0.42)
-        self.assertEqual(existing_stroke.paint, gradient)
-        self.assertEqual(existing_stroke.position, 'outside')
-        inserted = missing.fontformat.text_effects[0]
-        self.assertEqual(inserted.width, 0.42)
-        self.assertEqual(inserted.paint, SolidPaint())
-        self.assertEqual(inserted.position, 'outside')
+            for size, color in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                with self.subTest(size=size, color=color):
+                    pcfg.let_fntstroke_flag, pcfg.let_fnt_scolor_flag = size, color
+                    local = TextEffectStack(0.4, (StrokeEffect(), shadow))
+                    existing.fontformat.text_effects = local
+                    missing.fontformat.text_effects = TextEffectStack()
+                    MainWindow.on_pagtrans_finished(owner, 0)
+                    self.assertEqual(
+                        existing.fontformat.text_effects,
+                        TextEffectStack(0.4, (*strokes, shadow)) if size or color else local,
+                    )
+                    self.assertEqual(missing.fontformat.text_effects.effects, strokes if size or color else ())
 
     def test_pipeline_auto_tate_chu_yoko_preserves_plain_text_format(self):
         settings = AutoTateChuYokoConfig(

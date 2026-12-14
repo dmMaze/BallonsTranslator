@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 import math
 from numbers import Real
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Iterator, Mapping, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -130,70 +130,120 @@ def load_bubble_shape(value: object) -> Optional[BubbleShape]:
         return None
 
 
+_MAX_NECK_VERTICES = 128
+
+
 def _neck_cells(polygon: np.ndarray, anchors: np.ndarray, indices: list[int],
                 tolerance: float) -> Optional[dict[int, np.ndarray]]:
-    """Split at recessed corners only when every source anchor gets a lobe."""
+    """Split at recessed corners only when every source anchor gets a lobe.
+
+    >>> _neck_cells(np.zeros((4, 2)), np.ones((2, 2)), [0, 1], 1.) is None
+    True
+    """
     if len(indices) == 1:
         return {indices[0]: polygon}
-    if not 4 <= len(polygon) <= 128:
+    if not 4 <= len(polygon) <= _MAX_NECK_VERTICES:
         return None
-    orientation = np.sign(cv2.contourArea(polygon, oriented=True))
-    hull = cv2.convexHull(polygon)
-    incoming = polygon - np.roll(polygon, 1, axis=0)
-    outgoing = np.roll(polygon, -1, axis=0) - polygon
-    turns = (incoming[:, 0] * outgoing[:, 1] - incoming[:, 1] * outgoing[:, 0]) * orientation
-    reflex = np.flatnonzero(turns < -tolerance * tolerance * .05)
-    support = {
-        int(i): -turns[i] / max(np.linalg.norm(incoming[i]) * np.linalg.norm(outgoing[i]), 1e-6)
-        * max(0., cv2.pointPolygonTest(hull, tuple(map(float, polygon[i])), True))
-        for i in reflex
-    }
-    candidates = []
-    for offset, first in enumerate(reflex):
-        for second in reflex[offset + 1:]:
-            length = np.linalg.norm(polygon[second] - polygon[first])
-            if length > tolerance:
-                candidates.append((min(support[first], support[second]) / length, length, first, second))
-    # Rank before expensive validity checks; the first complete split is enough.
-    candidates.sort(key=lambda candidate: (-candidate[0], candidate[1]))
-    edge_indices = np.arange(len(polygon))
-    next_indices = (edge_indices + 1) % len(polygon)
-    for _, _, first, second in candidates:
-        start, end = polygon[first], polygon[second]
-        direction = end - start
-        # A cut may touch its endpoints, but must not cross any other edge.
-        keep = ((edge_indices != first) & (edge_indices != second)
-                & (next_indices != first) & (next_indices != second))
-        edge_start = polygon[keep]
-        edge = outgoing[keep]
-        delta = edge_start - start
-        denominator = direction[0] * edge[:, 1] - direction[1] * edge[:, 0]
-        nonparallel = np.abs(denominator) > 1e-6
-        along_cut = (delta[:, 0] * edge[:, 1] - delta[:, 1] * edge[:, 0])[nonparallel] / denominator[nonparallel]
-        along_edge = (delta[:, 0] * direction[1] - delta[:, 1] * direction[0])[nonparallel] / denominator[nonparallel]
-        if np.any((along_cut >= 0) & (along_cut <= 1) & (along_edge >= 0) & (along_edge <= 1)):
-            continue
-        if any(cv2.pointPolygonTest(polygon, tuple(map(float, start + direction * t)), False) <= 0
-               for t in (.2, .5, .8)):
-            continue
-        left = polygon[first:second + 1].copy()
-        right = np.concatenate((polygon[second:], polygon[:first + 1]))
-        left_indices, right_indices = [], []
-        for index in indices:
-            point = tuple(map(float, anchors[index]))
-            in_left = cv2.pointPolygonTest(left, point, False) >= 0
-            in_right = cv2.pointPolygonTest(right, point, False) >= 0
-            if in_left == in_right:
-                break
-            (left_indices if in_left else right_indices).append(index)
-        if not left_indices or not right_indices or len(left_indices) + len(right_indices) != len(indices):
-            continue
-        first_cells = _neck_cells(left, anchors, left_indices, tolerance)
-        if first_cells is not None:
-            second_cells = _neck_cells(right, anchors, right_indices, tolerance)
-            if second_cells is not None:
-                return first_cells | second_cells
-    return None
+    # No cut can put coincident anchors on opposite sides. The bisector
+    # fallback gives each of them a strip of the same region.
+    points = {i: tuple(map(float, anchors[i])) for i in indices}
+    if len(set(points.values())) != len(indices):
+        return None
+
+    # The vertex limit bounds one ranking, but unsuccessful cuts can lead
+    # to exponentially many rankings. Share about two full all-pairs passes
+    # across the entire search, including every backtracking branch.
+    remaining = _MAX_NECK_VERTICES ** 2
+    memo: dict[tuple[bytes, tuple[int, ...]], Optional[dict[int, np.ndarray]]] = {}
+
+    def cuts(polygon: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        nonlocal remaining
+        orientation = np.sign(cv2.contourArea(polygon, oriented=True))
+        hull = cv2.convexHull(polygon)
+        incoming = polygon - np.roll(polygon, 1, axis=0)
+        outgoing = np.roll(polygon, -1, axis=0) - polygon
+        turns = (incoming[:, 0] * outgoing[:, 1] - incoming[:, 1] * outgoing[:, 0]) * orientation
+        reflex = np.flatnonzero(turns < -tolerance * tolerance * .05)
+        # Charge pairs up front, including ones rejected before sorting.
+        remaining -= 1 + len(reflex) * (len(reflex) - 1) // 2
+        if remaining < 0:
+            return
+        support = {
+            int(i): -turns[i] / max(np.linalg.norm(incoming[i]) * np.linalg.norm(outgoing[i]), 1e-6)
+            * max(0., cv2.pointPolygonTest(hull, tuple(map(float, polygon[i])), True))
+            for i in reflex
+        }
+        candidates = []
+        for offset, first in enumerate(reflex):
+            for second in reflex[offset + 1:]:
+                length = np.linalg.norm(polygon[second] - polygon[first])
+                if length > tolerance:
+                    candidates.append((min(support[first], support[second]) / length, length, first, second))
+        # Rank before expensive validity checks; the first complete split is enough.
+        candidates.sort(key=lambda candidate: (-candidate[0], candidate[1]))
+        edge_indices = np.arange(len(polygon))
+        next_indices = (edge_indices + 1) % len(polygon)
+        for _, _, first, second in candidates:
+            start, end = polygon[first], polygon[second]
+            direction = end - start
+            # A cut may touch its endpoints, but must not cross any other edge.
+            keep = ((edge_indices != first) & (edge_indices != second)
+                    & (next_indices != first) & (next_indices != second))
+            edge_start = polygon[keep]
+            edge = outgoing[keep]
+            delta = edge_start - start
+            denominator = direction[0] * edge[:, 1] - direction[1] * edge[:, 0]
+            nonparallel = np.abs(denominator) > 1e-6
+            along_cut = (delta[:, 0] * edge[:, 1] - delta[:, 1] * edge[:, 0])[nonparallel] / denominator[nonparallel]
+            along_edge = (delta[:, 0] * direction[1] - delta[:, 1] * direction[0])[nonparallel] / denominator[nonparallel]
+            if np.any((along_cut >= 0) & (along_cut <= 1) & (along_edge >= 0) & (along_edge <= 1)):
+                continue
+            if any(cv2.pointPolygonTest(polygon, tuple(map(float, start + direction * t)), False) <= 0
+                   for t in (.2, .5, .8)):
+                continue
+            yield polygon[first:second + 1], np.concatenate((polygon[second:], polygon[:first + 1]))
+
+    def split(polygon: np.ndarray, indices: list[int]) -> Optional[dict[int, np.ndarray]]:
+        if len(indices) == 1:
+            return {indices[0]: polygon}
+        # Each diagonal adds two vertices across its two children. A complete
+        # split into k polygons of at least three vertices needs k <= n - 2.
+        if len(indices) > len(polygon) - 2:
+            return None
+        # Different cut orders revisit identical lobes. Keep vertex order in
+        # the key because it breaks ties between otherwise equal candidates.
+        key = polygon.tobytes(), tuple(indices)
+        if key in memo:
+            return memo[key]
+        result = None
+        for left, right in cuts(polygon):
+            left_indices, right_indices = [], []
+            for index in indices:
+                in_left = cv2.pointPolygonTest(left, points[index], False) >= 0
+                in_right = cv2.pointPolygonTest(right, points[index], False) >= 0
+                if in_left == in_right:
+                    break
+                (left_indices if in_left else right_indices).append(index)
+            if not left_indices or not right_indices or len(left_indices) + len(right_indices) != len(indices):
+                continue
+            first_cells = split(left, left_indices)
+            if first_cells is not None:
+                second_cells = split(right, right_indices)
+                if second_cells is not None:
+                    result = first_cells | second_cells
+                    break
+            if remaining < 0:
+                # Discard the partial partition and let the caller bisect.
+                return None
+        memo[key] = result
+        return result
+
+    try:
+        return split(polygon, indices)
+    finally:
+        # Release the recursive closure and its cached polygons on this
+        # bubble, without waiting for cyclic garbage collection.
+        del split
 
 
 def partition_bubble(mask: np.ndarray, page_size: Tuple[int, int], anchors: np.ndarray) -> list[np.ndarray]:

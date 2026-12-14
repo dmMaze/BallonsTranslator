@@ -515,6 +515,7 @@ def _collect_class_attrs(class_node: ast.ClassDef, env: Dict[str, Any]) -> Dict[
     attrs = {}
     warnings = []
     class_env = env.copy()
+    metadata_fields = {'params', 'download_file_list', 'download_file_on_load', 'dependencies', 'promptable_inpainter'}
 
     def walk(stmts):
         evaluator = SafeEval(class_env)
@@ -524,9 +525,9 @@ def _collect_class_attrs(class_node: ast.ClassDef, env: Dict[str, Any]) -> Dict[
                 value = evaluator.eval(value_node)
                 if value is not UNKNOWN:
                     class_env[name] = value
-                    if name in {'params', 'download_file_list', 'download_file_on_load', 'dependencies'}:
+                    if name in metadata_fields:
                         attrs[name] = value
-                elif name in {'params', 'download_file_list', 'download_file_on_load', 'dependencies'}:
+                elif name in metadata_fields:
                     warnings.append(f'{class_node.name}.{name} could not be evaluated lazily')
             elif isinstance(node, ast.If):
                 cond = evaluator.eval(node.test)
@@ -809,6 +810,7 @@ def _scan_file(path: str, module_type: str, include_inactive_platform_branches: 
                     download_file_list=attrs.get('download_file_list'),
                     download_file_on_load=attrs.get('download_file_on_load', False),
                     dependencies=deepcopy(attrs.get('dependencies', [])),
+                    promptable_inpainter=attrs.get('promptable_inpainter', False),
                     supported_src_list=src,
                     supported_tgt_list=tgt,
                     metadata_warnings=metadata_warnings,

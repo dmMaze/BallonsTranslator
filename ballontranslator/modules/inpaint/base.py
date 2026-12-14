@@ -1,13 +1,18 @@
+import sys
+
 import numpy as np
 import cv2
-from typing import List
+from typing import List, Optional
 
+from ballontranslator.utils.llm_profiles import LLM_INPAINT_KEY
 from ballontranslator.utils.registry import Registry
 from ballontranslator.utils.textblock_mask import extract_ballon_mask
-from ballontranslator.utils.imgproc_utils import enlarge_window, rotate_polygons, xywh2xyxypoly
+from ballontranslator.utils.imgproc_utils import (
+    INPAINT_ALPHA_RADIUS, AlphaRegion, enlarge_window, rotate_polygons, xywh2xyxypoly,
+)
 from ballontranslator.utils.config import pcfg
 
-from ..base import BaseModule, soft_empty_cache, require_torch
+from ..base import BaseModule, soft_empty_cache
 from ..textdetector import TextBlock
 
 INPAINTERS = Registry('inpainters')
@@ -47,31 +52,34 @@ def filter_mask_by_bboxes(mask: np.ndarray, textblock_list: List[TextBlock] = No
     return cv2.bitwise_and(mask, rect_mask)
 
 
-def inpaint_handle_alpha_channel(original_alpha, mask):
-    '''
-    perhaps a better idea is to feed the alpha into inpainting model, but it'll double the cost  
-    for now it just return the original alpha
-    '''
+def inpaint_handle_alpha_channel(original_alpha: np.ndarray, mask: np.ndarray,
+                                 region: Optional[AlphaRegion] = None) -> np.ndarray:
+    """Clear masked pixels on transparent backgrounds using only the local sampling ring."""
+    if region is None:
+        region = np.s_[:, :]
+    binary = (mask[region] > 127).astype(np.uint8)
+    size = 2 * INPAINT_ALPHA_RADIUS + 1
+    ring = cv2.dilate(binary, np.ones((size, size), np.uint8)) - binary
+    samples = original_alpha[region][ring != 0]
+    if samples.size:
+        median = np.median(samples)
+        if median < 128:
+            result = original_alpha.copy()
+            result[region][binary != 0] = median
+            return result
+    return original_alpha
 
-    result_alpha = original_alpha.copy()
 
-    # Analyze the alpha values around the original mask to determine appropriate transparency
-    mask_dilated = cv2.dilate((mask > 127).astype(np.uint8), np.ones((15, 15), np.uint8), iterations=1)
-    surrounding_mask = mask_dilated - (mask > 127).astype(np.uint8)
+def is_promptable_inpainter(key: str, *, local_only: bool = False) -> bool:
+    """Read the capability from either the lazy spec or its resolved class."""
+    if local_only and key == LLM_INPAINT_KEY:
+        return False
+    return bool(getattr(INPAINTERS.module_dict.get(key), 'promptable_inpainter', False))
 
-    if np.any(surrounding_mask > 0):
-        surrounding_alpha = original_alpha[surrounding_mask > 0]
-        if len(surrounding_alpha) > 0:
-            median_surrounding_alpha = np.median(surrounding_alpha)
-            # If surrounding area is mostly transparent (median alpha < 128),
-            # make inpainted areas transparent too
-            if median_surrounding_alpha < 128:
-                inpainted_mask = (mask > 127)
-                result_alpha[inpainted_mask] = median_surrounding_alpha
-
-    return result_alpha
 
 class InpainterBase(BaseModule):
+
+    promptable_inpainter = False
 
     inpaint_by_block = True
 
@@ -87,40 +95,34 @@ class InpainterBase(BaseModule):
         '''
         handle cuda out of memory
         '''
-        def is_cuda_oom(exc):
-            try:
-                torch = require_torch()
-            except ModuleNotFoundError:
-                return False
+        def is_cuda_oom(exc: Exception) -> bool:
+            # An optional backend cannot have raised a torch OOM before importing torch.
+            torch = sys.modules.get('torch')
             return hasattr(torch, 'cuda') and isinstance(exc, torch.cuda.OutOfMemoryError)
 
         try:
             return self._inpaint(img, mask, textblock_list, **kwargs)
-        except Exception as e:
-            if is_cuda_oom(e):
-                soft_empty_cache()
-                try:
-                    return self._inpaint(img, mask, textblock_list, **kwargs)
-                except Exception as ee:
-                    if is_cuda_oom(ee):
-                        self.logger.warning(f'CUDA out of memory while calling {self.name}, fall back to cpu...\n\
-                                            if running into it frequently, consider lowering the inpaint_size')
-                        original_device = None
-                        if self.params is not None and 'device' in self.params:
-                            original_device = self.get_param_value('device')
-                        self.moveToDevice('cpu')
-                        inpainted = self._inpaint(img, mask, textblock_list, **kwargs)
-                        precision = None
-                        if hasattr(self, 'precision'):
-                            precision = self.precision
-                        if original_device is not None:
-                            self.moveToDevice(original_device, precision)
+        except Exception as error:
+            if not is_cuda_oom(error):
+                raise
+        # Leave the handler first: its traceback can retain the failed GPU tensors.
+        soft_empty_cache()
+        try:
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        except Exception as error:
+            if not is_cuda_oom(error) or not self.params or 'device' not in self.params:
+                raise
+        original_device = self.get_param_value('device')
+        self.logger.warning(f'CUDA out of memory while calling {self.name}, retrying on CPU.')
+        try:
+            self.moveToDevice('cpu')
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        finally:
+            self.moveToDevice(original_device, getattr(self, 'precision', None))
 
-                        return inpainted
-            else:
-                raise e
-
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None, check_need_inpaint: bool = False, **kwargs: object) -> np.ndarray:
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None,
+                check_need_inpaint: bool = False, *, alpha_region: Optional[AlphaRegion] = None,
+                **kwargs: object) -> np.ndarray:
         """Preserve crop and alpha handling for request-specific module options.
 
         >>> result = inpainter.inpaint(image, mask, profile=profile)  # doctest: +SKIP
@@ -160,7 +162,7 @@ class InpainterBase(BaseModule):
             result_rgb = self.memory_safe_inpaint(img_rgb, mask, textblock_list, **kwargs)
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
-                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask)
+                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask, alpha_region)
                 return np.concatenate([result_rgb, result_alpha], axis=2)
             return result_rgb
         else:
@@ -200,12 +202,12 @@ class InpainterBase(BaseModule):
             
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
-                result_alpha = inpaint_handle_alpha_channel(original_alpha, original_mask)
+                result_alpha = inpaint_handle_alpha_channel(original_alpha, original_mask, alpha_region)
                 return np.concatenate([inpainted, result_alpha], axis=2)
             return inpainted
 
     def _inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None, **kwargs: object) -> np.ndarray:
         raise NotImplementedError
     
-    def moveToDevice(self, device: str, precision: str = None):
-        raise not NotImplementedError
+    def moveToDevice(self, device: str, precision: str = None) -> None:
+        raise NotImplementedError

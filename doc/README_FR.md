@@ -216,6 +216,7 @@ Ce projet dépend fortement de [manga-image-translator](https://github.com/zyddn
    * Pour obtenir des instructions détaillées, consultez le [Manuel TuanziOCR](../doc/Manual_TuanziOCR_FR.md)
  
  * Les Modèles`YSGDetector` sont entraînés par [lhj5426](https://github.com/lhj5426), filtrent les onomatopées dans CGs/mangas. Téléchargez depuis [YSGYoloDetector](https://huggingface.co/YSGforMTL/YSGYoloDetector) et placez dans `data/models`. 
+ * `koharu-layout-highres` utilise [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) et convient aux mangas japonais classiques. Il est recommandé d’activer « Mise en page automatique » dans Paramètres → Composition typographique.
 
 
 ## OCR

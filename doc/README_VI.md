@@ -204,6 +204,7 @@ Dự án này phụ thuộc rất nhiều vào [manga-image-translator](https://
 * Hỗ trợ phát hiện văn bản tiếng Anh và tiếng Nhật [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
 * Hỗ trợ Sử dụng phát hiện văn bản [Starriver Cloud (Tuanzi Manga OCR)](https://cloud.stariver.org.cn/). Cần điền username và password, việc đăng nhập tự động sẽ được thực hiện mỗi khi chương trình được khởi chạy.
    * Hướng dẫn chi tiết, [Tuanzi OCR Instructions (Chinese only)](doc/Tuanzi_OCR_Instructions.md)
+* `koharu-layout-highres` sử dụng mô hình [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) và phù hợp với hầu hết truyện tranh Nhật Bản. Bạn nên bật “Bố cục tự động” trong Cài đặt → Dàn trang.
 
 ## OCR
  * Tất cả các mô hình MIT* đều từ manga-image-translator, hỗ trợ nhận dạng tiếng Anh, Nhật Bản và Hàn Quốc và trích xuất màu văn bản.

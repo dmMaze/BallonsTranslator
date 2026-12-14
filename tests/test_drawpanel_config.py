@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from ballontranslator.utils.config import DrawPanelConfig, ProgramConfig, json_dump_program_config
+from ballontranslator.utils.imgproc_utils import QwenPadding
 
 
 class DrawPanelConfigTest(unittest.TestCase):
@@ -24,10 +25,32 @@ class DrawPanelConfigTest(unittest.TestCase):
         self.assertEqual(drawing.inpaint_llm_model, '')
         self.assertEqual(drawing.inpaint_prompt_override, '')
         self.assertTrue(drawing.rectool_use_mask)
+        self.assertEqual(drawing.qwen_padding, QwenPadding(2.5, 64, 256))
         self.assertEqual(drawing.pentool_width, 12.5)
         self.assertEqual(drawing.magicwand_tolerance, 77)
         self.assertEqual(config.module.inpainter, 'LLMInpaint')
         self.assertEqual(config.module.inpaint_llm_id, 'codex')
+
+    def test_qwen_padding_round_trip_and_legacy_pixel_setting(self) -> None:
+        with self.assertLogs('BallonTranslator', level='WARNING'):
+            config = self.load_config({'drawpanel': {'qwen_brush_margin': 384}})
+        self.assertEqual(config.drawpanel.qwen_padding, QwenPadding())
+        config.drawpanel.qwen_padding = QwenPadding(3.1, 12, 768)
+        saved = json.loads(json_dump_program_config(config))
+        self.assertNotIn('qwen_brush_margin', saved['drawpanel'])
+        self.assertEqual(self.load_config(saved).drawpanel.qwen_padding, config.drawpanel.qwen_padding)
+
+    def test_bad_qwen_settings_recover_independently(self) -> None:
+        for raw, expected in (
+            (None, QwenPadding()),
+            ({'ratio': True, 'minimum': -1, 'maximum': 888}, QwenPadding(maximum=888)),
+            ({'ratio': 3.3, 'minimum': 120, 'maximum': 80}, QwenPadding(3.3, 64, 80)),
+            ({'ratio': 3.3, 'minimum': 0, 'typo': 3}, QwenPadding(3.3, 0, 256)),
+        ):
+            with self.subTest(raw=raw), self.assertLogs('BallonTranslator', level='WARNING'):
+                draw = self.load_config({'drawpanel': {'qwen_padding': raw, 'pentool_width': 17}}).drawpanel
+            self.assertEqual(draw.qwen_padding, expected)
+            self.assertEqual(draw.pentool_width, 17)
 
     def test_draw_inpainter_settings_and_raw_prompt_survive_restart(self) -> None:
         settings = {

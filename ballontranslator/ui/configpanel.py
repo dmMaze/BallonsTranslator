@@ -6,7 +6,7 @@ from qtpy.QtWidgets import (
     QApplication, QPushButton, QLayout, QGridLayout, QHBoxLayout, QVBoxLayout,
     QTreeView, QWidget, QLabel, QSizePolicy, QSpacerItem, QCheckBox,
     QSplitter, QScrollArea, QLineEdit, QStackedWidget, QMessageBox,
-    QListWidget, QSpinBox, QProgressDialog, QFileDialog, QListWidgetItem,
+    QListWidget, QDoubleSpinBox, QSpinBox, QProgressDialog, QFileDialog, QListWidgetItem,
     QDialog, QAbstractItemView, QButtonGroup, QRadioButton,
     QFrame,
 )
@@ -522,6 +522,12 @@ class ConfigBlock(Widget):
 
     def addBlockWidget(self, widget: Union[QWidget, QLayout], name: str = None, discription: str = None, vertical_layout: bool = False) -> ConfigSubBlock:
         sublock = ConfigSubBlock(widget, name, discription, vertical_layout)
+        if sublock.name_label is not None and not vertical_layout:
+            font = sublock.name_label.font()
+            font.setPixelSize(CONFIG_FONTSIZE_CONTENT)
+            sublock.name_label.setFont(font)
+            sublock.layout().setAlignment(Qt.AlignmentFlag.AlignLeft)
+            sublock.layout().setSpacing(12)
         self.addSublock(sublock)
         return sublock
 
@@ -696,6 +702,7 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
     check_update = Signal()
     reload_textstyle = Signal(bool)
     font_list_changed = Signal(bool)
+    bubble_margin_changed = Signal()
     compact_vertical_punctuation_changed = Signal(bool)
     apply_auto_tate_chu_yoko_requested = Signal()
     show_pre_MT_keyword_window = Signal()
@@ -1031,14 +1038,9 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
 
         self.exclude_fonts_btn = QPushButton(self.tr('Hide Unused Fonts'), parent=self)
         self.exclude_fonts_btn.clicked.connect(self.show_font_exclusion_dialog)
-        font_exclusion_block = typesettingConfigPanel.addBlockWidget(
+        typesettingConfigPanel.addBlockWidget(
             self.exclude_fonts_btn, self.tr('Font Exclusion'),
         )
-        font = font_exclusion_block.name_label.font()
-        font.setPixelSize(CONFIG_FONTSIZE_CONTENT)
-        font_exclusion_block.name_label.setFont(font)
-        font_exclusion_block.layout().setAlignment(Qt.AlignmentFlag.AlignLeft)
-        font_exclusion_block.layout().setSpacing(12)
 
         letter_case_row = Widget()
         letter_case_row.setObjectName('ConfigInlineRow')
@@ -1097,14 +1099,36 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         letter_case_layout.addStretch()
         typesettingConfigPanel.addBlockWidget(letter_case_row)
 
-        self.let_autolayout_checker, sublock = typesettingConfigPanel.addCheckBox(
+        self.let_autolayout_checker, _ = typesettingConfigPanel.addCheckBox(
             self.tr('Auto layout'),
             discription=self.tr(
                 'Fit translated text to balloon regions. Koharu blocks use saved bubble shapes; '
                 'automatic font sizing follows Pipeline Font Formatting.'
+            ) + '\n' + self.tr(
+                'With automatic font sizing, limit larger dialogue to the median size on the page '
+                'or in the selection. Similar text in a shared bubble uses one size that fits all its parts.'
             ),
         )
-        self.let_autolayout_checker.stateChanged.connect(self.on_autolayout_changed)
+        self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
+        self.let_autolayout_checker.toggled.connect(self.on_autolayout_changed)
+
+        margin_label = self.tr('Auto layout bubble margin')
+        self.bubble_margin_spin = QDoubleSpinBox(self)
+        self.bubble_margin_spin.setObjectName('BubbleMarginSpin')
+        self.bubble_margin_spin.setAccessibleName(margin_label)
+        self.bubble_margin_spin.setToolTip(self.tr(
+            'Set the space between text and the bubble edge as a fraction of character size (0 to 1). '
+            'The minimum margin is 4 pixels, even at 0.'
+        ))
+        self.bubble_margin_spin.setRange(0, 1)
+        self.bubble_margin_spin.setSingleStep(0.05)
+        self.bubble_margin_spin.setKeyboardTracking(False)
+        self.bubble_margin_spin.setFixedWidth(CONFIG_COMBOBOX_SHORT)
+        self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
+        self.bubble_margin_spin.valueChanged.connect(self.on_bubble_margin_changed)
+        margin_row = typesettingConfigPanel.addBlockWidget(self.bubble_margin_spin, margin_label)
+        margin_row.setVisible(self.let_autolayout_checker.isChecked())
+        self.let_autolayout_checker.toggled.connect(margin_row.setVisible)
 
         self.let_textstyle_indep_checker, _ = typesettingConfigPanel.addCheckBox(self.tr('Independent text styles for each projects'))
         self.let_textstyle_indep_checker.stateChanged.connect(self.on_textstyle_indep_changed)
@@ -1664,8 +1688,13 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
     def on_fntstroke_flag_changed(self):
         pcfg.let_fntstroke_flag = self.let_fntstroke_combox.currentIndex()
 
-    def on_autolayout_changed(self):
-        pcfg.let_autolayout_flag = self.let_autolayout_checker.isChecked()
+    def on_autolayout_changed(self, enabled: bool) -> None:
+        pcfg.let_autolayout_flag = enabled
+
+    def on_bubble_margin_changed(self, value: float) -> None:
+        if pcfg.bubble_margin_ratio != value:
+            pcfg.bubble_margin_ratio = value
+            self.bubble_margin_changed.emit()
 
     def on_quick_insert_characters_changed(self, text: str) -> None:
         pcfg.quick_insert_characters = text
@@ -1901,6 +1930,7 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         self.let_family_combox.setCurrentIndex(pcfg.let_family_flag)
         self.let_writing_mode_combox.setCurrentIndex(pcfg.let_writing_mode_flag)
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
+        self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
         self.quick_insert_characters_edit.setText(pcfg.quick_insert_characters)
         self.let_letter_case_buttons[pcfg.let_letter_case].setChecked(True)
         self.compact_vertical_punctuation_checker.setChecked(

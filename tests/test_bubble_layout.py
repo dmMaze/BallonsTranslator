@@ -12,18 +12,23 @@ import cv2
 import numpy as np
 from shapely.geometry import LinearRing
 from qtpy.QtCore import QCoreApplication, QEvent, QPointF, QRectF, Qt, QTextBoundaryFinder
-from qtpy.QtGui import QColor, QImage, QPainter, QPainterPath, QTextCursor, QAbstractTextDocumentLayout, QTransform
+from qtpy.QtGui import (
+    QAbstractTextDocumentLayout, QColor, QFont, QFontInfo, QImage, QPainter,
+    QPainterPath, QTextCharFormat, QTextCursor, QTransform,
+)
 from qtpy.QtWidgets import QApplication, QGraphicsScene
 
 from ballontranslator.utils.bubble_shape import (
     BubbleShape, _cover_text_region, _text_mask_path, bubble_path, load_bubble_shape, partition_bubble, trace_bubble,
 )
 from ballontranslator.utils import shared
+from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.fontformat import FontFormat, VerticalAlignment, LOGGER as FONT_LOGGER
 from ballontranslator.utils.proj_imgtrans import TextBlkEncoder
 from ballontranslator.utils.textblock import TextBlock
 from ballontranslator.ui.text_engine.bubble_layout import (
-    BubbleProfile, FlowUnit, _flow_break_penalty, balanced_flow_breaks, fit_text_in_shape, measure_flow_units,
+    BubbleProfile, FlowUnit, TextFit, _flow_break_penalty, balanced_flow_breaks, fit_text_in_shape,
+    limit_dialogue_sizes, measure_flow_units,
 )
 from ballontranslator.ui.text_engine.editing.commands import AutoLayoutCommand
 from ballontranslator.ui.text_engine.editing.manager import SceneTextManager
@@ -67,7 +72,10 @@ class BubbleLayoutTests(unittest.TestCase):
         while block.isValid():
             for number in range(block.layout().lineCount()):
                 source = block.layout().lineAt(number)
-                line, offset, orientation = item.layout.vertical_line_placement(block, number)
+                placement = item.layout.vertical_line_placement(block, number)
+                if placement is None:
+                    continue
+                line, offset, orientation = placement
                 ink = glyph_geometry(line, line.textStart(), line.textLength(), offset, orientation, 0.).bounds
                 if not ink.isEmpty():
                     columns[source.x()] = columns.get(source.x(), QRectF()).united(ink)
@@ -124,6 +132,21 @@ class BubbleLayoutTests(unittest.TestCase):
         with patch('ballontranslator.utils.bubble_shape.LOGGER.warning') as warning:
             self.assertEqual(load_bubble_shape(value), self.shape())
             warning.assert_called_once()
+
+    def test_invalid_shared_group_preserves_the_shape_and_translation(self) -> None:
+        shape = self.shape()
+        self.assertIsNone(TextBlock(bubble_shape=shape).bubble_group)
+        for invalid in (5, [], '', 'a' * 33, 'q' * 32):
+            with self.subTest(invalid=invalid), patch('ballontranslator.utils.textblock.LOGGER.warning') as warning:
+                block = TextBlock(translation='retained', bubble_shape=shape, bubble_layout=True, bubble_group=invalid)
+                warning.assert_called_once()
+                self.assertIsNone(block.bubble_group)
+                self.assertEqual(block.bubble_shape, shape)
+                self.assertTrue(block.bubble_layout)
+                self.assertEqual(block.translation, 'retained')
+                block.bubble_group = invalid
+                with self.assertRaises(ValueError):
+                    json.dumps(block, cls=TextBlkEncoder)
 
     def test_clipped_bubbles_do_not_extrapolate_beyond_the_page(self) -> None:
         mask = np.zeros((160, 200), np.uint8)
@@ -412,6 +435,46 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertFalse(np.any(cells[0] & cells[1]))
         np.testing.assert_array_equal(cells[0] | cells[1], mask != 0)
 
+    def test_shared_neck_search_is_bounded_and_discards_incomplete_splits(self) -> None:
+        # Nine lobes admit many equivalent cut orders. An extra source in
+        # the smooth end lobe cannot be isolated by any of those cuts.
+        mask = np.zeros((72, 462), np.uint8)
+        anchors = np.array([[x, 35.] for x in range(27, 450, 50)])
+        for x, _ in anchors.astype(int):
+            cv2.rectangle(mask, (x - 20, 5), (x + 20, 65), 1, -1)
+        cv2.rectangle(mask, (30, 29), (425, 41), 1, -1)
+
+        # Guard the amount of geometry work instead of timing the machine.
+        hull = cv2.convexHull
+        rankings = 0
+
+        def bounded_hull(points: np.ndarray) -> np.ndarray:
+            nonlocal rankings
+            rankings += 1
+            self.assertLess(rankings, 512, 'neck search kept retrying failed cuts')
+            return hull(points)
+
+        with patch.object(cv2, 'convexHull', bounded_hull):
+            coincident = partition_bubble(mask, mask.shape[::-1], np.vstack((anchors, anchors[0])))
+            self.assertEqual(rankings, 0)
+            np.testing.assert_array_equal(np.sum(coincident, axis=0), mask)
+            self.assertTrue(coincident[0][12, 27] and coincident[-1][56, 27])
+
+            sites = np.vstack((anchors, [14., 55.]))
+            cells = partition_bubble(mask, mask.shape[::-1], sites)
+            np.testing.assert_array_equal(np.sum(cells, axis=0), mask)
+            # No partly solved physical lobes may survive the fallback.
+            y, x = np.nonzero(mask)
+            points = np.column_stack((x, y)) + .5
+            nearest = np.linalg.norm(points[:, None] - sites, axis=2).argmin(axis=1)
+            np.testing.assert_array_equal(np.argmax(cells, axis=0)[y, x], nearest)
+
+            # The budget belongs to a single bubble. A complete split still
+            # uses the physical neck even with the sources shifted right.
+            complete = partition_bubble(mask, mask.shape[::-1], anchors + (13., 0.))
+            np.testing.assert_array_equal(np.sum(complete, axis=0), mask)
+            self.assertTrue(complete[1][35, 60])  # A bisector would cut at x=65.
+
     def test_both_modes_fit_preserve_paragraphs_and_repeat(self) -> None:
         for vertical, text in ((False, 'Hello 😀 cafe\u0301! This is a longer paragraph.\n\nKeep this paragraph too.'),
                                (True, 'これはテストです。新しい形の吹き出しに文章を配置します。')):
@@ -427,6 +490,223 @@ class BubbleLayoutTests(unittest.TestCase):
                 self.assertAlmostEqual(result.font_size, again.font_size, delta=.2)
                 self.assertEqual(item.absBoundingRect(qrect=True), rect)
                 self.assertEqual(item.toPlainText(), text)
+
+    def test_single_band_auto_fit_reserves_bubble_margins_in_both_modes(self) -> None:
+        for vertical in (False, True):
+            frame = (0, 0, 110, 500) if vertical else (0, 0, 500, 110)
+            item = self.item('A', vertical=vertical)
+            item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+            sizes = []
+            for ratio in (0., 0.5, 0.75, 1.):
+                with self.subTest(vertical=vertical, ratio=ratio), patch.object(pcfg, 'bubble_margin_ratio', ratio):
+                    result = fit_text_in_shape(item, auto_size=True)
+                    self.assertFalse(result.overflow)
+                    slot = item.layout.flow_slots[0]
+                    extent = slot.width() if vertical else slot.height()
+                    self.assertGreaterEqual(slot.left() if vertical else slot.top(), max(4., ratio * extent))
+                    sizes.append(result.font_size)
+            self.assertTrue(all(a > b for a, b in zip(sizes, sizes[1:])))
+
+    def test_fitting_reserves_margin_for_overhanging_glyphs(self) -> None:
+        if QFontInfo(QFont('DejaVu Sans')).family() != 'DejaVu Sans':
+            self.skipTest('The negative bearing depends on DejaVu Sans.')
+        for ratio in (0., .75):
+            with self.subTest(ratio=ratio), patch.object(pcfg, 'bubble_margin_ratio', ratio):
+                item = self.item('Jelly', shape=False)
+                item.setFontFamily('DejaVu Sans')
+                item.setLetterSpacing(1.)
+                shape = BubbleShape.rectangle((0, 0, 120, 220))
+                item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+                self.assertFalse(fit_text_in_shape(item, auto_size=True).overflow)
+                line = item.document().firstBlock().layout().lineAt(0)
+                ink = glyph_geometry(line, 0, line.textLength(), QPointF(), QTransform(), 0.).bounds
+                slot = item.layout.flow_slots[0].translated(item.layout.effectPadding(), 0.)
+                self.assertGreaterEqual(ink.left(), slot.left() - .1)
+                self.assertLessEqual(ink.right(), slot.right() + .1)
+
+    @staticmethod
+    def pinched_shape(width: float, height: float, depth: float, outer: float, inner: float) -> BubbleShape:
+        points = (
+            (0, 0), (1, 0), (1, .5 - outer), (1 - depth, .5 - inner),
+            (1 - depth, .5 + inner), (1, .5 + outer), (1, 1), (0, 1),
+            (0, .5 + outer), (depth, .5 + inner), (depth, .5 - inner), (0, .5 - outer),
+        )
+        return BubbleShape((0, 0, width, height), tuple(point * 3 for point in points))
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_larger_pitch_can_clear_an_inward_pinch_after_a_failed_fit(self) -> None:
+        if QFontInfo(QFont('DejaVu Sans')).family() != 'DejaVu Sans':
+            self.skipTest('This pinch is sized for DejaVu Sans.')
+        shape = self.pinched_shape(240, 180, .14, .024, .021)
+        with patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+            item = self.item('Hello there', shape=False)
+            item.setFontFamily('DejaVu Sans')
+            item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+            for pixels, overflows in ((39, False), (46, True), (54, False)):
+                item.setFontSize(pixels * 72 / shared.LDPI)
+                self.assertEqual(item.layout.flow_overflow, overflows)
+            result = fit_text_in_shape(item, auto_size=True)
+            self.assertFalse(result.overflow)
+            self.assertGreaterEqual(result.font_size, 54.)
+            item.setFontSize((result.font_size + 1) * 72 / shared.LDPI)
+            self.assertTrue(item.layout.flow_overflow)
+
+    def test_corner_cuts_do_not_lower_the_font_search_ceiling(self) -> None:
+        # Filling these cuts can move the median centering axis. A slanted
+        # edge also changes which sideways column origins are feasible.
+        cases = (
+            (301, 272, ((0, 0), (1, 0), (1, .372), (.464, .264), (.37, 1), (0, 1)), 'Hello there!', False, 1, .5, 28),
+            (332, 174, ((0, 1), (1, 1), (1, .789), (.705, .379), (.356, 0), (0, 0)), 'これはテストです。', True, 1, .75, 28),
+            (301, 187, ((0, 0), (1, 0), (1, .22), (.39, .793), (.34, 1), (0, 1)), '明天\n再见吧。', True, 0, .75, 37),
+            (152, 162, ((0, 0), (1, 0), (1, .385), (.825, .791), (.7, 1), (0, 1)), '我想你了', True, 0, 0, 56),
+        )
+        for w, h, points, text, vertical, alignment, margin, pixels in cases:
+            family = 'Noto Sans CJK SC' if vertical else 'DejaVu Sans'
+            with self.subTest(text=text), patch.object(pcfg, 'bubble_margin_ratio', margin), \
+                    patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+                if QFontInfo(QFont(family)).family() != family:
+                    self.skipTest(f'This cut is sized for {family}.')
+                shape = BubbleShape((0, 0, w, h), tuple(point * 3 for point in points))
+                item = self.item(text, vertical=vertical, shape=False)
+                item.setFontFamily(family)
+                if vertical:
+                    item.setVerticalAlignment(alignment)
+                item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+                item.setFontSize(pixels * 72 / shared.LDPI)
+                self.assertFalse(fit_text_in_shape(item, auto_size=False).overflow)
+                item.setFontSize(22 * 72 / shared.LDPI)
+                result = fit_text_in_shape(item, auto_size=True)
+                self.assertFalse(result.overflow)
+                self.assertGreaterEqual(result.font_size, pixels)
+                item.setFontSize((result.font_size + 1) * 72 / shared.LDPI)
+                self.assertTrue(fit_text_in_shape(item, auto_size=False).overflow)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_shared_size_crosses_a_gap_in_the_larger_members_valid_sizes(self) -> None:
+        if QFontInfo(QFont('DejaVu Sans')).family() != 'DejaVu Sans':
+            self.skipTest('This pinch is sized for DejaVu Sans.')
+        shapes = (self.pinched_shape(240, 180, .14, .024, .021), BubbleShape.rectangle((0, 0, 195, 180)))
+        with patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+            fits = []
+            for shape in shapes:
+                item = self.item('Hello there', shape=False)
+                item.setFontFamily('DejaVu Sans')
+                item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+                item.blk.bubble_group = 'a' * 32
+                before = item.toHtml(), item.layout.flow_slots.copy(), item.layout.flow_overflow
+                fits.append(TextFit(item, auto_size=True))
+                self.assertEqual((item.toHtml(), item.layout.flow_slots, item.layout.flow_overflow), before)
+            self.assertGreater(fits[0].fitted, 53)
+            self.assertTrue(42 < fits[1].fitted < 51)
+            limit_dialogue_sizes(fits)
+            results = [fit.apply() for fit in fits]
+            self.assertFalse(any(result.overflow for result in results))
+            self.assertAlmostEqual(results[0].font_size, results[1].font_size)
+            self.assertTrue(39 < results[0].font_size < 41)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_mixed_size_search_preserves_run_ratios_and_repeated_fit(self) -> None:
+        if QFontInfo(QFont('Noto Sans CJK SC')).family() != 'Noto Sans CJK SC':
+            self.skipTest('This mixed-size regression requires Noto Sans CJK SC.')
+        shape = self.pinched_shape(306, 310, .248, .034, .025)
+        with patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+            item = self.item('我想你了', vertical=True, shape=False)
+            item.setFontFamily('Noto Sans CJK SC')
+            item.setVerticalAlignment(1)
+            item.setFontSize(22 * 72 / shared.LDPI)
+            item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+            cursor = QTextCursor(item.document())
+            cursor.setPosition(1)
+            cursor.setPosition(2, QTextCursor.MoveMode.KeepAnchor)
+            fmt = QTextCharFormat()
+            fmt.setFontPointSize(11.35)
+            fmt.setFontItalic(True)
+            cursor.mergeCharFormat(fmt)
+            ratio = 11.35 / item.layout.max_font_size()
+            result = fit_text_in_shape(item, auto_size=True)
+            self.assertFalse(result.overflow)
+            self.assertGreaterEqual(result.font_size, 73.)
+            self.assertAlmostEqual(cursor.charFormat().fontPointSize() / item.layout.max_font_size(),
+                                   ratio, delta=.0002)
+            self.assertTrue(cursor.charFormat().fontItalic())
+            html, steps = item.toHtml(), item.document().availableUndoSteps()
+            self.assertEqual(fit_text_in_shape(item, auto_size=True), result)
+            self.assertEqual((item.toHtml(), item.document().availableUndoSteps()), (html, steps))
+
+    def test_fitting_imported_pixel_sizes_preserves_proportions_after_reload(self) -> None:
+        with patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+            item = self.item('placeholder', shape=False)
+            shape = BubbleShape.rectangle((0, 0, 250, 140))
+            item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+            item.load_rich_text_html(
+                '<p><span style="font-size:30px">Big</span> '
+                '<span style="font-size:12px">small</span> simple</p>'
+            )
+            self.assertAlmostEqual(item.layout.max_font_size(to_px=True), 30.)
+            self.assertAlmostEqual(item.minFontSize(), 12.)
+            self.assertTrue(item.isMultiFontSize())
+            result = fit_text_in_shape(item, auto_size=True)
+            self.assertFalse(result.overflow)
+            item.load_rich_text_html(item.toHtml())
+            self.assertEqual(item.toPlainText(), 'Big small simple')
+            big = item.document().find('Big').charFormat().fontPointSize()
+            small = item.document().find('small').charFormat().fontPointSize()
+            self.assertAlmostEqual(big / small, 30 / 12, delta=.002)
+            self.assertAlmostEqual(item.layout.max_font_size(to_px=True), result.font_size)
+
+    def test_narrow_glyph_font_size_can_exceed_inline_dimension(self) -> None:
+        item = self.item('.')
+        item.setRect([0, 0, 100, 160])
+        result = fit_text_in_shape(item, auto_size=True)
+        self.assertFalse(result.overflow)
+        self.assertGreater(result.font_size, item.logical_unpadded_rect().width())
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_balancing_prefers_three_equal_rows_when_two_still_fit(self) -> None:
+        if QFontInfo(QFont('DejaVu Sans')).family() != 'DejaVu Sans':
+            self.skipTest('This two-row threshold requires DejaVu Sans.')
+        with patch.object(shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+            item = self.item('Hello Hello Hello', shape=False)
+            item.setFontFamily('DejaVu Sans')
+            frame = (0, 0, 195, 106)
+            item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+            block = item.document().firstBlock()
+            self.assertEqual(block.layout().lineCount(), 2)
+            before = item.toHtml(), item.document().availableUndoSteps()
+            # Both existing rows still have their full width. The narrower
+            # ends make three equally occupied text rows a better fit.
+            points = ((.2, 0), (.8, 0), (.8, .24), (1, .24), (1, .76), (.8, .76),
+                      (.8, 1), (.2, 1), (.2, .76), (0, .76), (0, .24), (.2, .24))
+            shape = BubbleShape(frame, tuple(point * 3 for point in points))
+            item.set_bubble_shape(shape, True, QRectF(*frame))
+            self.assertFalse(item.layout.flow_overflow)
+            self.assertEqual(block.layout().lineCount(), 3)
+            self.assertEqual([block.layout().lineAt(i).textStart() for i in range(3)], [0, 6, 12])
+            self.assertEqual((item.toHtml(), item.document().availableUndoSteps()), before)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_vertical_columns_move_clear_of_a_cut_corner_without_shrinking(self) -> None:
+        if QFontInfo(QFont('Noto Sans CJK SC')).family() != 'Noto Sans CJK SC':
+            self.skipTest('This column width requires Noto Sans CJK SC.')
+        for alignment in (0, 2):
+            with self.subTest(alignment=alignment), patch.object(
+                    shared, 'LDPI', self.app.primaryScreen().logicalDotsPerInch()):
+                points = [(0, 0), (1, 0), (1, .55), (.6, .55), (.6, 1), (0, 1)]
+                if alignment == 0:
+                    points = [(x, 1 - y) for x, y in points]
+                shape = BubbleShape((0, 0, 126, 290), tuple(point * 3 for point in points))
+                item = self.item('文' * 15, vertical=True, shape=False)
+                item.setFontFamily('Noto Sans CJK SC')
+                item.setFontSize(21 * 72 / shared.LDPI)
+                item.setVerticalAlignment(alignment)
+                item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+                for auto in (False, True):
+                    result = fit_text_in_shape(item, auto_size=auto)
+                    self.assertFalse(result.overflow)
+                    self.assertGreaterEqual(result.font_size, 20.99)
+                    ink = item.layout.base_ink_bounds()
+                    self.assertLess(ink.right(), shape.frame[2] * .6)
+                    self.assertAlmostEqual(ink.center().y(), item.logical_unpadded_rect().center().y(), delta=1.)
 
     def test_off_center_flow_uses_the_available_body_in_both_modes(self) -> None:
         for vertical in (False, True):
@@ -455,6 +735,97 @@ class BubbleLayoutTests(unittest.TestCase):
         caret = item.layout.source_cursor_rect(0)
         self.assertEqual(item.layout.hitTest(QPointF(caret.center().x(), caret.top()), Qt.HitTestAccuracy.FuzzyHit), 0)
 
+    def test_horizontal_shared_edge_centers_used_advances_and_keeps_space_carets(self) -> None:
+        text = 'A wider line\nHi   \n  Begin'
+        item = self.item(text, shape=False)
+        frame = (0, 0, 400, 240)
+        shape = BubbleShape.rectangle(frame)
+        item.set_bubble_shape(shape, True, QRectF(*frame))
+        for alignment in (0, 1, 2, 0):
+            with self.subTest(alignment=alignment):
+                item.setAlignment(alignment)
+                self.assertFalse(item.layout.flow_overflow)
+                rows = []
+                for index, content in enumerate(text.splitlines()):
+                    block = item.document().findBlockByNumber(index)
+                    line = block.layout().lineAt(0)
+                    left = item.layout._cursor_x(line, 0)
+                    right = item.layout._cursor_x(line, len(content.rstrip()))
+                    rows.append((left, (left + right) / 2, right))
+                    point = QPointF(item.layout._cursor_x(line, len(content)), line.naturalTextRect().center().y())
+                    self.assertEqual(item.layout.hitTest(point, Qt.HitTestAccuracy.FuzzyHit),
+                                     block.position() + len(content))
+                self.assertAlmostEqual(rows[0][1], item.logical_unpadded_rect().center().x(), delta=.05)
+                for row in rows[1:]:
+                    self.assertAlmostEqual(row[alignment], rows[0][alignment], delta=.05)
+        item.set_bubble_shape(shape, False, QRectF(*frame))
+        self.assertAlmostEqual(item.document().firstBlock().layout().lineAt(0).naturalTextRect().left(),
+                               item.logical_unpadded_rect().left(), delta=.05)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_shared_edge_is_clamped_by_each_lines_own_far_margin(self) -> None:
+        # The second band is only half as long. The longer first line can
+        # extend beyond its neighbor's far edge while both keep their margin.
+        for vertical, text in ((False, 'A wider line\nA wide line'), (True, '天地玄黄宇宙\n天地玄黄宇')):
+            for alignment in (0, 2):
+                with self.subTest(vertical=vertical, alignment=alignment):
+                    points = [(0, 0), (1, 0), (1, .5), (.5, .5), (.5, 1), (0, 1)]
+                    if alignment == 2:
+                        points = [(1 - x, y) for x, y in points]
+                    if vertical:
+                        points = [(1 - y, x) for x, y in points]
+                    frame = (0, 0, 200, 400) if vertical else (0, 0, 400, 200)
+                    item = self.item(text, vertical=vertical, shape=False)
+                    item.setAlignment(alignment)
+                    item.setVerticalAlignment(alignment)
+                    shape = BubbleShape(frame, tuple(point * 3 for point in points))
+                    item.set_bubble_shape(shape, True, QRectF(*frame))
+                    self.assertFalse(item.layout.flow_overflow)
+                    self.assertEqual(item.layout.flow_line, 2)
+                    if vertical:
+                        ranges = [(ink.top(), ink.bottom()) for ink in self.column_ink(item).values()]
+                    else:
+                        rows = [item.document().findBlockByNumber(i).layout().lineAt(0).naturalTextRect()
+                                for i in (0, 1)]
+                        ranges = [(row.left(), row.right()) for row in rows]
+                    if alignment == 2:
+                        ranges = [(400 - high, 400 - low) for low, high in ranges]
+                    (first, far), (second, near) = ranges
+                    self.assertAlmostEqual(first, second, delta=.05)
+                    self.assertGreater(far, near)
+                    slot = item.layout.flow_slots[1]
+                    margin = max(4., .75 * (slot.width() if vertical else slot.height()))
+                    self.assertAlmostEqual(near, 200 - margin, delta=1.)
+
+    def test_continuation_rows_keep_distinct_selected_space_cells_after_centering(self) -> None:
+        item = self.item('AAAA' + ' ' * 44 + 'B', shape=False)
+        frame = (0, 0, 120, 320)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        for alignment in (0, 2):
+            item.setAlignment(alignment)
+            self.assertFalse(item.layout.flow_overflow)
+            caret = item.layout.source_cursor_rect(17)
+            self.assertGreater(item.layout.source_cursor_rect(32).top(), caret.top())
+            point = caret.center() + QPointF(2., 0.)
+            self.assertEqual(item.layout.hitTest(point, Qt.HitTestAccuracy.FuzzyHit), 17)
+            selection = QAbstractTextDocumentLayout.Selection()
+            cursor = QTextCursor(item.document())
+            cursor.setPosition(17)
+            cursor.setPosition(18, QTextCursor.MoveMode.KeepAnchor)
+            selection.cursor = cursor
+            selection.format = QTextCharFormat()
+            selection.format.setBackground(Qt.GlobalColor.red)
+            context = QAbstractTextDocumentLayout.PaintContext()
+            context.selections = [selection]
+            image = QImage(120, 320, QImage.Format.Format_ARGB32)
+            image.fill(0)
+            painter = QPainter(image)
+            try:
+                item.layout.draw(painter, context)
+            finally:
+                painter.end()
+            self.assertEqual(image.pixelColor(point.toPoint()), Qt.GlobalColor.red)
+
     def test_vertical_alignment_defaults_and_round_trip(self) -> None:
         for horizontal in (0, 1, 2):
             old = TextBlock(fontformat={'vertical': True, 'alignment': horizontal})
@@ -482,8 +853,12 @@ class BubbleLayoutTests(unittest.TestCase):
                     columns = self.column_ink(item)
                     self.assertEqual(len(columns), 2)
                     padding = item.layout.effectPadding()
-                    top = padding + (max(slot.top() for slot in item.layout.flow_slots) if shape else 0)
-                    bottom = padding + (min(slot.bottom() for slot in item.layout.flow_slots) if shape else item.layout.available_height)
+                    top, bottom = padding, padding + item.layout.available_height
+                    if shape:
+                        center = item.logical_unpadded_rect().center().y()
+                        longest = max(columns.values(), key=QRectF.height)
+                        self.assertAlmostEqual(longest.center().y(), center, delta=.05)
+                        top, bottom = longest.top(), longest.bottom()
                     if alignment == 1:
                         self.assertTrue(all(abs(ink.center().y() - (top + bottom) / 2) < .05 for ink in columns.values()))
                     elif alignment == 2:
@@ -554,9 +929,7 @@ class BubbleLayoutTests(unittest.TestCase):
                     for column in self.column_ink(item).values():
                         ink = ink.united(column)
                     logical = item.logical_unpadded_rect()
-                    position = (ink.left(), ink.center().x(), ink.right())[alignment]
-                    target = (logical.left(), logical.center().x(), logical.right())[alignment]
-                    self.assertAlmostEqual(position, target, delta=.05)
+                    self.assertAlmostEqual(ink.center().x(), logical.center().x(), delta=.05)
                     self.assertTrue(item.boundingRect().contains(ink))
                     self.assertTrue(item.shape().boundingRect().contains(ink))
                     self.assertEqual(item.blk._bounding_rect, frame)
@@ -667,6 +1040,21 @@ class BubbleLayoutTests(unittest.TestCase):
                 for i in range(layout.lineCount())}
         self.assertTrue(ends.isdisjoint({13, 14}))  # Keep the final ellipsis run attached.
 
+    def test_native_bubble_fitting_rejects_emergency_word_breaks(self) -> None:
+        for vertical in (False, True):
+            for suffix in ('مرحبا', '東京'):
+                with self.subTest(vertical=vertical, suffix=suffix):
+                    text = 'abcdefghij ' + suffix
+                    item = self.item(text, vertical=vertical, shape=False)
+                    frame = (0, 0, 340, 220) if vertical else (0, 0, 110, 340)
+                    item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+                    if suffix == '東京':
+                        apply_ruby(item.document().find(suffix), 'group', 'とうきょう')
+                    result = fit_text_in_shape(item, auto_size=True)
+                    self.assertFalse(result.overflow)
+                    self.assertEqual(item.toPlainText(), text)
+                    self.assertGreaterEqual(item.layout.flow_actual_ends[0], len('abcdefghij '))
+
     def test_long_documents_keep_native_wrapping_when_balancing_is_bounded(self) -> None:
         text = '文' * 1100
         item = self.item(text)
@@ -678,7 +1066,7 @@ class BubbleLayoutTests(unittest.TestCase):
 
     def test_balanced_capacity_keeps_discardable_line_end_spacing(self) -> None:
         units = [FlowUnit(1, 15., 5., True, False, 0.), FlowUnit(2, 15., 5., True, True, 0.)]
-        self.assertEqual(balanced_flow_breaks(units, [10., 10.]), [1, 2])
+        self.assertEqual(balanced_flow_breaks(units, [10., 10.]).ends, [1, 2])
         self.assertIsNone(balanced_flow_breaks(units, [9., 9.]))
         self.assertIsNone(balanced_flow_breaks(units, [19.]))
 
@@ -889,16 +1277,20 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertFalse(result.overflow)
         self.assertGreater(result.font_size, 9)
 
-    def test_vertical_shape_alignment_is_configurable(self) -> None:
-        item = self.item('文', vertical=True)
-        item.setFontSize(9)
-        fit_text_in_shape(item, auto_size=False, use_bubble_frame=True)
-        positions = []
+    def test_vertical_bubble_centers_columns_including_blank_paragraphs(self) -> None:
+        item = self.item('我们\n\n中', vertical=True)
+        original = None
         for alignment in (0, 1, 2):
             item.setAlignment(alignment)
-            positions.append(item.document().firstBlock().layout().lineAt(0).x())
-        self.assertLess(positions[0], positions[1])
-        self.assertLess(positions[1], positions[2])
+            self.assertFalse(item.layout.flow_overflow)
+            self.assertEqual(item.layout.flow_line, 3)
+            columns = list(self.column_ink(item).values())
+            self.assertEqual(len(columns), 2)
+            self.assertAlmostEqual(columns[0].united(columns[1]).center().x(),
+                                   item.logical_unpadded_rect().center().x(), delta=2.)
+            if original is not None:
+                self.assertEqual(columns, original)
+            original = columns
 
     def test_formatting_after_emoji_and_undo_round_trip(self) -> None:
         item = self.item('A😀B\n\nThis stays a paragraph.')

@@ -1,9 +1,21 @@
-from qtpy.QtWidgets import QWidget, QStyle, QSlider, QStyle, QStyleOptionSlider
+from typing import Union
+
+from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QSlider, QSpinBox, QStyle, QStyleOptionSlider, QWidget
 from qtpy.QtCore import  Qt, QPropertyAnimation, QRect, QRectF, Signal, QPoint, Property
 from qtpy.QtGui import QFontMetrics, QMouseEvent, QPainter, QFontMetrics, QColor
 
 from .helper import themeColor, borderColor, widgetBackgroundColor
 from ballontranslator.utils import shared
+
+
+def configure_slider_value_editor(spinbox: Union[QSpinBox, QDoubleSpinBox], suffix: str = '') -> None:
+    spinbox.setProperty('paintSliderValueEditor', True)
+    spinbox.setSuffix(suffix)
+    spinbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    button_symbols = getattr(QAbstractSpinBox, 'ButtonSymbols', QAbstractSpinBox)
+    spinbox.setButtonSymbols(button_symbols.NoButtons)
+    spinbox.setKeyboardTracking(False)
+    spinbox.setFixedSize(60, 22)
 
 
 def slider_subcontrol_rect(r: QRect, widget: QWidget):

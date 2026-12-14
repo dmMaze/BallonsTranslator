@@ -91,6 +91,30 @@ MODULE_PARAM_CATALOG = {
     ('inpainter', 'lama_mpe', 'inpaint_size', 'display_name'): {
         "source": 'Inpaint Size', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Inpaint Size'),
     },
+    ('inpainter', 'qwen-image-2-1-turbo', 'device', 'display_name'): {
+        "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'gpu blocks', 'description'): {
+        "source": 'Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'gpu blocks', 'display_name'): {
+        "source": 'GPU blocks', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'GPU blocks'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'low vram mode', 'description'): {
+        "source": 'Offload pipeline components to CPU between stages to reduce GPU memory use.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Offload pipeline components to CPU between stages to reduce GPU memory use.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'low vram mode', 'display_name'): {
+        "source": 'Low VRAM Mode', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Low VRAM Mode'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'prompt', 'display_name'): {
+        "source": 'prompt', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'prompt'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'wide color correction', 'description'): {
+        "source": 'Match text cleanup to a wider area of surrounding artwork.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Match text cleanup to a wider area of surrounding artwork.'),
+    },
+    ('inpainter', 'qwen-image-2-1-turbo', 'wide color correction', 'display_name'): {
+        "source": 'Wide Color Correction', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Wide Color Correction'),
+    },
     ('ocr', 'LLMOCR', '', 'description'): {
         "source": 'OCR using the selected vision-capable LLM profile.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'OCR using the selected vision-capable LLM profile.'),
     },
@@ -211,18 +235,6 @@ MODULE_PARAM_CATALOG = {
     ('ocr', 'google_vision', 'proxy', 'display_name'): {
         "source": 'proxy', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'proxy'),
     },
-    ('ocr', 'hayai_ocr_v2', '', 'description'): {
-        "source": 'Hayai OCR v2 crop recognition model.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Hayai OCR v2 crop recognition model.'),
-    },
-    ('ocr', 'hayai_ocr_v2', 'device', 'display_name'): {
-        "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
-    },
-    ('ocr', 'hayai_ocr_v2', 'max_num_patches', 'description'): {
-        "source": 'Maximum image patches. Use 256 for standard lines, or 384/512 for dense panels.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Maximum image patches. Use 256 for standard lines, or 384/512 for dense panels.'),
-    },
-    ('ocr', 'hayai_ocr_v2', 'max_num_patches', 'display_name'): {
-        "source": 'Max Num Patches', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Max Num Patches'),
-    },
     ('ocr', 'hayai_ocr_v2_7_supernova', '', 'description'): {
         "source": 'Reads text in English, Korean, Japanese, and Chinese.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Reads text in English, Korean, Japanese, and Chinese.'),
     },
@@ -318,120 +330,6 @@ MODULE_PARAM_CATALOG = {
     },
     ('ocr', 'stariver_ocr', 'update_token_btn', 'display_name'): {
         "source": '更新 Token', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', '更新 Token'),
-    },
-    ('textdetector', 'ctbd', '', 'description'): {
-        "source": 'RT-DETR-V2 (ogkalu/comic-text-and-bubble-detector) for text/bubble detection.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'RT-DETR-V2 (ogkalu/comic-text-and-bubble-detector) for text/bubble detection.'),
-    },
-    ('textdetector', 'ctbd', 'confidence_threshold', 'description'): {
-        "source": 'Minimum detection score (0.0-1.0).', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Minimum detection score (0.0-1.0).'),
-    },
-    ('textdetector', 'ctbd', 'confidence_threshold', 'display_name'): {
-        "source": 'Confidence Threshold', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Confidence Threshold'),
-    },
-    ('textdetector', 'ctbd', 'containment_threshold', 'description'): {
-        "source": 'Area ratio threshold to trigger removal of contained boxes (0.0-1.0).', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Area ratio threshold to trigger removal of contained boxes (0.0-1.0).'),
-    },
-    ('textdetector', 'ctbd', 'containment_threshold', 'display_name'): {
-        "source": 'Containment Threshold', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Containment Threshold'),
-    },
-    ('textdetector', 'ctbd', 'detect_bubbles', 'description'): {
-        "source": 'Detect speech bubbles.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Detect speech bubbles.'),
-    },
-    ('textdetector', 'ctbd', 'detect_bubbles', 'display_name'): {
-        "source": 'Detect Bubbles', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Detect Bubbles'),
-    },
-    ('textdetector', 'ctbd', 'detect_text', 'description'): {
-        "source": 'Detect text blocks.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Detect text blocks.'),
-    },
-    ('textdetector', 'ctbd', 'detect_text', 'display_name'): {
-        "source": 'Detect Text', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Detect Text'),
-    },
-    ('textdetector', 'ctbd', 'device', 'display_name'): {
-        "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
-    },
-    ('textdetector', 'ctbd', 'inpaint_mask_dilate', 'description'): {
-        "source": 'Dilation kernel size (px) for the inpaint mask. Merges text fragments.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Dilation kernel size (px) for the inpaint mask. Merges text fragments.'),
-    },
-    ('textdetector', 'ctbd', 'inpaint_mask_dilate', 'display_name'): {
-        "source": 'Inpaint Mask Dilate', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Inpaint Mask Dilate'),
-    },
-    ('textdetector', 'ctbd', 'mask_unification_method', 'description'): {
-        "source": "Method to unify fragments into one mask: 'none', 'bounding rectangle', or 'convex hull'.", "translate": lambda: QCoreApplication.translate('ModuleParamDialog', "Method to unify fragments into one mask: 'none', 'bounding rectangle', or 'convex hull'."),
-    },
-    ('textdetector', 'ctbd', 'mask_unification_method', 'display_name'): {
-        "source": 'Mask Unification Method', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Mask Unification Method'),
-    },
-    ('textdetector', 'ctbd', 'merge_duplicates', 'description'): {
-        "source": 'Merge near-identical duplicate boxes of the same category.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Merge near-identical duplicate boxes of the same category.'),
-    },
-    ('textdetector', 'ctbd', 'merge_duplicates', 'display_name'): {
-        "source": 'Merge Duplicates', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Merge Duplicates'),
-    },
-    ('textdetector', 'ctbd', 'merge_duplicates_iou', 'description'): {
-        "source": 'IoU threshold for merging duplicates within the same class.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'IoU threshold for merging duplicates within the same class.'),
-    },
-    ('textdetector', 'ctbd', 'merge_duplicates_iou', 'display_name'): {
-        "source": 'Merge Duplicates IoU', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Merge Duplicates IoU'),
-    },
-    ('textdetector', 'ctbd', 'remove_contained_text', 'description'): {
-        "source": 'Remove text boxes that are largely contained within other larger text boxes.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Remove text boxes that are largely contained within other larger text boxes.'),
-    },
-    ('textdetector', 'ctbd', 'remove_contained_text', 'display_name'): {
-        "source": 'Remove Contained Text', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Remove Contained Text'),
-    },
-    ('textdetector', 'ctbd', 'slice_containment_thresh', 'description'): {
-        "source": 'Containment threshold for merging boxes.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Containment threshold for merging boxes.'),
-    },
-    ('textdetector', 'ctbd', 'slice_containment_thresh', 'display_name'): {
-        "source": 'Slice Containment Threshold', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Containment Threshold'),
-    },
-    ('textdetector', 'ctbd', 'slice_duplicate_iou', 'description'): {
-        "source": 'IoU threshold for removing duplicate boxes.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'IoU threshold for removing duplicate boxes.'),
-    },
-    ('textdetector', 'ctbd', 'slice_duplicate_iou', 'display_name'): {
-        "source": 'Slice Duplicate IoU', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Duplicate IoU'),
-    },
-    ('textdetector', 'ctbd', 'slice_merge_iou', 'description'): {
-        "source": 'IoU threshold for merging text lines.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'IoU threshold for merging text lines.'),
-    },
-    ('textdetector', 'ctbd', 'slice_merge_iou', 'display_name'): {
-        "source": 'Slice Merge IoU', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Merge IoU'),
-    },
-    ('textdetector', 'ctbd', 'slice_merge_y_dist', 'description'): {
-        "source": 'Max relative Y-distance for merging text lines.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Max relative Y-distance for merging text lines.'),
-    },
-    ('textdetector', 'ctbd', 'slice_merge_y_dist', 'display_name'): {
-        "source": 'Slice Merge Y Distance', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Merge Y Distance'),
-    },
-    ('textdetector', 'ctbd', 'slice_min_height_ratio', 'description'): {
-        "source": 'Minimum height ratio for the last slice.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Minimum height ratio for the last slice.'),
-    },
-    ('textdetector', 'ctbd', 'slice_min_height_ratio', 'display_name'): {
-        "source": 'Slice Min Height Ratio', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Min Height Ratio'),
-    },
-    ('textdetector', 'ctbd', 'slice_overlap_ratio', 'description'): {
-        "source": 'Slice overlap ratio (0.0-1.0).', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice overlap ratio (0.0-1.0).'),
-    },
-    ('textdetector', 'ctbd', 'slice_overlap_ratio', 'display_name'): {
-        "source": 'Slice Overlap Ratio', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Overlap Ratio'),
-    },
-    ('textdetector', 'ctbd', 'slice_target_ratio', 'description'): {
-        "source": 'Target H/W ratio for slices.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Target H/W ratio for slices.'),
-    },
-    ('textdetector', 'ctbd', 'slice_target_ratio', 'display_name'): {
-        "source": 'Slice Target Ratio', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Target Ratio'),
-    },
-    ('textdetector', 'ctbd', 'slice_threshold_ratio', 'description'): {
-        "source": 'H/W ratio to trigger image slicing.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'H/W ratio to trigger image slicing.'),
-    },
-    ('textdetector', 'ctbd', 'slice_threshold_ratio', 'display_name'): {
-        "source": 'Slice Threshold Ratio', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Slice Threshold Ratio'),
-    },
-    ('textdetector', 'ctbd', 'text_region_filter', 'description'): {
-        "source": 'Keep all text, only text inside speech bubbles, or only text outside speech bubbles.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Keep all text, only text inside speech bubbles, or only text outside speech bubbles.'),
-    },
-    ('textdetector', 'ctbd', 'text_region_filter', 'display_name'): {
-        "source": 'Text Region Filter', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Text Region Filter'),
     },
     ('textdetector', 'ctd', '', 'description'): {
         "source": 'ComicTextDetector', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'ComicTextDetector'),

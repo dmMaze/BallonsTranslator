@@ -206,6 +206,7 @@ El [traductor de Sugoi](https://sugoitranslator.com/) fue creado por [mingshiba]
  * Admite el uso de la detección de texto de [Starriver Cloud (Tuanzi Manga OCR)](https://cloud.stariver.org.cn/). Es necesario rellenar el nombre de usuario y la contraseña, y el inicio de sesión automático se realizará cada vez que se inicie el programa.
    * Para obtener instrucciones detalladas, consulte el [Manual de TuanziOCR](../doc/Manual_TuanziOCR_ES.md).
  * Los modelos `YSGDetector` fueron entrenados por [lhj5426](https://github.com/lhj5426). Estos modelos filtran las onomatopeyas en CGs/Manga. Descarga los checkpoints desde [YSGYoloDetector](https://huggingface.co/YSGforMTL/YSGYoloDetector) y colócalos en la carpeta `data/models`.
+ * `koharu-layout-highres` usa [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) y se recomienda para el manga japonés convencional. Activa «Diseño automático» en Ajustes → Composición tipográfica.
 
 
 ## OCR

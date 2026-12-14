@@ -1,4 +1,6 @@
+import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -84,6 +86,25 @@ class FakeManager:
 
 
 class ModuleRunErrorTest(unittest.TestCase):
+
+    def test_inpaint_retry_propagates_errors_and_restores_device_after_fallback(self) -> None:
+        from ballontranslator.modules.inpaint.base import InpainterBase
+
+        model = InpainterBase()
+        model.params = {'device': {'value': 'cuda'}}
+        image = np.zeros((8, 8, 3), np.uint8)
+        mask = np.ones((8, 8), np.uint8)
+        torch = SimpleNamespace(cuda=SimpleNamespace(OutOfMemoryError=MemoryError))
+        for failures, devices in [
+            ([MemoryError(), ValueError('failed edit')], []),
+            ([MemoryError(), MemoryError(), ValueError('failed edit')], ['cpu', 'cuda']),
+        ]:
+            with self.subTest(devices=devices), patch.dict(sys.modules, torch=torch), \
+                    patch('ballontranslator.modules.inpaint.base.soft_empty_cache'), \
+                    patch.object(model, '_inpaint', side_effect=failures), patch.object(model, 'moveToDevice') as move:
+                with self.assertRaisesRegex(ValueError, 'failed edit'):
+                    model.inpaint(image, mask)
+                self.assertEqual([call.args[0] for call in move.call_args_list], devices)
 
     def test_ocr_postprocesses_new_text_only_after_success(self):
         ocr = SuccessfulOCR()

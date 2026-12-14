@@ -7,7 +7,7 @@ CT_MODEL_PATH = 'data/models/m2m100-1.2B-ctranslate2'
 @register_translator('m2m100')
 class M2M100Translator(BaseTranslator):
 
-    dependencies = ['ctranslate2', 'sentencepiece', 'transformers==4.57.6']
+    dependencies = ['ctranslate2', 'sentencepiece', 'transformers>=4.57.6,<6']
 
     concate_text = False
     _load_model_keys = {'translator', 'tokenizer'}
@@ -21,7 +21,6 @@ class M2M100Translator(BaseTranslator):
             'config.json',
             'model.bin',
             'sentencepiece.bpe.model',
-            'special_tokens_map.json',
             'shared_vocabulary.json',
             'vocab.json',
         ],
@@ -29,7 +28,7 @@ class M2M100Translator(BaseTranslator):
             None,
             '1d5ddc1a1049de15acba4f985e23b64d3795b3c435e9b2f80031df93cb893aa5',
             'd8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a',
-            None, None, None
+            None, None
         ],
         'save_dir': CT_MODEL_PATH,
         'concatenate_url_filename': 1,

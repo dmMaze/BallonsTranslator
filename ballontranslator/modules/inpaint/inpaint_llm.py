@@ -71,6 +71,7 @@ class LLMInpaint(LLMImageRequester, InpainterBase):
         'demo'
     """
 
+    promptable_inpainter = True
     dependencies = ['httpx[socks,brotli]']
 
     params: Dict = {
