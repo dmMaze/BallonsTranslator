@@ -158,8 +158,7 @@ checked. The saved margin also applies to manual bubble wrapping. It ranges from
 The four-pixel minimum applies even at 0. Changing the setting reflows constrained
 text at its current font size.
 
-**Typesetting → Consistent dialogue size** is off by default. With automatic
-font sizing, it caps larger dialogue at the upper median of successful fits on
+Automatic font sizing caps larger dialogue at the upper median of successful fits on
 the page, or within the selection for manual Auto Layout. Active bubbles take
 precedence over free Koharu text. Sound effects, blank text, legacy layouts
 and failed fits do not contribute. Within a shared bubble, sources within 15%

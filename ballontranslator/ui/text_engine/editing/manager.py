@@ -529,7 +529,7 @@ class SceneTextManager(QObject):
     def populateSceneTextitems(self) -> None:
         """Create scene items for the project's already-selected current page."""
         self.hovering_transwidget = None
-        fit_page = self.auto_textlayout_flag and pcfg.consistent_dialogue_size and pcfg.let_fntsize_flag == 0
+        fit_page = self.auto_textlayout_flag and pcfg.let_fntsize_flag == 0
         prepared: list[TextBlkItem] = []
         fits: list[TextFit] = []
         for textblock in self.imgtrans_proj.current_block_list():
@@ -872,7 +872,7 @@ class SceneTextManager(QObject):
         if len(selected_blks) > 0:
             editors = [self.pairwidget_list[item.idx].e_trans for item in selected_blks]
             fits = {}
-            if pcfg.consistent_dialogue_size and pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
+            if pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
                 fits = {item: TextFit(item, auto_size=True) for item in selected_blks
                         if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip()}
                 limit_dialogue_sizes(list(fits.values()))

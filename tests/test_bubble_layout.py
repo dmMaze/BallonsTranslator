@@ -435,6 +435,46 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertFalse(np.any(cells[0] & cells[1]))
         np.testing.assert_array_equal(cells[0] | cells[1], mask != 0)
 
+    def test_shared_neck_search_is_bounded_and_discards_incomplete_splits(self) -> None:
+        # Nine lobes admit many equivalent cut orders. An extra source in
+        # the smooth end lobe cannot be isolated by any of those cuts.
+        mask = np.zeros((72, 462), np.uint8)
+        anchors = np.array([[x, 35.] for x in range(27, 450, 50)])
+        for x, _ in anchors.astype(int):
+            cv2.rectangle(mask, (x - 20, 5), (x + 20, 65), 1, -1)
+        cv2.rectangle(mask, (30, 29), (425, 41), 1, -1)
+
+        # Guard the amount of geometry work instead of timing the machine.
+        hull = cv2.convexHull
+        rankings = 0
+
+        def bounded_hull(points: np.ndarray) -> np.ndarray:
+            nonlocal rankings
+            rankings += 1
+            self.assertLess(rankings, 512, 'neck search kept retrying failed cuts')
+            return hull(points)
+
+        with patch.object(cv2, 'convexHull', bounded_hull):
+            coincident = partition_bubble(mask, mask.shape[::-1], np.vstack((anchors, anchors[0])))
+            self.assertEqual(rankings, 0)
+            np.testing.assert_array_equal(np.sum(coincident, axis=0), mask)
+            self.assertTrue(coincident[0][12, 27] and coincident[-1][56, 27])
+
+            sites = np.vstack((anchors, [14., 55.]))
+            cells = partition_bubble(mask, mask.shape[::-1], sites)
+            np.testing.assert_array_equal(np.sum(cells, axis=0), mask)
+            # No partly solved physical lobes may survive the fallback.
+            y, x = np.nonzero(mask)
+            points = np.column_stack((x, y)) + .5
+            nearest = np.linalg.norm(points[:, None] - sites, axis=2).argmin(axis=1)
+            np.testing.assert_array_equal(np.argmax(cells, axis=0)[y, x], nearest)
+
+            # The budget belongs to a single bubble. A complete split still
+            # uses the physical neck even with the sources shifted right.
+            complete = partition_bubble(mask, mask.shape[::-1], anchors + (13., 0.))
+            np.testing.assert_array_equal(np.sum(complete, axis=0), mask)
+            self.assertTrue(complete[1][35, 60])  # A bisector would cut at x=65.
+
     def test_both_modes_fit_preserve_paragraphs_and_repeat(self) -> None:
         for vertical, text in ((False, 'Hello 😀 cafe\u0301! This is a longer paragraph.\n\nKeep this paragraph too.'),
                                (True, 'これはテストです。新しい形の吹き出しに文章を配置します。')):

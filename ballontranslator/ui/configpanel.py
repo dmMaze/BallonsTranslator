@@ -1099,11 +1099,14 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         letter_case_layout.addStretch()
         typesettingConfigPanel.addBlockWidget(letter_case_row)
 
-        self.let_autolayout_checker, sublock = typesettingConfigPanel.addCheckBox(
+        self.let_autolayout_checker, _ = typesettingConfigPanel.addCheckBox(
             self.tr('Auto layout'),
             discription=self.tr(
                 'Fit translated text to balloon regions. Koharu blocks use saved bubble shapes; '
                 'automatic font sizing follows Pipeline Font Formatting.'
+            ) + '\n' + self.tr(
+                'With automatic font sizing, limit larger dialogue to the median size on the page '
+                'or in the selection. Similar text in a shared bubble uses one size that fits all its parts.'
             ),
         )
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
@@ -1126,18 +1129,6 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         margin_row = typesettingConfigPanel.addBlockWidget(self.bubble_margin_spin, margin_label)
         margin_row.setVisible(self.let_autolayout_checker.isChecked())
         self.let_autolayout_checker.toggled.connect(margin_row.setVisible)
-
-        self.consistent_dialogue_checker, size_row = typesettingConfigPanel.addCheckBox(
-            self.tr('Consistent dialogue size'),
-            discription=self.tr(
-                'With automatic font sizing, limit larger dialogue to the median size on the page '
-                'or in the selection. Similar text in a shared bubble uses one size that fits all its parts.'
-            ),
-        )
-        self.consistent_dialogue_checker.setChecked(pcfg.consistent_dialogue_size)
-        self.consistent_dialogue_checker.toggled.connect(self.on_consistent_dialogue_changed)
-        size_row.setVisible(self.let_autolayout_checker.isChecked())
-        self.let_autolayout_checker.toggled.connect(size_row.setVisible)
 
         self.let_textstyle_indep_checker, _ = typesettingConfigPanel.addCheckBox(self.tr('Independent text styles for each projects'))
         self.let_textstyle_indep_checker.stateChanged.connect(self.on_textstyle_indep_changed)
@@ -1700,9 +1691,6 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
     def on_autolayout_changed(self, enabled: bool) -> None:
         pcfg.let_autolayout_flag = enabled
 
-    def on_consistent_dialogue_changed(self, enabled: bool) -> None:
-        pcfg.consistent_dialogue_size = enabled
-
     def on_bubble_margin_changed(self, value: float) -> None:
         if pcfg.bubble_margin_ratio != value:
             pcfg.bubble_margin_ratio = value
@@ -1943,7 +1931,6 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         self.let_writing_mode_combox.setCurrentIndex(pcfg.let_writing_mode_flag)
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
         self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
-        self.consistent_dialogue_checker.setChecked(pcfg.consistent_dialogue_size)
         self.quick_insert_characters_edit.setText(pcfg.quick_insert_characters)
         self.let_letter_case_buttons[pcfg.let_letter_case].setChecked(True)
         self.compact_vertical_punctuation_checker.setChecked(

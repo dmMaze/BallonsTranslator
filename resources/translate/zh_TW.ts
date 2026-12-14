@@ -17,28 +17,28 @@
 <context>
     <name>AlignmentBtnGroup</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="147"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="146"/>
         <source>Left</source>
         <translation>左對齊</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="146"/>
         <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="147"/>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="148"/>
         <source>Center</source>
-        <translation type="unfinished">居中</translation>
+        <translation>置中</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="147"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="146"/>
         <source>Right</source>
         <translation>右對齊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="148"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="147"/>
         <source>Top</source>
         <translation>頂端對齊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="148"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="147"/>
         <source>Bottom</source>
         <translation>底端對齊</translation>
     </message>
@@ -46,42 +46,42 @@
 <context>
     <name>AlphaMaskCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3131"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3149"/>
         <source>Eraser</source>
         <translation>橡皮擦</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3154"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3172"/>
         <source>Mode</source>
         <translation>模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3163"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3181"/>
         <source>Erase</source>
         <translation>擦除</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3164"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3182"/>
         <source>Restore</source>
         <translation>重設</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3178"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3196"/>
         <source>Size</source>
         <translation>範圍</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3194"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3212"/>
         <source> px</source>
         <translation> px</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3216"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3234"/>
         <source>Alt+drag on the canvas to resize the brush.</source>
         <translation>按住 Alt 在畫布上拖動可調整筆刷大小。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3221"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3239"/>
         <source>Clear</source>
         <translation>清除</translation>
     </message>
@@ -188,7 +188,12 @@
 <context>
     <name>BubbleShapeControl</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="110"/>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="101"/>
+        <source>Drag to rotate text block</source>
+        <translation>拖曳以旋轉文字區塊</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="249"/>
         <source>Drag anchors or handles. Shift: constrain / select more anchors.
 Alt-drag an anchor: pull handles. Alt-drag a handle: move it independently.
 Double-click the curve to add an anchor; double-click an anchor to switch smooth/corner.
@@ -199,22 +204,22 @@ Delete: remove selected anchors. Escape: cancel the current drag.</source>
 Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="422"/>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="578"/>
         <source>Add anchor</source>
         <translation>添加錨點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="423"/>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="579"/>
         <source>Delete selected anchors</source>
         <translation>刪除選中的錨點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="424"/>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="580"/>
         <source>Make smooth</source>
         <translation>轉爲平滑點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="425"/>
+        <location filename="../../ballontranslator/ui/text_engine/bubble_control.py" line="581"/>
         <source>Make corner</source>
         <translation>轉爲角點</translation>
     </message>
@@ -236,77 +241,77 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>Canvas</name>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1729"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1727"/>
         <source>Copy</source>
         <translation>複製</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1731"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1729"/>
         <source>Paste</source>
         <translation>黏貼</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1733"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1731"/>
         <source>Delete</source>
         <translation>刪除</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1735"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1733"/>
         <source>Copy source text</source>
         <translation>複製原文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1737"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1735"/>
         <source>Paste source text</source>
         <translation>黏貼原文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1739"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1737"/>
         <source>Delete and Recover removed text</source>
         <translation>刪除並恢復被抹除文字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1744"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1742"/>
         <source>Apply font formatting</source>
         <translation>應用字體格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1745"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1743"/>
         <source>Auto layout</source>
         <translation>自動排版</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1746"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1744"/>
         <source>Reset Angle</source>
         <translation>角度復位</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1747"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1745"/>
         <source>Squeeze</source>
         <translation>收縮</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1749"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1747"/>
         <source>translate</source>
         <translation>翻譯</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1750"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1748"/>
         <source>OCR</source>
         <translation>OCR</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1751"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1749"/>
         <source>OCR and translate</source>
         <translation>OCR並翻譯</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1752"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1750"/>
         <source>OCR, translate and inpaint</source>
         <translation>OCR，翻譯並抹字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/canvas.py" line="1753"/>
+        <location filename="../../ballontranslator/ui/canvas.py" line="1751"/>
         <source>inpaint</source>
         <translation>抹字</translation>
     </message>
@@ -547,18 +552,18 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>ConfigPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="718"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1414"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="725"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1447"/>
         <source>Settings</source>
         <translation>設置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="731"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="738"/>
         <source>Modules</source>
         <translation>自動化模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="732"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="739"/>
         <source>General</source>
         <translation>常規</translation>
     </message>
@@ -579,284 +584,284 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation type="vanished">翻譯器</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="734"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="741"/>
         <source>Pipeline</source>
         <translation>自動化流程</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="735"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="742"/>
         <source>LLM Profile</source>
         <translation>LLM 配置卡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="736"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="743"/>
         <source>Application</source>
         <translation>應用</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="737"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="744"/>
         <source>Typesetting</source>
         <translation>嵌字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="738"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="745"/>
         <source>Spell Checker</source>
         <translation>拼寫檢查</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="760"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="767"/>
         <source>Torch</source>
         <translation>Torch</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="773"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="780"/>
         <source>Empty cache after RUN</source>
         <translation>RUN後清空快取</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="776"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="783"/>
         <source>Empty cache after RUN to save memory.</source>
         <translation>RUN後清空快取以節省記憶體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="781"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="788"/>
         <source>Auto install missing packages</source>
         <translation>自動下載缺失庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="788"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="795"/>
         <source>Install missing Python packages automatically when a selected module requires them.</source>
         <translation>自動安裝選中模組所需庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="802"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="809"/>
         <source>Prepare Selected Modules</source>
         <translation>預備所選模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="807"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="814"/>
         <source>Unload All Models</source>
         <translation>清空已載入的模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="814"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="821"/>
         <source>Keyword substitution for source text</source>
         <translation>替換原文關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="821"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="828"/>
         <source>Keyword substitution for machine translation source text</source>
         <translation>替換機翻前文本關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="830"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="837"/>
         <source>Keyword substitution for machine translation</source>
         <translation>替換機翻結果中的關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="874"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="881"/>
         <source>Reopen last project on startup</source>
         <translation>啟動時打開上次項目</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="877"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="884"/>
         <source>Check update on startup</source>
         <translation>啟動時檢查更新</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="880"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="887"/>
         <source>Enable</source>
         <translation>啟用</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="883"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="890"/>
         <source>Apply for source text</source>
         <translation>應用到源文本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="891"/>
         <location filename="../../ballontranslator/ui/configpanel.py" line="898"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="905"/>
         <source>Higher value, slower analysis</source>
         <translation>數值越大，分析越慢</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="897"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="904"/>
         <source>Edit Distance</source>
         <translation>編輯距離</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="912"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="919"/>
         <source>Dictionary Words...</source>
         <translation>字典</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="919"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="926"/>
         <source>Repository Dictionaries</source>
         <translation>Github 來源的字典</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="934"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="941"/>
         <source>External Dictionaries</source>
         <translation>外部字典</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="945"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="952"/>
         <source>Add Dictionary...</source>
         <translation>載入字典</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="948"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="955"/>
         <source>Remove Selected</source>
         <translation>刪除所選</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="849"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="856"/>
         <source>Current version: </source>
         <translation>當前版本: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="854"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1644"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="861"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1677"/>
         <source>Latest version: </source>
         <translation>最新版本: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="854"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="861"/>
         <source>Not checked</source>
         <translation>未檢查</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="863"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="870"/>
         <source>Check update</source>
         <translation>檢查更新</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="958"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1067"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1652"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1658"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1888"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1892"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="965"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1069"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1685"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1691"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1929"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1933"/>
         <source>None</source>
         <translation>無</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="961"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="968"/>
         <source>Huggingface Mirrors</source>
         <translation>Huggingface 鏡像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="968"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="975"/>
         <source>PyPI Mirrors</source>
         <translation>PyPI 鏡像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="974"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="981"/>
         <source>decide by program</source>
         <translation>由程序決定</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="975"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="982"/>
         <source>use global setting</source>
         <translation>使用全局設置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="988"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="995"/>
         <source>Pipeline Font Formatting</source>
         <translation>自動化流程字體格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="993"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1000"/>
         <source>Font Size</source>
         <translation>大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="997"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1004"/>
         <source>Stroke Size</source>
         <translation>輪廓大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1001"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1008"/>
         <source>Font Color</source>
         <translation>字體顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1004"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1011"/>
         <source>Stroke Color</source>
         <translation>輪廓顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1008"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1015"/>
         <source>Effect</source>
         <translation>特效</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1011"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1018"/>
         <source>Alignment</source>
         <translation>對齊方式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1015"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1022"/>
         <source>Writing-mode</source>
         <translation>書寫方向</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1018"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1025"/>
         <source>Keep existing</source>
         <translation>保留已有格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1018"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1025"/>
         <source>Always use global setting</source>
         <translation>總是使用全局設置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1018"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1025"/>
         <source>Font Family</source>
         <translation>字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1025"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1032"/>
         <source>Quick insert characters</source>
         <translation>快捷輸入字符</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1051"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1053"/>
         <source>Letter Case</source>
         <translation>大小寫轉換</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1059"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1061"/>
         <source>Choose how translated text letter case is adjusted after keyword substitution.</source>
         <translation>如何調整譯文中的字母大小寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1069"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1071"/>
         <source>Keep translated text letter case unchanged.</source>
         <translation>保持譯文中的字母大小寫不變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1072"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1074"/>
         <source>Capitalize</source>
         <translation>句首大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1075"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1077"/>
         <source>Lowercase translated text, then capitalize the first letter of each sentence.</source>
         <translation>先將譯文轉換爲小寫，再將每個句子的首字母大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1079"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1081"/>
         <source>Uppercase</source>
         <translation>全部大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1081"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1083"/>
         <source>Convert translated text to uppercase.</source>
         <translation>將譯文轉換爲大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1101"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1103"/>
         <source>Auto layout</source>
         <translation>自動排版</translation>
     </message>
@@ -869,215 +874,230 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation type="vanished">小寫轉大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1109"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>
         <source>Independent text styles for each projects</source>
         <translation>在每個項目下建立獨立的字體樣式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1112"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1145"/>
         <source>Show only custom fonts</source>
         <translation>只顯示 fonts 文件夾下的字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1032"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1039"/>
         <source>Hide Unused Fonts</source>
         <translation>隱藏不使用的字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="742"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="749"/>
         <source>Codex</source>
         <translation>Codex</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1035"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1042"/>
         <source>Font Exclusion</source>
         <translation>字體排除</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1103"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1105"/>
         <source>Fit translated text to balloon regions. Koharu blocks use saved bubble shapes; automatic font sizing follows Pipeline Font Formatting.</source>
         <translation>將譯文排入氣泡區域。Koharu 文本塊使用已保存的氣泡形狀；自動字號調整遵循“自動化流程字體格式”設置。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1123"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1112"/>
+        <source>Auto layout bubble margin</source>
+        <translation>自動排版氣泡邊距</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1117"/>
+        <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). The minimum margin is 4 pixels, even at 0.</source>
+        <translation>依字元大小的比例設定文字與氣泡邊緣的間距（0 到 1）。即使設為 0，仍會保留至少 4 像素的邊距。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
+        <source>With automatic font sizing, limit larger dialogue to the median size on the page or in the selection. Similar text in a shared bubble uses one size that fits all its parts.</source>
+        <translation>自動調整字級時，較大的對白字級會縮小至目前頁面或選取範圍內對白字級的中位數。同一氣泡內原文字級相近的各段對白，會統一使用能容納所有段落的字級。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1156"/>
         <source>Vertical Text Layout</source>
         <translation>豎排特性</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1132"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1165"/>
         <source>Compact punctuation spacing</source>
         <translation>緊湊標點間距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1167"/>
         <source>Remove extra spacing around punctuation in vertical text.</source>
         <translation>移除豎排文本中標點周圍的多餘間距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1162"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1195"/>
         <source>Automatic Tate-chu-yoko</source>
         <translation>自動縱中橫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1171"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1204"/>
         <source>Automatically combine matching character runs into one upright horizontal unit in vertical text.</source>
         <translation>自動將匹配的連續字符合併爲豎排文本中的一個橫排單元</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1178"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1211"/>
         <source>Apply</source>
         <translation>應用</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1203"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1236"/>
         <source>Maximum Run Length</source>
         <translation>最大連續字符數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1211"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1244"/>
         <source>Maximum number of consecutive matching characters to combine.</source>
         <translation>可合併的連續匹配字符的最大數量</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1235"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1268"/>
         <source>Numbers</source>
         <translation>數字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1243"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1276"/>
         <source>Include consecutive digits from 0 to 9 in automatic runs.</source>
         <translation>自動合併時包含連續的 0-9 數字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1253"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1286"/>
         <source>Letters</source>
         <translation>字母</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1261"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1294"/>
         <source>Include consecutive Latin letters from A to Z and a to z in automatic runs.</source>
         <translation>自動合併時包含連續的 A-Z 和 a-z 拉丁字母</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1280"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1313"/>
         <source>Additional Characters</source>
         <translation>其他字符</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1288"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1321"/>
         <source>Other characters that can participate in an automatic run.</source>
         <translation>可參與自動合併的其他字符</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1350"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1383"/>
         <source>Default</source>
-        <translation type="unfinished">默認</translation>
+        <translation>預設</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1354"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1387"/>
         <source>Font backend</source>
         <translation>字體後端</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1363"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1396"/>
         <source>Choose the Qt font engine. GDI supports tools such as NexusFont on Windows. Changes require a restart.</source>
         <translation>選擇 Qt 字體引擎。在 Windows 上，GDI 支持 NexusFont 等工具。更改後需重啓。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1366"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1399"/>
         <source>Restart to apply</source>
         <translation>重啓後生效</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1373"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1406"/>
         <source>Result image format</source>
         <translation>結果圖格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1379"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1412"/>
         <source>Quality</source>
         <translation>質量</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1384"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1417"/>
         <source>Intermediate image format</source>
         <translation>中間圖格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1421"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1422"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1454"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1455"/>
         <source>Close</source>
         <translation>關閉</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1442"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1475"/>
         <source>Installed ({version}, {device})</source>
         <translation>已安裝 ({version}, {device})</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1445"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1478"/>
         <source>Not installed</source>
         <translation>未安裝</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1448"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1481"/>
         <source>Reinstall Torch</source>
         <translation>重裝 PyTorch</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1448"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1481"/>
         <source>Install Torch</source>
         <translation>安裝 PyTorch</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1453"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1486"/>
         <source>Installing...</source>
         <translation>安裝中...</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1576"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1609"/>
         <source>Downloading dictionary...</source>
         <translation>下載字典...</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1576"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1609"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1594"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1595"/>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1843"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1627"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1628"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1884"/>
         <source> - Installed</source>
         <translation> - 已安裝</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1601"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1634"/>
         <source>Download Complete</source>
         <translation>安裝完畢</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1601"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1634"/>
         <source>Dictionary downloaded successfully!</source>
         <translation>下載成功</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1605"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1638"/>
         <source>Download Failed</source>
         <translation>下載失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1605"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1638"/>
         <source>Failed to download dictionary: </source>
         <translation>字典下載失敗: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1619"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1652"/>
         <source>Select Dictionary File</source>
         <translation>選擇詞典文件</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1621"/>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1654"/>
         <source>Dictionary files (*.txt *.dic)</source>
         <translation>字典文件 (*.txt *.dic)</translation>
     </message>
@@ -1191,33 +1211,33 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>DrawingPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="758"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="830"/>
         <source>Shift-click to draw a straight line. Ctrl+Shift-click constrains it horizontally or vertically.</source>
         <translation>按住 Shift 單擊繪製直線；按住 Ctrl+Shift 單擊繪製水平或垂直直線。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="761"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="833"/>
         <source>Hold Ctrl to accumulate brush strokes; release Ctrl to inpaint.</source>
         <translation>按住 Ctrl 累積筆畫，鬆開後執行修復。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="766"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="838"/>
         <source>Shape Fill: left-drag to fill, right-drag to erase</source>
         <translation>形狀填充：左鍵拖動填充，右鍵拖動擦除</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="767"/>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="1542"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="839"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="1624"/>
         <source>Shape Fill</source>
         <translation>形狀填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="798"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="873"/>
         <source>Mask Opacity</source>
         <translation>掩膜不透明度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="1542"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="1624"/>
         <source>Shape Erase</source>
         <translation>形狀擦除</translation>
     </message>
@@ -1229,7 +1249,7 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>EffectDeleteButton</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="208"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="209"/>
         <source>Delete</source>
         <translation>刪除</translation>
     </message>
@@ -1237,7 +1257,7 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>EffectMoveDownButton</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="234"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="235"/>
         <source>Move Down</source>
         <translation>下移</translation>
     </message>
@@ -1245,7 +1265,7 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>EffectMoveUpButton</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="221"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="222"/>
         <source>Move Up</source>
         <translation>上移</translation>
     </message>
@@ -1257,12 +1277,12 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="667"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="668"/>
         <source>Edit Gradient</source>
         <translation>編輯漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="669"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="670"/>
         <source>Choose Stroke Color</source>
         <translation>選擇描邊顏色</translation>
     </message>
@@ -1270,12 +1290,12 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>EffectVisibilityButton</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="265"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="266"/>
         <source>Hide</source>
         <translation>隱藏</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="268"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="269"/>
         <source>Show</source>
         <translation>顯示</translation>
     </message>
@@ -1283,87 +1303,87 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>EmphasisToolButton</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="185"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="184"/>
         <source>Emphasis Marks</source>
         <translation>着重號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="193"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="192"/>
         <source>Marks</source>
         <translation>符號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="200"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="199"/>
         <source>Filled Dot</source>
         <translation>實心圓點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="201"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="200"/>
         <source>Open Dot</source>
         <translation>空心小圓點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="202"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="201"/>
         <source>Filled Circle</source>
         <translation>實心圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="203"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="202"/>
         <source>Open Circle</source>
         <translation>空心圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="204"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="203"/>
         <source>Filled Double Circle</source>
         <translation>實心雙圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="205"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="204"/>
         <source>Open Double Circle</source>
         <translation>空心雙圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="206"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="205"/>
         <source>Filled Triangle</source>
         <translation>實心三角</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="207"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="206"/>
         <source>Open Triangle</source>
         <translation>空心三角</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="208"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="207"/>
         <source>Filled Sesame</source>
         <translation>實心芝麻點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="209"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="208"/>
         <source>Open Sesame</source>
         <translation>空心芝麻點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="219"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="218"/>
         <source>Position</source>
         <translation>位置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="226"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="225"/>
         <source>Over / Right</source>
         <translation>上方 / 右側</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="227"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="226"/>
         <source>Under / Right</source>
         <translation>下方 / 右側</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="228"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="227"/>
         <source>Over / Left</source>
         <translation>上方 / 左側</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="229"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="228"/>
         <source>Under / Left</source>
         <translation>下方 / 左側</translation>
     </message>
@@ -1384,7 +1404,7 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>FilterEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2167"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2168"/>
         <source>Missing Filter: {id}</source>
         <translation>缺失濾鏡：{id}</translation>
     </message>
@@ -1404,8 +1424,9 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 <context>
     <name>FloatingSuggestionLabel</name>
     <message>
+        <location filename="../../ballontranslator/ui/text_engine/editing/widgets.py" line="148"/>
         <source>Add</source>
-        <translation type="obsolete">添加</translation>
+        <translation>新增</translation>
     </message>
 </context>
 <context>
@@ -1476,68 +1497,73 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
 
 {fonts}</translation>
     </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="279"/>
+        <source>Legacy</source>
+        <translation>舊版</translation>
+    </message>
 </context>
 <context>
     <name>FontFormatPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="879"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="987"/>
         <source>Reload fonts</source>
         <translation>重載字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="872"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="980"/>
         <source>Font Family</source>
         <translation>字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="880"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="988"/>
         <source>Reload system fonts and fonts folder</source>
         <translation>重載字體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="885"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="993"/>
         <source>Font Weight</source>
         <translation>字重</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="891"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="999"/>
         <source>Font Size</source>
         <translation>大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="893"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1001"/>
         <source>Change font size</source>
         <translation>改變字體大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="902"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1010"/>
         <source>Change line spacing</source>
         <translation>修改行距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="915"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1023"/>
         <source>Change font color</source>
         <translation>改變文字顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="932"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1040"/>
         <source>Bubble constraint</source>
         <translation>氣泡約束</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="934"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1042"/>
         <source>Use and edit the bubble constraint. Turn off for rectangular wrapping.
 Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation>使用並編輯氣泡約束。關閉後按矩形區域換行。
 拖動錨點和控制柄；雙擊曲線添加錨點。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="940"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1048"/>
         <source>Combine the selected text into one upright vertical cell</source>
         <translation>將所選文本合併爲豎排中的一個橫排單元</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="953"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1061"/>
         <source>Standard Vertical Roman Alignment</source>
         <translation>標準垂直羅馬對齊方式</translation>
     </message>
@@ -1554,58 +1580,58 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="vanished">改變文字輪廓顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="964"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1072"/>
         <source>Change letter spacing</source>
         <translation>修改字元間距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1007"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1115"/>
         <source>Text Effect</source>
         <translation>文本特效</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1282"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1387"/>
         <source>Tate-chu-yoko cannot overlap Ruby.</source>
         <translation>縱中橫不能與註釋重疊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1285"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1390"/>
         <source>Unable to apply Tate-chu-yoko to this selection.</source>
         <translation>無法爲當前選區應用縱中橫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1318"/>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1326"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1423"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1431"/>
         <source>Select base text to apply Ruby.</source>
         <translation>請選擇要添加註釋的基文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1329"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1434"/>
         <source>Ruby text cannot be empty.</source>
         <translation>註釋文本不能爲空</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1332"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1437"/>
         <source>Mono Ruby needs one whitespace-separated reading per base grapheme.</source>
         <translation>單字註釋要求每個基文字符對應一個以空格分隔的讀音</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1335"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1440"/>
         <source>Ruby cannot partially overlap an existing container.</source>
         <translation>註釋範圍不能與現有註釋範圍部分重疊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1338"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1443"/>
         <source>Ruby cannot overlap Tate-chu-yoko.</source>
         <translation>註釋不能與縱中橫重疊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1341"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1446"/>
         <source>Ruby base text cannot contain paragraph or forced line breaks.</source>
         <translation>註釋基文不能包含段落或強制換行</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1347"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1452"/>
         <source>Unable to apply Ruby to this selection.</source>
         <translation>無法爲當前選區應用註釋</translation>
     </message>
@@ -1614,37 +1640,37 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="vanished">角度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="979"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1087"/>
         <source>Global Font Format</source>
         <translation>全局字體格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="989"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1097"/>
         <source>Advanced Text Format</source>
         <translation>進階字體格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1015"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1123"/>
         <source>Text Transform</source>
         <translation>文本變形</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1033"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1141"/>
         <source>Unfold</source>
         <translation>展開</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1033"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1141"/>
         <source>Fold</source>
         <translation>摺疊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1034"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1142"/>
         <source>Source</source>
         <translation>原文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1035"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="1143"/>
         <source>Translation</source>
         <translation>譯文</translation>
     </message>
@@ -1739,12 +1765,12 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>FontSizeDragLabel</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="510"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="509"/>
         <source>Drag to resize text</source>
         <translation>拖拽縮放文字大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="511"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="510"/>
         <source>Resize text</source>
         <translation>縮放文字</translation>
     </message>
@@ -1752,47 +1778,47 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>FontWeightComboBox</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="571"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="570"/>
         <source>Thin</source>
         <translation>瘦體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="572"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="571"/>
         <source>Extra Light</source>
         <translation>超細</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="573"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="572"/>
         <source>Light</source>
         <translation>細體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="574"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="573"/>
         <source>Normal</source>
         <translation>常規</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="575"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="574"/>
         <source>Medium</source>
         <translation>中等</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="576"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="575"/>
         <source>Demi Bold</source>
         <translation>半粗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="577"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="576"/>
         <source>Bold</source>
         <translation>粗體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="578"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="577"/>
         <source>Extra Bold</source>
         <translation>中黑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="579"/>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="578"/>
         <source>Black</source>
         <translation>黑體</translation>
     </message>
@@ -1896,7 +1922,7 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>GlowEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1523"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1524"/>
         <source>Glow</source>
         <translation>發光</translation>
     </message>
@@ -1913,78 +1939,78 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1554"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1555"/>
         <source>Glow Type</source>
         <translation>發光類型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1555"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1556"/>
         <source>Outer</source>
         <translation>外發光</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1556"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1557"/>
         <source>Inner</source>
         <translation>內發光</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1572"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1573"/>
         <source>Opacity</source>
         <translation>不透明度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1576"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1577"/>
         <source>Size</source>
         <translation>範圍</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1580"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1688"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1581"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1689"/>
         <source>Spread</source>
         <translation>擴展</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1584"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1585"/>
         <source>Glow Blend</source>
         <translation>發光混合模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1601"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1602"/>
         <source>Fill</source>
         <translation>填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1610"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1611"/>
         <source>Glow Fill</source>
         <translation>發光填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1611"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1612"/>
         <source>Solid</source>
         <translation>純色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1613"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1614"/>
         <source>Gradient</source>
         <translation>顏色漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1686"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1687"/>
         <source>Choke</source>
         <translation>阻塞</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1703"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1704"/>
         <source>Edit Glow Gradient</source>
         <translation>編輯發光漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1705"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1706"/>
         <source>Choose Glow Color</source>
         <translation>選擇發光顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1787"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1788"/>
         <source>Glow Color</source>
         <translation>發光顏色</translation>
     </message>
@@ -2034,18 +2060,18 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>ImageEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2681"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2729"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2699"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2747"/>
         <source>Image</source>
         <translation>圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2687"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2705"/>
         <source>Hidden while editing so the caret and selection match the text.</source>
         <translation>編輯文本時隱藏，以使文本光標和選區與文本保持一致。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2689"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2707"/>
         <source>Choose an image...</source>
         <translation>選擇圖像…</translation>
     </message>
@@ -2058,99 +2084,99 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="obsolete">下移</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2726"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2744"/>
         <source>Choose Image</source>
         <translation>選擇圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2736"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2754"/>
         <source>Image Placement</source>
         <translation>圖像層疊位置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2739"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2757"/>
         <source>In Front</source>
         <translation>前置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2742"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2760"/>
         <source>Draws the Image over everything rendered before it.</source>
         <translation>將圖像繪製在此前所有渲染內容的上方。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2746"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2764"/>
         <source>Behind</source>
         <translation>後置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2749"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2767"/>
         <source>Draws the Image behind everything rendered before it.</source>
         <translation>將圖像繪製在此前所有渲染內容的下方。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2764"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2782"/>
         <source>Placement</source>
         <translation>層疊位置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2776"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2833"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2991"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2794"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2851"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3009"/>
         <source>Generate</source>
         <translation>生成</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2781"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2799"/>
         <source>Image Generation Model</source>
         <translation>圖像生成模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2787"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2805"/>
         <source>Model</source>
         <translation>模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2795"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2813"/>
         <source>Image Generation Context</source>
         <translation>圖像生成參考圖</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2797"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2815"/>
         <source>Source</source>
         <translation>原圖</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2798"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2816"/>
         <source>Inpainted</source>
         <translation>修復圖</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2799"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2817"/>
         <source>Lettered</source>
         <translation>嵌字圖</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2800"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2818"/>
         <source>None</source>
         <translation>無</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2805"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2823"/>
         <source>Context</source>
         <translation>上下文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2810"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2828"/>
         <source>Describe the image to generate or edit</source>
         <translation>描述要生成或編輯的圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2813"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2831"/>
         <source>Image Generation Prompt</source>
         <translation>圖像生成提示詞</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2819"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2837"/>
         <source>Prompt</source>
         <translation>提示詞</translation>
     </message>
@@ -2159,57 +2185,57 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2887"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2905"/>
         <source>No Image Selected</source>
         <translation>未選擇圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2895"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2913"/>
         <source>Missing: {name}</source>
         <translation>缺失：{name}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2991"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3009"/>
         <source>Stop</source>
         <translation>停止</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3004"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3022"/>
         <source>Select exactly one text item to generate an Image.</source>
         <translation>請選擇一個文本項以生成圖像。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3007"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3025"/>
         <source>Select an available image generation model.</source>
         <translation>請選擇可用的圖像生成模型。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3010"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3028"/>
         <source>Another Image generation request is in progress.</source>
         <translation>另一個圖像生成請求正在進行中。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3014"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3032"/>
         <source>Waiting for the current image request to stop.</source>
         <translation>正在等待當前圖像請求停止。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3017"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3035"/>
         <source>Stop image generation</source>
         <translation>停止圖像生成</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3019"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3037"/>
         <source>Generate an image for this effect</source>
         <translation>爲此特效生成圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3022"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3040"/>
         <source>Stop Image Generation</source>
         <translation>停止圖像生成</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3024"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="3042"/>
         <source>Generate Image</source>
         <translation>生成圖像</translation>
     </message>
@@ -2217,62 +2243,62 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>ImageGeneration</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="103"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="134"/>
         <source>Image generation backend &quot;{backend}&quot; is unavailable.</source>
         <translation>圖像生成後端“{backend}”不可用。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="111"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="142"/>
         <source>Image generation profile &quot;{profile}&quot; is unavailable.</source>
         <translation>圖像生成配置“{profile}”不可用。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="118"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="149"/>
         <source>Select an image generation model first.</source>
         <translation>請先選擇圖像生成模型。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="161"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="192"/>
         <source>The selected image context is unavailable.</source>
         <translation>所選參考圖不可用。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="168"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="199"/>
         <source>The text item crop is not finite.</source>
         <translation>文本項裁剪區域的座標不是有限值。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="172"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="203"/>
         <source>The text item crop is empty.</source>
         <translation>文本項裁剪區域爲空。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="185"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="216"/>
         <source>The text item crop lies outside the current image.</source>
         <translation>文本項裁剪區域位於當前圖像之外。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="194"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="225"/>
         <source>The text item crop does not contain any pixels.</source>
         <translation>文本項裁剪區域不包含任何像素。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="210"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="241"/>
         <source>Unable to render the Lettered image context.</source>
         <translation>無法渲染嵌字參考圖。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="220"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="251"/>
         <source>The inpainted image context is not RGB(A).</source>
         <translation>修復參考圖不是 RGB(A) 圖像。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="245"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="276"/>
         <source>Unsupported image generation context.</source>
         <translation>不支持的圖像生成參考圖類型。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="269"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/image_generation.py" line="300"/>
         <source>Image generation returned an invalid RGB(A) image.</source>
         <translation>圖像生成返回了無效的 RGB(A) 圖像。</translation>
     </message>
@@ -2280,39 +2306,53 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>ImageGenerationModelSelector</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2495"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2501"/>
         <source>Unavailable: {backend}</source>
         <translation>不可用：{backend}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2499"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2505"/>
         <source>Missing: {profile}</source>
         <translation>缺失：{profile}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2507"/>
         <source>No Models</source>
-        <translation>無可用模型</translation>
+        <translation type="vanished">無可用模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2529"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2499"/>
+        <source>Missing: {name}</source>
+        <translation>找不到：{name}</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2513"/>
+        <source>Select a model</source>
+        <translation>選擇模型</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2535"/>
         <source>LLM</source>
         <translation>LLM</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2533"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2539"/>
         <source>No image profiles</source>
         <translation>未找到可用的圖像配置卡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2549"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2554"/>
         <source>Image Model</source>
         <translation>圖像模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2571"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2576"/>
         <source>No image models</source>
         <translation>無可用圖像模型</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2583"/>
+        <source>Inpainter</source>
+        <translation>修復工具</translation>
     </message>
 </context>
 <context>
@@ -2320,7 +2360,7 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
     <message>
         <location filename="../../ballontranslator/ui/io_thread.py" line="63"/>
         <source>Saving image...</source>
-        <translation type="unfinished">保存中...</translation>
+        <translation>正在儲存影像...</translation>
     </message>
 </context>
 <context>
@@ -2360,49 +2400,49 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>ImgtransThread</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="844"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="880"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="899"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="874"/>
         <location filename="../../ballontranslator/ui/module_manager.py" line="910"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="958"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="973"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1033"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1210"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1268"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1282"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="929"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="940"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="988"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1003"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1074"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1254"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1312"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1326"/>
         <source>Page</source>
         <translation>單頁</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="877"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="896"/>
         <location filename="../../ballontranslator/ui/module_manager.py" line="907"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="926"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="937"/>
         <source>Translation Failed.</source>
         <translation>翻譯失敗.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="955"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="970"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1207"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1221"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="985"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1000"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1251"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1265"/>
         <source>OCR Failed.</source>
         <translation>OCR失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1127"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1170"/>
         <source>Text Detection Failed.</source>
         <translation>翻譯失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1030"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1265"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1279"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1071"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1309"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1323"/>
         <source>Inpainting Failed.</source>
         <translation>修復失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1345"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1354"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1389"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1398"/>
         <source>Image translation failed.</source>
         <translation>翻譯失敗.</translation>
     </message>
@@ -2475,57 +2515,57 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>InpaintPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="298"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="368"/>
         <source>Thickness</source>
         <translation>大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="302"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="372"/>
         <source>Tool Type</source>
         <translation>工具類型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="305"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="375"/>
         <source>Circle Brush</source>
         <translation>圓形畫筆</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="306"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="376"/>
         <source>Rectangle Brush</source>
         <translation>矩形畫筆</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="307"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="377"/>
         <source>Magic Wand</source>
         <translation>魔棒</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="318"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="388"/>
         <source>Selection Mode</source>
         <translation>選區模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="321"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="391"/>
         <source>Selection</source>
         <translation>選區</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="322"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="392"/>
         <source>Selection Interior</source>
         <translation>選區內部</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="323"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="393"/>
         <source>Selection + Interior</source>
         <translation>選區 + 內部</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="330"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="400"/>
         <source>Tolerance</source>
         <translation>容差</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="338"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="408"/>
         <source>Range</source>
         <translation>範圍</translation>
     </message>
@@ -2568,8 +2608,8 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>InpaintThread</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="465"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="475"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="495"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="505"/>
         <source>Inpainting Failed.</source>
         <translation>修復失敗.</translation>
     </message>
@@ -2577,24 +2617,29 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>InpainterSelectorRow</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="235"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="300"/>
         <source>Prompt override</source>
         <translation>提示詞覆寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="238"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="329"/>
         <source>Leave blank to use the selected profile’s inpainting prompt.</source>
         <translation>留空以使用所選設定的影像修復提示詞。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="206"/>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="216"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="330"/>
+        <source>Leave blank to use the inpainter’s default prompt.</source>
+        <translation>留空即可使用修復工具的預設提示詞。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="271"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="281"/>
         <source>Inpainter</source>
         <translation>修復工具</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="226"/>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="227"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="291"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="292"/>
         <source>Config</source>
         <translation>設置</translation>
     </message>
@@ -2849,23 +2894,23 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="224"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="222"/>
         <location filename="../../ballontranslator/ui/mainwindow.py" line="689"/>
         <source>Updating: </source>
         <translation>更新中: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="347"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="346"/>
         <source>Keyword substitution for source text</source>
         <translation>替換原文關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="351"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="350"/>
         <source>Keyword substitution for machine translation source text</source>
         <translation>替換機翻前文本關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="355"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="354"/>
         <source>Keyword substitution for machine translation</source>
         <translation>替換機翻結果中的關鍵字</translation>
     </message>
@@ -2956,184 +3001,184 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation>保存項目文件失敗。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2139"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2125"/>
         <source>unsaved</source>
         <translation>未保存</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2139"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2125"/>
         <source>saved</source>
         <translation>已保存</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2210"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2196"/>
         <source>Saving image...</source>
         <translation>保存中...</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2395"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2381"/>
         <source>Import Text Styles</source>
         <translation>導入字體樣式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2409"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2395"/>
         <source>Save Text Styles</source>
         <translation>導出字體樣式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2452"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2438"/>
         <source>Text file exported to </source>
         <translation>文本文件已導出到</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2454"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2440"/>
         <source>Failed to export as TEXT file</source>
         <translation>文本文件導出失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2460"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2446"/>
         <source>Import *.md/*.txt</source>
         <translation>導入*.md/*.txt</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2475"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2461"/>
         <source>Translation imported and matched successfully.</source>
         <translation>譯文已導入且匹配成功</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2477"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2463"/>
         <source>Imported txt file not fully matched with current project, please make sure source txt file structured like results from &quot;export TXT/markdown&quot;</source>
         <translation>導入文件當前項目沒能完全匹配，請確保導入檔案格式和導出文件一致</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2479"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2465"/>
         <source>Missing pages: </source>
         <translation>缺失頁: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2482"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2468"/>
         <source>Unexpected pages: </source>
         <translation>額外頁: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2485"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2471"/>
         <source>Unmatched pages: </source>
         <translation>未匹配頁: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2496"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2482"/>
         <source>Failed to import translation from </source>
         <translation>從目標文件導入失敗 </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2518"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2504"/>
         <source>Export to </source>
         <translation>導出至 </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2552"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2538"/>
         <source>Failed to copy source text</source>
         <translation>原文複製失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2647"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2633"/>
         <source>API key required</source>
         <translation>需要 API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2648"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2634"/>
         <source>The selected LLM profile requires an API key.</source>
         <translation>選中的配置卡需要 API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2650"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2636"/>
         <source>Fill the API key before running this LLM task for: {profile_name}</source>
         <translation>運行任務前請為配置卡 {profile_name} 填入 API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2652"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2638"/>
         <source>Fill API Key</source>
         <translation>填入 API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2673"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2659"/>
         <source>Model required</source>
         <translation>配置卡的模型不能為空</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2674"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2660"/>
         <source>Vision model required</source>
         <translation>配置卡的視覺模型不能為空</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2675"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2661"/>
         <source>Image model required</source>
         <translation>配置卡的圖像模型不能為空</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2678"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2664"/>
         <source>model</source>
         <translation>模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2679"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2665"/>
         <source>vision model</source>
         <translation>視覺模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2680"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2666"/>
         <source>image model</source>
         <translation>圖像模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2684"/>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2734"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2670"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2720"/>
         <source>LLM Profile</source>
         <translation>LLM 配置卡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2689"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2675"/>
         <source>The selected LLM profile requires a {field_name}.</source>
         <translation>所選配置卡需要 {field_name}.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2692"/>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2742"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2678"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2728"/>
         <source>Fill the {field_name} before running this LLM task for: {profile_name}</source>
         <translation>運行前請為配置 {profile_name} 填入 {field_name}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2697"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2683"/>
         <source>Fill Model</source>
         <translation>填入模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2725"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2711"/>
         <source>Base URL required</source>
         <translation>基礎 URL 是必填項</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2726"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2712"/>
         <source>Image base URL required</source>
         <translation>基礎圖像 URL 是必填項</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2729"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2715"/>
         <source>base URL</source>
         <translation>基礎 URL</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2730"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2716"/>
         <source>image base URL</source>
         <translation>圖像基礎 URL</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2739"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2725"/>
         <source>The selected LLM profile requires this field: {field_name}.</source>
         <translation>所選配置卡 {field_name} 不能為空</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2747"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2733"/>
         <source>Fill URL</source>
         <translation>填入 URL</translation>
     </message>
@@ -3142,14 +3187,14 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
         <translation type="vanished">替換OCR文本中的關鍵字</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2405"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2391"/>
         <source>Failed to load from {p}</source>
-        <translation>無法導入{p}</translation>
+        <translation>無法從 {p} 載入</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="2426"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="2412"/>
         <source>Failed save to {savep}</source>
-        <translation>無法保存到{savep}</translation>
+        <translation>無法儲存至 {savep}</translation>
     </message>
     <message>
         <source>Are you sure to run image translation again?
@@ -3220,105 +3265,105 @@ All existing translation results will be cleared!</source>
 <context>
     <name>ModuleManager</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="2380"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2444"/>
         <source>The drawing LLM profile is unavailable. Select a profile in the drawing panel.</source>
         <translation>繪圖工具所選的 LLM 設定不可用，請在繪圖面板中重新選擇。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1446"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1787"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1490"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1831"/>
         <source>Preparing module: </source>
         <translation>準備模組: </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1671"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1970"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1715"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2014"/>
         <source>Missing packages</source>
         <translation>缺失庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1673"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1717"/>
         <source>Selected modules require missing package(s):
 {modules}</source>
         <translation>選中模組缺失庫: {modules}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1677"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1977"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1721"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2021"/>
         <source>Install the missing package(s) now?</source>
         <translation>安裝缺失庫?</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1679"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1979"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1723"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2023"/>
         <source>Install</source>
         <translation>安裝</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1680"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1980"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1724"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2024"/>
         <source>Not Now</source>
         <translation>跳過</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1681"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1981"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1725"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2025"/>
         <source>Install all missing packages and don&apos;t show again</source>
         <translation>安裝缺失庫且不再提示</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1743"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1787"/>
         <source>Installing packages: </source>
         <translation>安裝庫 : </translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1747"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1791"/>
         <source>Installing...</source>
         <translation>安裝中...</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1774"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1818"/>
         <source>Failed to install packages</source>
         <translation>庫安裝失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1829"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1873"/>
         <source>Downloading package</source>
         <translation>下載庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1839"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1883"/>
         <source>{speed}/s</source>
         <translation>{speed}/秒</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1842"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="1886"/>
         <source>ETA {eta}</source>
         <translation>預計剩餘 {eta}</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="1972"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2016"/>
         <source>Module &quot;{module}&quot; requires missing package(s):
 {packages}</source>
         <translation>&quot;{module}&quot; 確實依賴包:</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="2002"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2046"/>
         <source>Failed to set module </source>
         <translation>模組啟用失敗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="2060"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2111"/>
         <source>Module preparation is already running.</source>
         <translation>模組預備正在進行中</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="2064"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2115"/>
         <source>Selected modules are ready.</source>
         <translation>所選模組已就緒</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="2382"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="2446"/>
         <source>Inpainting Failed.</source>
         <translation>圖像修復失敗。</translation>
     </message>
@@ -3344,8 +3389,8 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="14"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="101"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="677"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="125"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="575"/>
         <source>Delay</source>
         <translation>延遲</translation>
     </message>
@@ -3365,8 +3410,8 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="26"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="107"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="683"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="131"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="581"/>
         <source>Max Requests Per Minute</source>
         <translation>每分鐘最大請求數</translation>
     </message>
@@ -3382,15 +3427,15 @@ All existing translation results will be cleared!</source>
         <translation>最大解析度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="110"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="686"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="134"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="584"/>
         <source>Proxy address used for LLM requests.</source>
         <translation>用於 LLM 請求的代理位址。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="38"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="113"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="689"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="137"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="587"/>
         <source>Proxy</source>
         <translation>代理</translation>
     </message>
@@ -3405,28 +3450,28 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="47"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="116"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="140"/>
         <source>Retries for API failures.</source>
         <translation>API 失敗時的重試次數。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="50"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="119"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="695"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="143"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="593"/>
         <source>Retry Attempts</source>
         <translation>重試次數</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="53"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="122"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="698"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="146"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="596"/>
         <source>Delay between retries in seconds.</source>
         <translation>重試延遲（秒）</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="56"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="125"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="701"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="149"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="599"/>
         <source>Retry Timeout</source>
         <translation>重試超時</translation>
     </message>
@@ -3440,18 +3485,17 @@ All existing translation results will be cleared!</source>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="68"/>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="80"/>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="89"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="128"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="218"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="230"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="251"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="260"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="269"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="275"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="350"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="446"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="470"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="746"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="782"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="95"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="152"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="242"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="263"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="272"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="281"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="287"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="344"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="368"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="644"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="680"/>
         <source>device</source>
         <translation>設備</translation>
     </message>
@@ -3478,156 +3522,156 @@ All existing translation results will be cleared!</source>
         <translation>精度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="95"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="119"/>
         <source>OCR using the selected vision-capable LLM profile.</source>
         <translation>使用所選視覺大模型配置卡進行 OCR。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="98"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="122"/>
         <source>Delay between LLM OCR requests in seconds.</source>
         <translation>重試延遲（秒）</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="104"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="128"/>
         <source>Global request limit for LLM OCR.</source>
         <translation>LLM OCR 的全局請求限制</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="131"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="155"/>
         <source>Max generation tokens</source>
         <translation>最大生成 Token 數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="134"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="236"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="158"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="248"/>
         <source>Max New Tokens</source>
         <translation>最大新 Token 數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="137"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="161"/>
         <source>OCR using Google Lens Protobuf API (requests backend)</source>
         <translation>使用 Google Lens Protobuf API</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="140"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="188"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="635"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="641"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="656"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="668"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="704"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="752"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="755"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="779"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="164"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="212"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="533"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="539"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="554"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="566"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="602"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="650"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="653"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="677"/>
         <source>delay</source>
         <translation>延遲</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="143"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="167"/>
         <source>Handle newline characters in the final OCR string.</source>
         <translation>處理 OCR 結果的換行符</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="146"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="179"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="200"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="170"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="203"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="224"/>
         <source>Newline Handling</source>
         <translation>換行符處理</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="149"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="173"/>
         <source>Convert text to lowercase except first letter of sentences.</source>
         <translation>將文本轉換為小寫，但句子首字母除外</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="152"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="206"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="176"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="230"/>
         <source>No Uppercase</source>
         <translation>不強制轉大寫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="155"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="179"/>
         <source>Proxy (requests format: e.g., http://user:pass@host:port or {&quot;http&quot;: ..., &quot;https&quot;: ...})</source>
         <translation>代理 (requests 格式，例如 http://user:pass@host:port 或 {&quot;http&quot;: ..., &quot;https&quot;: ...})</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="158"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="212"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="182"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="236"/>
         <source>proxy</source>
         <translation>代理</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="161"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="185"/>
         <source>Target language code (e.g., &apos;ja&apos;, &apos;en&apos;, &apos;ru&apos;).</source>
         <translation>目標語言代碼（例如 &apos;ja&apos;, &apos;en&apos;, &apos;ru&apos;）。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="164"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="188"/>
         <source>Target Language</source>
         <translation>目標語言</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="167"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="191"/>
         <source>Google ScreenAI OCR engine. Automatically downloads files on module load.</source>
         <translation>Google ScreenAI OCR 引擎，載入模組時會自動下載所需文件</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="170"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="194"/>
         <source>Use the faster, lighter ScreenAI OCR model</source>
         <translation>使用更快的 ScreenAI OCR 模型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="173"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="197"/>
         <source>Light Mode</source>
         <translation>輕量模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="176"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="197"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="200"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="221"/>
         <source>Choose how to handle newline characters in OCR results</source>
         <translation>選擇如何處理 OCR 結果中的換行符</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="182"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="206"/>
         <source>OCR using Google Vision API</source>
         <translation>使用 Google Vision API 進行 OCR</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="185"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="650"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="749"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="209"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="548"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="647"/>
         <source>API Key</source>
         <translation>API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="191"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="215"/>
         <source>Language codes separated by commas (BCP-47)</source>
         <translation>以逗號分隔的語言代碼 (BCP-47)</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="194"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="218"/>
         <source>Language Hints</source>
         <translation>語言提示</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="203"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="227"/>
         <source>Convert text to lowercase except the first letter of each sentence</source>
         <translation>將文本轉換為小寫，但每個句子的首字母除外</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="209"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="233"/>
         <source>Proxy address (e.g., http(s)://user:password@host:port or socks4/5://user:password@host:port)</source>
         <translation>代理地址 (例如 http(s)://user:password@host:port 或 socks4/5://user:password@host:port)</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="254"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="263"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="266"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="275"/>
         <source>OCRMIT48px</source>
         <translation>OCRMIT48px</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="257"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="266"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="269"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="278"/>
         <source>Chunk Size</source>
         <translation>分塊大小</translation>
     </message>
@@ -3656,155 +3700,143 @@ All existing translation results will be cleared!</source>
         <translation type="vanished">可視化</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="272"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="284"/>
         <source>PP-OCRv6 ONNX recognition-only — crops text blocks then recognizes via ONNX Runtime</source>
         <translation>PP-OCRv6 ONNX 僅識別 — 裁剪文本塊後通過 ONNX Runtime 進行識別</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="278"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="290"/>
         <source>Recognition batch size (higher = faster, more VRAM)</source>
         <translation>識別批次大小（更大 = 更快，占用更多視訊記憶體）</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="281"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="293"/>
         <source>Recognition Batch Size</source>
         <translation>識別批次大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="284"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="296"/>
         <source>星河云(团子翻译器) OCR API</source>
         <translation>星河雲(糰子翻譯器) OCR API</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="287"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="506"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="299"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="404"/>
         <source>Password</source>
         <translation>密碼</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="290"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="509"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="302"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="407"/>
         <source>User</source>
         <translation>使用者名稱</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="293"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="512"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="305"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="410"/>
         <source>Detect Scale</source>
         <translation>檢測縮放比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="296"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="515"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="308"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="413"/>
         <source>Disable Skip Area</source>
         <translation>禁用跳過區域</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="299"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="521"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="311"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="419"/>
         <source>Filtrate</source>
         <translation>過濾</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="302"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="314"/>
         <source>是否强制扩展图片像素，会导致识别速度下降</source>
         <translation>是否強制擴展圖片像素，會導致識別速度下降</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="305"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="536"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="317"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="434"/>
         <source>Force Expand</source>
         <translation>強制擴展</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="308"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="539"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="320"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="437"/>
         <source>Low Accuracy Mode</source>
         <translation>低精度模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="311"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="542"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="323"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="440"/>
         <source>Merge Threshold</source>
         <translation>合併閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="314"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="545"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="326"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="443"/>
         <source>Refine</source>
         <translation>最佳化</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="317"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="548"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="329"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="446"/>
         <source>删除旧 Token 并重新申请</source>
         <translation>刪除舊 Token 並重新申請</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="320"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="551"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="332"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="449"/>
         <source>更新 Token</source>
         <translation>更新 Token</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="323"/>
         <source>RT-DETR-V2 (ogkalu/comic-text-and-bubble-detector) for text/bubble detection.</source>
-        <translation>RT-DETR-V2 (ogkalu/comic-text-and-bubble-detector) 用於文本/氣泡檢測。</translation>
+        <translation type="vanished">RT-DETR-V2 (ogkalu/comic-text-and-bubble-detector) 用於文本/氣泡檢測。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="326"/>
         <source>Minimum detection score (0.0-1.0).</source>
-        <translation>範圍 0.0 - 1.0</translation>
+        <translation type="vanished">範圍 0.0 - 1.0</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="329"/>
         <source>Confidence Threshold</source>
-        <translation>置信度閾值</translation>
+        <translation type="vanished">置信度閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="332"/>
         <source>Area ratio threshold to trigger removal of contained boxes (0.0-1.0).</source>
-        <translation>觸發移除被包含框的面積比例閾值 (0.0 - 1.0)。</translation>
+        <translation type="vanished">觸發移除被包含框的面積比例閾值 (0.0 - 1.0)。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="335"/>
         <source>Containment Threshold</source>
-        <translation>包含閾值</translation>
+        <translation type="vanished">包含閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="338"/>
         <source>Detect speech bubbles.</source>
-        <translation>檢測對話氣泡</translation>
+        <translation type="vanished">檢測對話氣泡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="341"/>
         <source>Detect Bubbles</source>
-        <translation>檢測氣泡</translation>
+        <translation type="vanished">檢測氣泡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="344"/>
         <source>Detect text blocks.</source>
-        <translation>檢測文本塊</translation>
+        <translation type="vanished">檢測文本塊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="347"/>
         <source>Detect Text</source>
-        <translation>檢測文本</translation>
+        <translation type="vanished">檢測文本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="431"/>
         <source>Keep all text, only text inside speech bubbles, or only text outside speech bubbles.</source>
-        <translation>保留全部文本、僅保留對話氣泡內文本，或僅保留對話氣泡外文本。</translation>
+        <translation type="vanished">保留全部文本、僅保留對話氣泡內文本，或僅保留對話氣泡外文本。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="434"/>
         <source>Text Region Filter</source>
-        <translation>文本區域篩選</translation>
+        <translation type="vanished">文本區域篩選</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="353"/>
         <source>Dilation kernel size (px) for the inpaint mask. Merges text fragments.</source>
-        <translation>用於修復掩膜的膨脹核大小，用於合併文本碎塊</translation>
+        <translation type="vanished">用於修復掩膜的膨脹核大小，用於合併文本碎塊</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="11"/>
@@ -3827,550 +3859,557 @@ All existing translation results will be cleared!</source>
         <translation>圖像請求的 HTTP 超時時間（秒）。設爲 0 可禁用超時。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="215"/>
         <source>Hayai OCR v2 crop recognition model.</source>
-        <translation>Hayai OCR v2</translation>
+        <translation type="vanished">Hayai OCR v2</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="221"/>
         <source>Maximum image patches. Use 256 for standard lines, or 384/512 for dense panels.</source>
-        <translation>圖像分塊數上限。普通文本行使用 256，密集面板使用 384/512。</translation>
+        <translation type="vanished">圖像分塊數上限。普通文本行使用 256，密集面板使用 384/512。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="224"/>
         <source>Max Num Patches</source>
-        <translation>最大圖像分塊數</translation>
+        <translation type="vanished">最大圖像分塊數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="227"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="239"/>
         <source>Reads text in English, Korean, Japanese, and Chinese.</source>
         <translation>支持識別英語、韓語、日語和中文。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="233"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="245"/>
         <source>Maximum output tokens per crop. Recommended: 128.</source>
         <translation>每張裁剪圖像的輸出 token 數上限。建議設爲 128。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="239"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="251"/>
         <source>256 is recommended. Use 384 or 512 for unusually dense multi-line blocks or tiny glyphs; larger budgets are slower.</source>
         <translation>建議設爲 256。多行文本特別密集或文字很小時可使用 384 或 512；數量上限越大，速度越慢。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="242"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="254"/>
         <source>Max Patches</source>
         <translation>圖像分塊數上限</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="245"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="257"/>
         <source>Enable CUDA graphs for faster decoding (recommended). Automatically ignored on non-CUDA devices.</source>
         <translation>啓用 CUDA Graphs 以加快解碼（推薦）。非 CUDA 設備會自動忽略此設置。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="248"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="260"/>
         <source>Use CUDA Graphs</source>
         <translation>使用 CUDA Graphs</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="356"/>
         <source>Inpaint Mask Dilate</source>
-        <translation>掩膜膨脹尺寸</translation>
+        <translation type="vanished">掩膜膨脹尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="359"/>
         <source>Method to unify fragments into one mask: &apos;none&apos;, &apos;bounding rectangle&apos;, or &apos;convex hull&apos;.</source>
-        <translation>文本碎塊的合併方式</translation>
+        <translation type="vanished">文本碎塊的合併方式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="362"/>
         <source>Mask Unification Method</source>
-        <translation>掩膜合併方法</translation>
+        <translation type="vanished">掩膜合併方法</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="365"/>
         <source>Merge near-identical duplicate boxes of the same category.</source>
-        <translation>合併同一類別的高重疊框</translation>
+        <translation type="vanished">合併同一類別的高重疊框</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="368"/>
         <source>Merge Duplicates</source>
-        <translation>合併重疊框</translation>
+        <translation type="vanished">合併重疊框</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="371"/>
         <source>IoU threshold for merging duplicates within the same class.</source>
-        <translation>合併 IoU 閾值</translation>
+        <translation type="vanished">合併 IoU 閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
         <source>Merge Duplicates IoU</source>
-        <translation>合併 IoU 閾值</translation>
+        <translation type="vanished">合併 IoU 閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
         <source>Remove text boxes that are largely contained within other larger text boxes.</source>
-        <translation>移除與大框高度重疊的小框</translation>
+        <translation type="vanished">移除與大框高度重疊的小框</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
         <source>Remove Contained Text</source>
-        <translation>移除被包含的文本</translation>
+        <translation type="vanished">移除被包含的文本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="383"/>
         <source>Containment threshold for merging boxes.</source>
-        <translation>合併框的包含閾值</translation>
+        <translation type="vanished">合併框的包含閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="386"/>
         <source>Slice Containment Threshold</source>
-        <translation>切片包含閾值</translation>
+        <translation type="vanished">切片包含閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="389"/>
         <source>IoU threshold for removing duplicate boxes.</source>
-        <translation>移除重疊框的 IoU 閾值</translation>
+        <translation type="vanished">移除重疊框的 IoU 閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="392"/>
         <source>Slice Duplicate IoU</source>
-        <translation>切片 IoU</translation>
+        <translation type="vanished">切片 IoU</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="395"/>
         <source>IoU threshold for merging text lines.</source>
-        <translation>合併文本行的 IoU 閾值</translation>
+        <translation type="vanished">合併文本行的 IoU 閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="398"/>
         <source>Slice Merge IoU</source>
-        <translation>切片合併 IoU</translation>
+        <translation type="vanished">切片合併 IoU</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="401"/>
         <source>Max relative Y-distance for merging text lines.</source>
-        <translation>文本行合併的行距限制</translation>
+        <translation type="vanished">文本行合併的行距限制</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="404"/>
         <source>Slice Merge Y Distance</source>
-        <translation>切片合併間隔限制</translation>
+        <translation type="vanished">切片合併間隔限制</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="407"/>
         <source>Minimum height ratio for the last slice.</source>
-        <translation>最後一個切片的最小高度比例</translation>
+        <translation type="vanished">最後一個切片的最小高度比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="410"/>
         <source>Slice Min Height Ratio</source>
-        <translation>切片最小高度比例</translation>
+        <translation type="vanished">切片最小高度比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="413"/>
         <source>Slice overlap ratio (0.0-1.0).</source>
-        <translation>切片重疊比例 (0.0 - 1.0)。</translation>
+        <translation type="vanished">切片重疊比例 (0.0 - 1.0)。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="416"/>
         <source>Slice Overlap Ratio</source>
-        <translation>切片重疊比例</translation>
+        <translation type="vanished">切片重疊比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="419"/>
         <source>Target H/W ratio for slices.</source>
-        <translation>切片的目標高寬比。</translation>
+        <translation type="vanished">切片的目標高寬比。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="422"/>
         <source>Slice Target Ratio</source>
-        <translation>切片目標高寬比</translation>
+        <translation type="vanished">切片目標高寬比</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="425"/>
         <source>H/W ratio to trigger image slicing.</source>
-        <translation>觸發圖像切片的高寬比閾值。</translation>
+        <translation type="vanished">觸發圖像切片的高寬比閾值。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="428"/>
         <source>Slice Threshold Ratio</source>
-        <translation>切片閾值比例</translation>
+        <translation type="vanished">切片閾值比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="437"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="335"/>
         <source>ComicTextDetector</source>
         <translation>ComicTextDetector</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="440"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="338"/>
         <source>Max split batch size</source>
         <translation>最大分批數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="443"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="341"/>
         <source>Detect Size</source>
         <translation>檢測尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="449"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="347"/>
         <source>font size max</source>
         <translation>最大字號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="452"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="350"/>
         <source>font size min</source>
         <translation>最小字號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="455"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="353"/>
         <source>font size multiplier</source>
         <translation>字號乘數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="458"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="356"/>
         <source>mask dilate size</source>
         <translation>掩膜膨脹尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="461"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="359"/>
         <source>Best suited to conventional manga, with limited training on Western comics and CG artwork.</source>
         <translation>更適合常規日漫，對歐美漫畫和 CG 插畫的訓練較少。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="464"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="362"/>
         <source>1152 by default. Larger sizes may recover small text but use more memory.</source>
         <translation>默認爲 1152。增大尺寸可能有助於檢出小字，但會佔用更多內存。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="467"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="365"/>
         <source>Detect size</source>
         <translation>檢測尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="473"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="371"/>
         <source>Scales the fallback size. Auto layout instead fits translated text to the flow area.</source>
         <translation>縮放備用字號。啓用自動排版後，會根據排版區域調整譯文字號。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="476"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
         <source>Font size multiplier</source>
         <translation>字號倍率</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="479"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
         <source>text: dialogue/captions. onomatopoeia: sound effects. Unchecked types add no blocks or cleanup masks.</source>
         <translation>text：對白／旁白。onomatopoeia：擬聲詞。未勾選的類型不會生成文本塊或清除掩碼。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="482"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
         <source>Types</source>
         <translation>類型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="485"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="383"/>
         <source>Default files download automatically. Custom weights need config.json in the same folder.</source>
         <translation>默認模型文件會自動下載。自定義權重需在同一文件夾中放置 config.json。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="488"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="386"/>
         <source>Model path</source>
         <translation>模型路徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="491"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="389"/>
         <source>Minimum sound-effect confidence, from 0 to 1.</source>
         <translation>擬聲詞檢測的最低置信度，範圍爲 0～1。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="494"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="392"/>
         <source>SFX threshold</source>
         <translation>擬聲詞閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="497"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="395"/>
         <source>Minimum text confidence, from 0 to 1.</source>
         <translation>文本檢測的最低置信度，範圍爲 0～1。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="500"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="398"/>
         <source>Text threshold</source>
         <translation>文本閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="503"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="401"/>
         <source>星河云(团子翻译器) OCR 文字检测器</source>
         <translation>星河雲(糰子翻譯器) OCR 文字檢測器</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="518"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="416"/>
         <source>Expand Ratio</source>
         <translation>擴展比例</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="524"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="422"/>
         <source>Font Size Max (set to -1 to disable)</source>
         <translation>最大字號 (設為 -1 禁用)</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="527"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="425"/>
         <source>Font Size Min (set to -1 to disable)</source>
         <translation>最小字號 (設為 -1 禁用)</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="530"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="428"/>
         <source>Font Size Multiplier</source>
         <translation>字號乘數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="533"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="431"/>
         <source>Font Size Offset</source>
         <translation>字號偏移</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="554"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="452"/>
         <source>YSG text boxes with CTD glyph masks. Lines missed by CTD keep their box masks; CTD inference failure falls back to YSG masks. Settings are independent of ysgyolo and ctd.</source>
         <translation>結合 YSG 文本框與 CTD 字形掩碼。CTD 漏檢的文本行保留框形掩碼；CTD 推理失敗時回退到 YSG 掩碼。設置獨立於 ysgyolo 和 ctd。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="557"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="596"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="455"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="494"/>
         <source>IoU阈值</source>
         <translation>IoU閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="560"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="599"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="458"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="497"/>
         <source>置信度阈值</source>
         <translation>置信度閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="563"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="461"/>
         <source>CTD Max split batch size</source>
         <translation>CTD 切分批次大小上限</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="566"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="464"/>
         <source>CTD input size on GPU; CPU uses the fixed 1024 ONNX model.</source>
         <translation>GPU 上的 CTD 輸入尺寸；CPU 使用固定尺寸爲 1024 的 ONNX 模型。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="569"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="467"/>
         <source>CTD Detect Size</source>
         <translation>CTD 檢測尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="602"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="500"/>
         <source>检测尺寸</source>
         <translation>檢測尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="572"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="605"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="470"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="503"/>
         <source>设备</source>
         <translation>設備</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="575"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="608"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="98"/>
+        <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
+        <translation>預設值取決於「低視訊記憶體模式」設定。使用 CUDA 時，設為 32 只會拆分輸入編碼器。設為更小的值還會拆分生成模型，以進一步節省視訊記憶體。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="101"/>
+        <source>GPU blocks</source>
+        <translation>GPU 上的模型區塊數</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="104"/>
+        <source>Offload pipeline components to CPU between stages to reduce GPU memory use.</source>
+        <translation>在各處理階段之間將流程元件移至 CPU，以減少視訊記憶體用量。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="107"/>
+        <source>Low VRAM Mode</source>
+        <translation>低視訊記憶體模式</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="110"/>
+        <source>prompt</source>
+        <translation>提示詞</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="113"/>
+        <source>Match text cleanup to a wider area of surrounding artwork.</source>
+        <translation>清除文字時，參考周圍更大範圍的畫面來比對色彩。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="116"/>
+        <source>Wide Color Correction</source>
+        <translation>大範圍色彩校正</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="473"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="506"/>
         <source>最大字号</source>
         <translation>最大字號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="578"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="611"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="476"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="509"/>
         <source>最小字号</source>
         <translation>最小字號</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="581"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="614"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="479"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="512"/>
         <source>字号乘数</source>
         <translation>字號乘數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="584"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="617"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="482"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="515"/>
         <source>标签</source>
         <translation>標籤</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="587"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="620"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="485"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="518"/>
         <source>掩码扩张尺寸</source>
         <translation>掩膜擴張尺寸</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="590"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="623"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="488"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="521"/>
         <source>合并文本行</source>
         <translation>合併文本行</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="593"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="626"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="491"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="524"/>
         <source>模型路径</source>
         <translation>模型路徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="629"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="527"/>
         <source>竖排文本</source>
         <translation>豎排文本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="632"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="530"/>
         <source>appId</source>
         <translation>appId</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="638"/>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="644"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="536"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="542"/>
         <source>token</source>
         <translation>token</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="647"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="545"/>
         <source>Return source text as translation</source>
         <translation>將原文作為譯文返回</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="653"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="551"/>
         <source>context</source>
         <translation>上下文</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="659"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="557"/>
         <source>formality</source>
         <translation>正式程度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="662"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="560"/>
         <source>Preserve Formatting</source>
         <translation>保留格式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="665"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="563"/>
         <source>API URL</source>
         <translation>API URL</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="671"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="569"/>
         <source>Translate using the selected text-capable LLM profile.</source>
         <translation>使用所選配置卡進行翻譯</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="674"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="572"/>
         <source>Delay between LLM requests in seconds.</source>
         <translation>請求間的延遲時間（秒）</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="680"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="578"/>
         <source>Global request limit for LLM translation.</source>
         <translation>LLM 翻譯的全局請求限制</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="692"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="590"/>
         <source>Retries for API or parsing failures.</source>
         <translation>API 或解析失敗時的重試次數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="707"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="605"/>
         <source>api baseurl</source>
         <translation>API 基礎 URL</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="710"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="608"/>
         <source>dict path</source>
         <translation>字典路徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="713"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="611"/>
         <source>Enlarge small kana to normal size</source>
         <translation>將小號假名放大至正常大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="716"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="614"/>
         <source>do enlarge small kana</source>
         <translation>放大極小假名</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="719"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="617"/>
         <source>Force apply the dictionary regardless of whether the terms appear in the original text
  DO NOT CHECK THIS IF YOU ARE NOT SURE WHAT IT MEANS</source>
         <translation>強制應用字典，無論術語是否出現在原文中
 不確定請勿勾選</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="722"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="620"/>
         <source>force apply dict</source>
         <translation>強制應用字典</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="725"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="623"/>
         <source>check it if you&apos;re running it locally on a single device and encountered a crash due to vram OOM</source>
         <translation>如果本地運行並因視訊記憶體不足（OOM）遇到崩潰，請勾選此項</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="728"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="626"/>
         <source>low vram mode</source>
         <translation>低視訊記憶體模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="731"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="629"/>
         <source>max tokens</source>
         <translation>最大 Token 數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="734"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="632"/>
         <source>repeat detect threshold</source>
         <translation>重複檢測閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="737"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="635"/>
         <source>retry attempts</source>
         <translation>重試次數</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="740"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="638"/>
         <source>timeout</source>
         <translation>超時時間</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="743"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="641"/>
         <source>version</source>
         <translation>版本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="758"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="656"/>
         <source>Select the translation service from the FOSWLY library.</source>
         <translation>從 FOSWLY 庫中選擇翻譯服務</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="761"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="659"/>
         <source>service</source>
         <translation>服務</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="764"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="662"/>
         <source>API Key for Yandex.Cloud. If empty, a keyless method will be attempted.</source>
         <translation>Yandex.Cloud 的 API Key，留空將嘗試無金鑰方法</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="767"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="665"/>
         <source>Yandex Cloud API Key</source>
         <translation>Yandex Cloud API 金鑰</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="770"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="668"/>
         <source>DAT Path</source>
         <translation>DAT 路徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="773"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="671"/>
         <source>J2KEngine.dll Path</source>
         <translation>J2KEngine.dll 路徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="776"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="674"/>
         <source>ehnd-kor.dll Path (optional)</source>
         <translation>ehnd-kor.dll 路徑（可選）</translation>
     </message>
@@ -4439,7 +4478,7 @@ All existing translation results will be cleared!</source>
         <translation type="vanished">豎排文本</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="627"/>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="695"/>
         <source>No configurable param</source>
         <translation>無可設定參數</translation>
     </message>
@@ -4515,33 +4554,33 @@ All existing translation results will be cleared!</source>
 <context>
     <name>ModuleThread</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="220"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="223"/>
         <source>Checking dependencies</source>
         <translation>檢查依賴庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="225"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="228"/>
         <source>Importing module</source>
         <translation>載入模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="258"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="261"/>
         <source>Creating module</source>
         <translation>創建模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="265"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="268"/>
         <source>Loading model</source>
         <translation>載入模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="352"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="355"/>
         <source>Installing packages</source>
         <translation>安裝庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="395"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="403"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="398"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="406"/>
         <source>Module task failed.</source>
         <translation>運行失敗</translation>
     </message>
@@ -4591,7 +4630,7 @@ All existing translation results will be cleared!</source>
 <context>
     <name>PageListView</name>
     <message>
-        <location filename="../../ballontranslator/ui/mainwindow.py" line="114"/>
+        <location filename="../../ballontranslator/ui/mainwindow.py" line="112"/>
         <source>Reveal in File Explorer</source>
         <translation>在檔案管理器中顯示</translation>
     </message>
@@ -4602,6 +4641,11 @@ All existing translation results will be cleared!</source>
         <location filename="../../ballontranslator/ui/page_range_progress.py" line="468"/>
         <source>Pages to Run</source>
         <translation>要處理的頁面</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/page_range_progress.py" line="516"/>
+        <source>progress</source>
+        <translation>進度</translation>
     </message>
 </context>
 <context>
@@ -4692,34 +4736,42 @@ All existing translation results will be cleared!</source>
     </message>
 </context>
 <context>
+    <name>ParamIntSlider</name>
+    <message>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="316"/>
+        <source>Default</source>
+        <translation>預設</translation>
+    </message>
+</context>
+<context>
     <name>PenConfigPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="412"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="482"/>
         <source>Color</source>
         <translation>顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="413"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="483"/>
         <source>Alpha</source>
         <translation>Alpha</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="421"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="491"/>
         <source>Thickness</source>
         <translation>大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="426"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="496"/>
         <source>Shape</source>
         <translation>形狀</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="429"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="499"/>
         <source>Circle</source>
         <translation>圓形</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="430"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="500"/>
         <source>Rectangle</source>
         <translation>方形</translation>
     </message>
@@ -4920,6 +4972,36 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="733"/>
         <source>Waiting for changes from Photoshop...</source>
         <translation>正在等待來自 Photoshop 的更改...</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="457"/>
+        <source>Not detected</source>
+        <translation>未偵測到</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="475"/>
+        <source>Update available</source>
+        <translation>有可用更新</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="480"/>
+        <source>Not installed</source>
+        <translation>未安裝</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="480"/>
+        <source>v{version} available</source>
+        <translation>可使用 v{version}</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="714"/>
+        <source>Failed to prepare Photoshop Bridge</source>
+        <translation>無法準備 Photoshop Bridge</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/ps_bridge_dialog.py" line="728"/>
+        <source>Failed to open Photoshop</source>
+        <translation>無法開啟 Photoshop</translation>
     </message>
 </context>
 <context>
@@ -5411,69 +5493,99 @@ Then restart Photoshop. Explorer will now open the source file and destination l
     </message>
 </context>
 <context>
+    <name>QwenPaddingPanel</name>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="159"/>
+        <source>Area ratio</source>
+        <translation>面積倍率</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="176"/>
+        <source>Padding</source>
+        <translation>外擴邊距</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="180"/>
+        <source>Minimum padding</source>
+        <translation>最小外擴邊距</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="180"/>
+        <source>Maximum padding</source>
+        <translation>最大外擴邊距</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="189"/>
+        <source>Target crop area relative to the edit area for all Qwen inpainting, including batch runs.
+Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges.</source>
+        <translation>設定目標裁切面積與編輯區域面積的比值，適用於所有 Qwen 影像修復操作，包括批次處理。
+左右兩側的邊距各以編輯區域寬度的一半為上限，上下兩側則各以高度的一半為上限。再依設定的邊距範圍調整，超出影像邊界的部分會被裁去。</translation>
+    </message>
+</context>
+<context>
     <name>RectPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="632"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="702"/>
         <source>Enable Use mask to change the mask method and dilation.</source>
         <translation>勾選「使用遮罩」後即可變更遮罩擷取方法與膨脹程度。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="587"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="657"/>
         <source>Use mask</source>
         <translation>使用遮罩</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="589"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="659"/>
         <source>When unchecked, LLM inpainters receive no mask and the entire rectangle is replaced. Local inpainters treat the entire rectangle as masked.</source>
         <translation>取消勾選後，LLM 修復模型不接收遮罩，並取代整個矩形區域。本地修復模型則將整個矩形視為遮罩區域。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="574"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="644"/>
         <source>Dilate</source>
         <translation>膨脹</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="582"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="652"/>
         <source>method 1</source>
         <translation>方法1</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="583"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="653"/>
         <source>method 2</source>
         <translation>方法2</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="584"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="654"/>
         <source>Use Existing Mask</source>
         <translation>使用區域已有掩膜</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="595"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="665"/>
         <source>Auto</source>
         <translation>自動</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="596"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="666"/>
         <source>run inpainting automatically.</source>
         <translation>自動運行修復函數.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="598"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="668"/>
         <source>Inpaint</source>
         <translation>圖像修復</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="599"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="669"/>
         <source>Space</source>
         <translation>空格</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="601"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="671"/>
         <source>Delete</source>
         <translation>刪除</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="602"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="672"/>
         <source>Ctrl+D</source>
         <translation>Ctrl+D</translation>
     </message>
@@ -5835,17 +5947,17 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>SecretLineEditor</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="122"/>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="124"/>
         <source>Copy</source>
         <translation>複製</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="125"/>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="127"/>
         <source>Paste</source>
         <translation>黏貼</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="127"/>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="129"/>
         <source>Select All</source>
         <translation>全選</translation>
     </message>
@@ -5853,7 +5965,7 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>SecretParamWidget</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="168"/>
+        <location filename="../../ballontranslator/ui/module_parse_widgets.py" line="170"/>
         <source>Stored in portable obfuscated form. This hides the key from plain-text scans, but it is not a secure password vault.</source>
         <translation>混淆後儲存. </translation>
     </message>
@@ -5861,7 +5973,7 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>ShadowEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1140"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1141"/>
         <source>Shadow</source>
         <translation>陰影</translation>
     </message>
@@ -5878,103 +5990,103 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1173"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1174"/>
         <source>Shadow Type</source>
         <translation>陰影類型</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1175"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1176"/>
         <source>Drop</source>
         <translation>投影</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1176"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1177"/>
         <source>Inner</source>
         <translation>內陰影</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1177"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1178"/>
         <source>Long / Extrude</source>
         <translation>長陰影 / 凸出</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1196"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1197"/>
         <source>Opacity</source>
         <translation>不透明度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1200"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1201"/>
         <source>Angle</source>
         <translation>角度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1204"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1205"/>
         <source>Drag to set shadow angle</source>
         <translation>拖動以設置陰影角度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1205"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1206"/>
         <source>Shadow Angle</source>
         <translation>陰影角度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1222"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1223"/>
         <source>Distance</source>
         <translation>絕對距離</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1227"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1228"/>
         <source>Blur</source>
         <translation>模糊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1232"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1344"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1233"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1345"/>
         <source>Spread</source>
         <translation>擴展</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1237"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1238"/>
         <source>Shadow Blend</source>
         <translation>陰影混合模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1252"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1253"/>
         <source>Fill</source>
         <translation>填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1261"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1262"/>
         <source>Shadow Fill</source>
         <translation>陰影填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1262"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1263"/>
         <source>Solid</source>
         <translation>純色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1264"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1265"/>
         <source>Gradient</source>
         <translation>顏色漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1342"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1343"/>
         <source>Choke</source>
         <translation>阻塞</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1363"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1364"/>
         <source>Edit Shadow Gradient</source>
         <translation>編輯陰影漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1365"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1366"/>
         <source>Choose Shadow Color</source>
         <translation>選擇陰影顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1474"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1475"/>
         <source>Shadow Color</source>
         <translation>陰影顏色</translation>
     </message>
@@ -5982,53 +6094,53 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>ShapeFillPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="476"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="546"/>
         <source>Rectangle</source>
         <translation>方形</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="477"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="547"/>
         <source>Ellipse</source>
         <translation>橢圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="481"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="551"/>
         <source>Fill Color</source>
         <translation>填充顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="486"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="556"/>
         <source>Shape</source>
         <translation>形狀</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="488"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="558"/>
         <source>Color</source>
         <translation>顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="494"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="564"/>
         <source>Alpha</source>
         <translation>Alpha</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="497"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="567"/>
         <source>Border</source>
         <translation>描邊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="498"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="568"/>
         <source>Draw shape with border</source>
         <translation>繪製帶描邊的形狀</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="511"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="581"/>
         <source>Border Width</source>
         <translation>描邊寬度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="516"/>
-        <location filename="../../ballontranslator/ui/drawingpanel.py" line="518"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="586"/>
+        <location filename="../../ballontranslator/ui/drawingpanel.py" line="588"/>
         <source>Border Color</source>
         <translation>描邊顏色</translation>
     </message>
@@ -6072,7 +6184,7 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>StrokeEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="838"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="839"/>
         <source>Stroke</source>
         <translation>輪廓</translation>
     </message>
@@ -6089,62 +6201,62 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="872"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="873"/>
         <source>Stroke Position</source>
         <translation>描邊位置</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="874"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="875"/>
         <source>Inside</source>
         <translation>內部</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="875"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="876"/>
         <source>Center</source>
         <translation>居中</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="876"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="877"/>
         <source>Outside</source>
         <translation>外部</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="895"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="896"/>
         <source>Width</source>
         <translation>寬度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="899"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="900"/>
         <source>Opacity</source>
         <translation>不透明度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="903"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="904"/>
         <source>Stroke Blend</source>
         <translation>描邊混合模式</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="909"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="910"/>
         <source>Fill</source>
         <translation>填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="918"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="919"/>
         <source>Stroke Fill</source>
         <translation>描邊填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="919"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="920"/>
         <source>Solid</source>
         <translation>純色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="920"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="921"/>
         <source>Gradient</source>
         <translation>顏色漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1091"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1092"/>
         <source>Stroke Color</source>
         <translation>輪廓顏色</translation>
     </message>
@@ -6152,37 +6264,37 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>SyntheticBoldEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="714"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="715"/>
         <source>Synthetic Bold</source>
         <translation>仿粗體</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="717"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="718"/>
         <source>Expand glyphs before all other effects, without changing font weight or spacing. X and Y are percentages of font size.</source>
         <translation>在應用其他所有特效之前擴展字形，不改變字重或字間距。X 和 Y 的數值爲字號的百分比。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="725"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="726"/>
         <source>Synthetic Bold Shape</source>
         <translation>仿粗體形狀</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="726"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="727"/>
         <source>Rectangle</source>
         <translation>方形</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="727"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="728"/>
         <source>Ellipse</source>
         <translation>橢圓</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="745"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="746"/>
         <source>X</source>
         <translation>X</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="749"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="750"/>
         <source>Y</source>
         <translation>Y</translation>
     </message>
@@ -6337,189 +6449,189 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="vanished">特效</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="100"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="101"/>
         <source>Noise</source>
         <translation>噪點</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="103"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="104"/>
         <source>Grain</source>
         <translation>顆粒</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="106"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="107"/>
         <source>Gaussian Blur</source>
         <translation>高斯模糊</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="109"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="110"/>
         <source>Bloom</source>
         <translation>泛光</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="112"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="113"/>
         <source>Glitch</source>
         <translation>故障</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="115"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="116"/>
         <source>Ink Brush</source>
         <translation>水墨筆刷</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="118"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="119"/>
         <source>Start Density</source>
         <translation>起始端密度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="121"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="122"/>
         <source>End Density</source>
         <translation>末端密度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="124"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="125"/>
         <source>Gradient Direction</source>
         <translation>漸變方向</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="127"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="128"/>
         <source>Streak Direction</source>
         <translation>拉絲方向</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="130"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="131"/>
         <source>Grain Size</source>
         <translation>顆粒大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="133"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="134"/>
         <source>Streak</source>
         <translation>拉絲程度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="136"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="137"/>
         <source>Amount</source>
         <translation>彎曲程度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="139"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="140"/>
         <source>Color</source>
         <translation>顏色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="142"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="143"/>
         <source>Monochrome</source>
         <translation>單色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="145"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="146"/>
         <source>Seed</source>
         <translation>隨機種子</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="148"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="149"/>
         <source>Size</source>
         <translation>範圍</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="151"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="152"/>
         <source>Hardness</source>
         <translation>硬度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="154"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="155"/>
         <source>Radius</source>
         <translation>半徑</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="157"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="158"/>
         <source>Threshold</source>
         <translation>閾值</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="160"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="161"/>
         <source>Intensity</source>
         <translation>強度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="163"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="164"/>
         <source>Shift</source>
         <translation>偏移</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="166"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="167"/>
         <source>Block Size</source>
         <translation>塊大小</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="169"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="170"/>
         <source>Activity</source>
         <translation>活躍度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="172"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="173"/>
         <source>RGB Split</source>
         <translation>RGB 分離</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="381"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="382"/>
         <source>Long / Extrude</source>
         <translation>長陰影 / 凸出</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="418"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="419"/>
         <source>Normal</source>
         <translation>常規</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="422"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="426"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="423"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="427"/>
         <source>Darken</source>
         <translation>變暗</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="428"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="429"/>
         <source>Multiply</source>
         <translation>正片疊底</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="432"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="433"/>
         <source>Color Burn</source>
         <translation>顏色加深</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="436"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="437"/>
         <source>Linear Burn</source>
         <translation>線性加深</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="440"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="441"/>
         <source>Darker Color</source>
         <translation>深色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="447"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="452"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="448"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="453"/>
         <source>Lighten</source>
         <translation>變亮</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="455"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="456"/>
         <source>Screen</source>
         <translation>濾色</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="457"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="458"/>
         <source>Color Dodge</source>
         <translation>顏色減淡</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="461"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="462"/>
         <source>Linear Dodge (Add)</source>
         <translation>線性減淡（添加）</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="467"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="468"/>
         <source>Lighter Color</source>
         <translation>淺色</translation>
     </message>
@@ -6528,12 +6640,12 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="525"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="526"/>
         <source>Blends with earlier output in the text-effect stack, not the page image or backdrop.</source>
         <translation>與文本特效堆棧中此前的輸出混合，不與頁面圖像或背景混合。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="534"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="535"/>
         <source>Blend</source>
         <translation>混合模式</translation>
     </message>
@@ -6770,12 +6882,12 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>TextFillEffectCard</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1843"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1844"/>
         <source>Gradient</source>
         <translation>顏色漸變</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1846"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1847"/>
         <source>Texture</source>
         <translation>紋理</translation>
     </message>
@@ -6788,58 +6900,58 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="obsolete">下移</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1914"/>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2080"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1915"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2081"/>
         <source>Choose Texture Image</source>
         <translation>選擇紋理圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1918"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1919"/>
         <source>Image</source>
         <translation>圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1928"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1929"/>
         <source>Texture Mapping</source>
         <translation>紋理映射</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1931"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1932"/>
         <source>Fill</source>
         <translation>填充</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1932"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1933"/>
         <source>Fit</source>
         <translation>適應</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1933"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1934"/>
         <source>Crop</source>
         <translation>裁剪</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1934"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1935"/>
         <source>Tile</source>
         <translation>平鋪</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1941"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1942"/>
         <source>Mapping</source>
         <translation>映射</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1944"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1945"/>
         <source>Scale</source>
         <translation>縮放</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1949"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1950"/>
         <source>Opacity</source>
         <translation>不透明度</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1964"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="1965"/>
         <source>{effect} Blend</source>
         <translation>{effect}混合模式</translation>
     </message>
@@ -6848,17 +6960,17 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <translation type="obsolete">混合</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2023"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2024"/>
         <source>Choose an image for this Texture</source>
         <translation>爲此紋理選擇圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2024"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2025"/>
         <source>No Texture Image Selected</source>
         <translation>未選擇紋理圖像</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2031"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="2032"/>
         <source>Missing: {name}</source>
         <translation>缺失：{name}</translation>
     </message>
@@ -7490,36 +7602,36 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 <context>
     <name>TranslateThread</name>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="544"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="574"/>
         <source>Creating module</source>
         <translation>創建模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="551"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="581"/>
         <source>Loading model</source>
         <translation>載入模組</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="621"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="651"/>
         <source>Installing packages</source>
         <translation>安裝庫</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="664"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="678"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="714"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="694"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="708"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="744"/>
         <source>Translation Failed.</source>
         <translation>翻譯失敗.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="667"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="681"/>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="715"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="697"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="711"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="745"/>
         <source>Page</source>
         <translation>單頁</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/module_manager.py" line="719"/>
+        <location filename="../../ballontranslator/ui/module_manager.py" line="749"/>
         <source>{param} is required for {translator}</source>
         <translation>{param} 是翻譯器 {translator} 必填項</translation>
     </message>
@@ -7715,27 +7827,27 @@ Then restart Photoshop. Explorer will now open the source file and destination l
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="458"/>
         <source>Install Dependency</source>
-        <translation>安裝依賴包</translation>
+        <translation>安裝相依套件</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="459"/>
         <source>The required package &apos;pyspellchecker&apos; is not installed. Would you like to install it now?</source>
-        <translation>依賴包 &apos;pyspellchecker&apos; 未安裝. 立刻安裝?</translation>
+        <translation>尚未安裝必要的 pyspellchecker 套件。要立即安裝嗎？</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="467"/>
         <source>Installing pyspellchecker...</source>
-        <translation>正在安裝 pyspellchecker</translation>
+        <translation>正在安裝 pyspellchecker...</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="483"/>
         <source>Installation Complete</source>
-        <translation>安裝完畢</translation>
+        <translation>安裝完成</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="484"/>
         <source>Package &apos;pyspellchecker&apos; installed successfully!</source>
-        <translation>&apos;pyspellchecker&apos; 安裝成功</translation>
+        <translation>已成功安裝 pyspellchecker！</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/spellcheck.py" line="488"/>
@@ -7751,12 +7863,13 @@ Then restart Photoshop. Explorer will now open the source file and destination l
         <location filename="../../ballontranslator/ui/spellcheck.py" line="492"/>
         <source>Failed to install &apos;pyspellchecker&apos;:
 </source>
-        <translation>&apos;pyspellchecker&apos; 安裝失敗</translation>
+        <translation>安裝 pyspellchecker 失敗：
+</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="570"/>
+        <location filename="../../ballontranslator/ui/text_engine/effects/cards.py" line="571"/>
         <source>Images (*.png *.jpg *.jpeg *.webp *.bmp *.jxl)</source>
-        <translation>圖像文件 (*.png *.jpg *.jpeg *.webp *.bmp *.jxl)</translation>
+        <translation>影像檔案 (*.png *.jpg *.jpeg *.webp *.bmp *.jxl)</translation>
     </message>
 </context>
 </TS>

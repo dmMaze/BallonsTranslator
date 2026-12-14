@@ -655,7 +655,7 @@ class BubbleEditingTests(unittest.TestCase):
     def test_page_limit_uses_upper_median_of_successful_dialogue_only(self) -> None:
         manager = self.manager
 
-        def page(bubble: bool, enabled: bool, automatic: bool = True) -> list[float]:
+        def page(bubble: bool, *, automatic: bool = True) -> list[float]:
             manager.clearSceneTextitems()
             blocks = [self.dialogue(width, bubble=bubble) for width in (85, 120, 155, 210)]
             blocks.extend((self.dialogue(280, bubble=bubble, label='onomatopoeia'),
@@ -665,24 +665,29 @@ class BubbleEditingTests(unittest.TestCase):
             if bubble:
                 blocks.append(self.dialogue(280, bubble=False))
             self.project.pages['01.png'] = blocks
-            with patch.object(C.pcfg, 'consistent_dialogue_size', enabled), \
-                    patch.object(manager, 'auto_textlayout_flag', automatic):
+            with patch.object(manager, 'auto_textlayout_flag', automatic):
                 manager.populateSceneTextitems()
             self.assertEqual(self.canvas.text_undo_stack.count(), 0)
             return [item.layout.max_font_size(to_px=True) for item in manager.textblk_item_list]
 
         for bubble in (True, False):
             with self.subTest(bubble=bubble):
-                original = page(bubble, False)
-                self.assertLess(original[2], original[3])
-                limited = page(bubble, True)
-                self.assertEqual(limited[:3], original[:3])
-                self.assertAlmostEqual(limited[3], original[2])
-                self.assertEqual(limited[4:], original[4:])
+                sizes = page(bubble)
+                self.assertLess(sizes[0], sizes[1])
+                self.assertLess(sizes[1], sizes[2])
+                self.assertAlmostEqual(sizes[3], sizes[2])
+                for size in sizes[4:6]:  # Sound effects keep their own fits.
+                    self.assertGreater(size, sizes[2])
+                self.assertLess(sizes[6], sizes[0])  # Overset at the minimum.
+                self.assertAlmostEqual(sizes[7], 21.)  # Blank text.
+                if bubble:
+                    self.assertGreater(sizes[8], sizes[2])  # Free text.
+        saved = page(True, automatic=False)
+        for size in saved:
+            self.assertAlmostEqual(size, 21.)
         with patch.object(C.pcfg, 'let_fntsize_flag', 1):
-            self.assertEqual(page(True, True), page(True, False, automatic=False))
+            self.assertEqual(page(True), saved)
 
-    @patch.object(C.pcfg, 'consistent_dialogue_size', True)
     @patch.object(C.pcfg, 'let_fntsize_flag', 0)
     @patch.object(C.pcfg.module, 'translate_target', 'English')
     def test_shared_size_in_mixed_selection_is_one_undoable_edit(self) -> None:
