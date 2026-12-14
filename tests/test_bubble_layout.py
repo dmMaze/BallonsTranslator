@@ -19,6 +19,7 @@ from ballontranslator.utils.bubble_shape import (
     BubbleShape, _cover_text_region, _text_mask_path, bubble_path, load_bubble_shape, partition_bubble, trace_bubble,
 )
 from ballontranslator.utils import shared
+from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.fontformat import FontFormat, VerticalAlignment, LOGGER as FONT_LOGGER
 from ballontranslator.utils.proj_imgtrans import TextBlkEncoder
 from ballontranslator.utils.textblock import TextBlock
@@ -427,6 +428,22 @@ class BubbleLayoutTests(unittest.TestCase):
                 self.assertAlmostEqual(result.font_size, again.font_size, delta=.2)
                 self.assertEqual(item.absBoundingRect(qrect=True), rect)
                 self.assertEqual(item.toPlainText(), text)
+
+    def test_single_band_auto_fit_reserves_bubble_margins_in_both_modes(self) -> None:
+        for vertical in (False, True):
+            frame = (0, 0, 110, 500) if vertical else (0, 0, 500, 110)
+            item = self.item('A', vertical=vertical)
+            item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+            sizes = []
+            for ratio in (0., 0.5, 0.75, 1.):
+                with self.subTest(vertical=vertical, ratio=ratio), patch.object(pcfg, 'bubble_margin_ratio', ratio):
+                    result = fit_text_in_shape(item, auto_size=True)
+                    self.assertFalse(result.overflow)
+                    slot = item.layout.flow_slots[0]
+                    extent = slot.width() if vertical else slot.height()
+                    self.assertGreaterEqual(slot.left() if vertical else slot.top(), max(4., ratio * extent))
+                    sizes.append(result.font_size)
+            self.assertTrue(all(a > b for a, b in zip(sizes, sizes[1:])))
 
     def test_off_center_flow_uses_the_available_body_in_both_modes(self) -> None:
         for vertical in (False, True):

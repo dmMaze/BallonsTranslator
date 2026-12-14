@@ -256,6 +256,43 @@ class RunPipelineDialogTests(unittest.TestCase):
             panel.close()
             pcfg.let_letter_case = original
 
+    @patch.object(pcfg, 'let_autolayout_flag', False)
+    @patch.object(pcfg, 'bubble_margin_ratio', 0.35)
+    def test_auto_layout_toggle_preserves_hidden_bubble_margin(self) -> None:
+        panel = ConfigPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.setupConfig()
+        panel.showSection('typesetting')
+        self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
+        panel.let_autolayout_checker.click()
+        self.assertTrue(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertEqual(panel.bubble_margin_spin.value(), 0.35)
+        panel.bubble_margin_spin.setValue(0.6)
+        panel.let_autolayout_checker.click()
+        self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertEqual(pcfg.bubble_margin_ratio, 0.6)
+        panel.let_autolayout_checker.click()
+        self.assertEqual(panel.bubble_margin_spin.value(), 0.6)
+
+    def test_bubble_margin_config_defaults_and_round_trip(self) -> None:
+        self.assertEqual(ProgramConfig().bubble_margin_ratio, 0.75)
+        for ratio in (0, 0.35, 1):
+            config = ProgramConfig(bubble_margin_ratio=ratio)
+            restored = ProgramConfig(**json.loads(json_dump_program_config(config)))
+            self.assertEqual(restored.bubble_margin_ratio, ratio)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'config.json')
+            for invalid in (None, True, '0.5', [], -0.01, 1.01, float('nan')):
+                with self.subTest(invalid=invalid):
+                    with open(path, 'w', encoding='utf8') as stream:
+                        json.dump({'darkmode': True, 'bubble_margin_ratio': invalid}, stream)
+                    with patch('ballontranslator.utils.config.LOGGER.warning') as warning:
+                        loaded = ProgramConfig.load(path)
+                    warning.assert_called_once()
+                    self.assertEqual(loaded.bubble_margin_ratio, 0.75)
+                    self.assertTrue(loaded.darkmode)
+
     def test_quick_insert_characters_config_defaults_and_round_trip(self):
         default_characters = '『』「」♥♡★☆※♩♬'
         self.assertEqual(

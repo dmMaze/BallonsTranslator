@@ -18,6 +18,7 @@ from qtpy.QtGui import (
 
 from ballontranslator.utils.fontformat import FontFormat, LineSpacingType, TextAlignment, VerticalAlignment, pt2px
 from ballontranslator.utils.bubble_shape import BubbleShape
+from ballontranslator.utils.config import pcfg
 from .font_family import qfont_with_family
 from .annotations import AnnotationProperty, emphasis_values, letter_spacing_value, line_spacing_values
 
@@ -393,15 +394,16 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.flow_step = step
         width, height = self.available_width, self.available_height
         across, inline = (width, height) if vertical else (height, width)
-        # Keep half an ink band of breathing room, with a four-pixel floor.
-        inset = max(4., extent / 2)
-        maximum = max(1, min(64, int(max(0., across - inset * 2 - extent) / step) + 1))
+        inset = max(4., extent * pcfg.bubble_margin_ratio)
+        remaining = across - inset * 2 - extent
+        maximum = min(64, int(max(0., remaining) / step) + 1)
         units = []
         fallback = None
         for count in range(1, maximum + 1):
             self.flow_slots = []
             self.flow_line = 0
-            self.flow_overflow = False
+            # Keep one editable band even if its margins rule out an automatic fit.
+            self.flow_overflow = remaining < 0
             self.flow_actual_ends = []
             slack = across - ((count - 1) * step + extent)
             origin = slack / 2

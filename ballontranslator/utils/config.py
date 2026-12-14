@@ -477,6 +477,7 @@ class ProgramConfig(Config):
     let_writing_mode_flag: int = 0
     let_family_flag: int = 0
     let_autolayout_flag: bool = True
+    bubble_margin_ratio: float = 0.75
     let_letter_case: str = OCRTextPostprocess.NONE
     let_show_only_custom_fonts_flag: bool = False
     let_textstyle_indep_flag: bool = False
@@ -513,6 +514,12 @@ class ProgramConfig(Config):
     expand_ttransform_panel: bool = True
     excluded_fonts: List[str] = field(default_factory=list)
     custom_colors: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        ratio = self.bubble_margin_ratio
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+            LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', ratio)
+            self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
 
     @staticmethod
     def load(cfg_path: str):

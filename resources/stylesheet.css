@@ -173,6 +173,7 @@ QWidget#DrawingPanel QComboBox::drop-down {
     border: none;
 }
 
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin,
 QWidget#ConfigContentScrollContent QSpinBox#SpellCheckDistanceSpin,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength {
     border: none;
@@ -184,6 +185,7 @@ QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength {
     font-size: 13px;
 }
 
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin:focus,
 QWidget#ConfigContentScrollContent QSpinBox#SpellCheckDistanceSpin:focus,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength:focus {
     border: none;
@@ -196,6 +198,25 @@ QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength::up-button,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength::down-button {
     border: none;
     background-color: transparent;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::up-button,
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::down-button {
+    border: none;
+    width: 26px;
+    background-color: transparent;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::up-arrow {
+    image: url(resources/icons/chevron-up.svg);
+    width: 11px;
+    height: 11px;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::down-arrow {
+    image: url(resources/icons/chevron-down.svg);
+    width: 11px;
+    height: 11px;
 }
 
 QWidget#ConfigContentScrollContent QListWidget#SpellCheckDictionaryList,

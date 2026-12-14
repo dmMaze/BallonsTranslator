@@ -422,6 +422,11 @@ class SceneTextManager(QObject):
 
         self._text_move_snapshot = {}
 
+    def refresh_bubble_layouts(self) -> None:
+        for item in self.textblk_item_list:
+            if item.layout.flow_profile is not None:
+                item.refresh_layout()
+
     def refresh_vertical_layouts(self, _enabled: bool) -> None:
         """Refresh current vertical items after a global layout change."""
         for item in self.textblk_item_list:

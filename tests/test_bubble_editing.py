@@ -16,6 +16,7 @@ from qtpy.QtWidgets import QApplication, QHBoxLayout, QMenu, QWidget
 
 from ballontranslator.ui import shared_widget as SW
 from ballontranslator.ui.canvas import Canvas
+from ballontranslator.ui.configpanel import ConfigPanel
 from ballontranslator.ui.mainwindow import MainWindow
 from ballontranslator.ui.text_engine.bubble_layout import fit_text_in_shape
 from ballontranslator.ui.text_engine.item import TextBlkItem
@@ -131,6 +132,33 @@ class BubbleEditingTests(unittest.TestCase):
         self.assertEqual(loaded.bubble_shape, shape)
         self.canvas.redo_textedit()
         self.assertFalse(self.panel.formatpanel.bubbleShapeChecker.isChecked())
+
+    @patch.object(C.pcfg, 'bubble_margin_ratio', 0.75)
+    def test_margin_control_reflows_only_constrained_text_without_editing_it(self) -> None:
+        self.enable()
+        free = self.manager.addTextBlock(TextBlock(
+            [400, 100, 500, 200], _bounding_rect=[400, 100, 100, 100], translation='Free',
+        ))
+        settings = ConfigPanel(self.host)
+        settings.bubble_margin_changed.connect(self.manager.refresh_bubble_layouts)
+        editor = settings.bubble_margin_spin
+        self.assertEqual(editor.value(), 0.75)
+        before = self.item.toHtml(), self.item.absBoundingRect(qrect=True)
+        steps = self.canvas.text_undo_stack.count()
+        free_generation = free.layout.layout_generation
+        original = self.item.layout.flow_slots[0]
+
+        editor.setValue(-1)
+        self.assertEqual(C.pcfg.bubble_margin_ratio, 0)
+        minimum = self.item.layout.flow_slots[0]
+        self.assertAlmostEqual(original.left() - minimum.left(), 0.75 * original.height() - 4)
+        editor.setValue(2)
+        self.assertEqual(C.pcfg.bubble_margin_ratio, 1)
+        self.assertAlmostEqual(self.item.layout.flow_slots[0].left() - minimum.left(),
+                               original.height() - 4)
+        self.assertEqual((self.item.toHtml(), self.item.absBoundingRect(qrect=True)), before)
+        self.assertEqual(self.canvas.text_undo_stack.count(), steps)
+        self.assertEqual(free.layout.layout_generation, free_generation)
 
     def test_anchor_drag_previews_without_mutating_model_then_commits_once(self) -> None:
         self.enable()

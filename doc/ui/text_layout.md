@@ -144,9 +144,16 @@ bounded raster profile retained by each live layout, reused across font probes a
 resizes and replaced when the path changes. Both writing modes take the widest
 continuous contour spans and derive a shared alignment axis from them. Vertical
 columns follow the saved Top/Center/Bottom setting; whitespace/caret cells move
-with the glyphs. Insets reserve half an ink band with a four-pixel floor; horizontal
-flow measures the actual document text for both that band and baseline placement. Balanced line
-breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs;
+with the glyphs.
+
+**Typesetting → Auto layout bubble margin** is visible when **Auto layout** is
+checked. The saved margin also applies to manual bubble wrapping. It ranges from
+0 to 1 and defaults to 0.75 of the measured ink height (horizontal) or width (vertical).
+The four-pixel minimum applies even at 0. Changing the setting reflows constrained
+text at its current font size.
+
+Horizontal flow also uses the measured ink for baseline placement. Balanced line
+breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.
 Ruby, bidi text and unusually long documents retain their native wrapping.
 Automatic sizing probes detached Qt items before applying the result; fixed sizes
 are laid out directly. Arbitrary mid-word wrapping cannot qualify as a successful

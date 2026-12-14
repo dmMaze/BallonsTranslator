@@ -1059,10 +1059,11 @@ class TextBlkItem(QGraphicsTextItem):
         repaint_background: bool = True,
     ) -> None:
         """Refresh derived vertical geometry after a global setting change."""
-        if not isinstance(self.layout, VerticalTextDocumentLayout):
-            return
+        if isinstance(self.layout, VerticalTextDocumentLayout):
+            self.refresh_layout(repaint_background)
 
-        # Punctuation and orientation changes can expose ink outside the box.
+    def refresh_layout(self, repaint_background: bool = True) -> None:
+        """Reflow existing text after a layout preference changes, preserving its frame."""
         self.prepareGeometryChange()
         self.layout.reLayout()
         self.geometry_controller.flush_deferred_compilation()
