@@ -113,7 +113,9 @@ bounding-box corners do not. Masks remain temporary detector data. The adjustmen
 never selects another fit.
 Detection works on native mask crops, selects the component containing the source
 text, and partitions shared bubbles at physical necks, with source bisectors as a fallback.
-Coincident source anchors receive separate strips.
+Coincident source anchors receive separate strips. Koharu records the shared
+mask association in an optional `TextBlock.bubble_group` before partitioning.
+Pasting assigns new group IDs so copies remain independent of the originals.
 `TextBlock.bubble_layout` records whether that path is active for wrapping. Koharu
 enables it when a bubble was detected; missing fields use ordinary defaults.
 Resizing scales the local path without retracing. Automatic fitting honors this
@@ -141,10 +143,14 @@ modified by anchor editing.
 
 [`bubble_layout.py`](../../ballontranslator/ui/text_engine/bubble_layout.py) owns a
 bounded raster profile retained by each live layout, reused across font probes and
-resizes and replaced when the path changes. Both writing modes take the widest
-continuous contour spans and derive a shared alignment axis from them. Vertical
-columns follow the saved Top/Center/Bottom setting; whitespace/caret cells move
-with the glyphs.
+resizes and replaced when the path changes. Both writing modes center the group
+of rows or columns across the active contour. Along the text direction, Center
+aligns each line on one axis derived from the usable spans. Left/Right and
+Top/Bottom wrap from a shared edge, then center the widest used row or tallest
+used column as far as each line's own margin allows. Shorter lines keep the
+shared edge. Vertical Top/Bottom groups can move sideways when a cut corner
+would otherwise push the text away from the usable center. Whitespace and
+caret cells move with the glyphs.
 
 **Typesetting → Auto layout bubble margin** is visible when **Auto layout** is
 checked. The saved margin also applies to manual bubble wrapping. It ranges from
@@ -152,10 +158,25 @@ checked. The saved margin also applies to manual bubble wrapping. It ranges from
 The four-pixel minimum applies even at 0. Changing the setting reflows constrained
 text at its current font size.
 
+**Typesetting → Consistent dialogue size** is off by default. With automatic
+font sizing, it caps larger dialogue at the upper median of successful fits on
+the page, or within the selection for manual Auto Layout. Active bubbles take
+precedence over free Koharu text. Sound effects, blank text, legacy layouts
+and failed fits do not contribute. Within a shared bubble, sources within 15%
+of the largest in their group use a common size. Unmeasured sources form a
+separate group. The fitter checks smaller sizes against each contour and
+lowers the shared target again if needed. Opening a page keeps the saved sizes.
+
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.
+At each font size the fitter compares feasible counts by how evenly the text
+fills the bands and how far it moves from the usable center. Qt verifies the
+chosen breaks before placement is accepted.
 Ruby, bidi text and unusually long documents retain their native wrapping.
-Automatic sizing probes detached Qt items before applying the result; fixed sizes
+Automatic sizing probes a detached copy of the native document, scaling each
+rich-text range from its original size. A pinch can fall between lines at a
+larger size, so the fitter checks for larger fits beyond a failed size. Narrow
+glyphs can fit even when the font size exceeds the frame dimension. Fixed sizes
 are laid out directly. Arbitrary mid-word wrapping cannot qualify as a successful
 automatic fit. Fitting reports overflow and sizes below 9 page pixels.
 The minimum is a readability floor, not a guarantee that every translation
@@ -193,8 +214,8 @@ Top when absent in older projects/styles. The two settings are independent and
 survive writing-mode changes; Pipeline Font Formatting's alignment override
 copies both from the global format.
 
-The existing `FontFormat.alignment` also controls horizontal placement of vertical
-columns and their width-growth anchor:
+Without an active bubble constraint, `FontFormat.alignment` also controls
+horizontal placement of vertical columns and their width-growth anchor:
 
 | Alignment | Fixed growth anchor | Added-width movement |
 | --- | --- | --- |

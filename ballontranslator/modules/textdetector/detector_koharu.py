@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -414,6 +415,8 @@ class KoharuDetector(TextDetectorBase):
             if not members:
                 continue
             bubble_mask = native_masks[bubble]
+            # Partitioned contours no longer identify their common source.
+            group = uuid4().hex if len(members) > 1 else None
             if len(members) == 1:
                 cells = [bubble_mask]
             else:
@@ -422,6 +425,8 @@ class KoharuDetector(TextDetectorBase):
             for (block, index), cell in zip(members, cells):
                 block.bubble_shape = trace_bubble(cell, (width, height), block.angle, native_masks[index])
                 block.bubble_layout = block.bubble_shape is not None
+                if block.bubble_layout:
+                    block.bubble_group = group
         return mask, sort_regions(blocks)
 
     def _refine_mask(self, mask: np.ndarray) -> np.ndarray:

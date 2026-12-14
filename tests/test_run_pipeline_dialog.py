@@ -258,21 +258,46 @@ class RunPipelineDialogTests(unittest.TestCase):
 
     @patch.object(pcfg, 'let_autolayout_flag', False)
     @patch.object(pcfg, 'bubble_margin_ratio', 0.35)
-    def test_auto_layout_toggle_preserves_hidden_bubble_margin(self) -> None:
+    @patch.object(pcfg, 'consistent_dialogue_size', False)
+    def test_auto_layout_toggle_preserves_hidden_bubble_settings(self) -> None:
         panel = ConfigPanel()
         self.addCleanup(panel.deleteLater)
         panel.setupConfig()
         panel.showSection('typesetting')
+        checker = panel.consistent_dialogue_checker
+        self.assertFalse(checker.isVisibleTo(panel))
         self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
         panel.let_autolayout_checker.click()
         self.assertTrue(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertTrue(checker.isVisibleTo(panel))
+        self.assertTrue(checker.toolTip())
+        self.assertFalse(checker.isChecked())
+        checker.click()
         self.assertEqual(panel.bubble_margin_spin.value(), 0.35)
         panel.bubble_margin_spin.setValue(0.6)
         panel.let_autolayout_checker.click()
         self.assertFalse(panel.bubble_margin_spin.isVisibleTo(panel))
+        self.assertFalse(checker.isVisibleTo(panel))
+        self.assertTrue(pcfg.consistent_dialogue_size)
         self.assertEqual(pcfg.bubble_margin_ratio, 0.6)
         panel.let_autolayout_checker.click()
         self.assertEqual(panel.bubble_margin_spin.value(), 0.6)
+        self.assertTrue(checker.isChecked())
+
+    def test_dialogue_size_is_opt_in_and_validated(self) -> None:
+        self.assertFalse(ProgramConfig().consistent_dialogue_size)
+        config = ProgramConfig(consistent_dialogue_size=True)
+        restored = ProgramConfig(**json.loads(json_dump_program_config(config)))
+        self.assertTrue(restored.consistent_dialogue_size)
+        for invalid in (None, 1, 'false', {}):
+            with self.subTest(invalid=invalid), patch('ballontranslator.utils.config.LOGGER.warning') as warning:
+                restored = ProgramConfig(consistent_dialogue_size=invalid, darkmode=True)
+                warning.assert_called_once()
+                self.assertFalse(restored.consistent_dialogue_size)
+                self.assertTrue(restored.darkmode)
+                config.consistent_dialogue_size = invalid
+                with self.assertRaises(ValueError):
+                    json_dump_program_config(config)
 
     def test_bubble_margin_config_defaults_and_round_trip(self) -> None:
         self.assertEqual(ProgramConfig().bubble_margin_ratio, 0.75)
@@ -292,6 +317,9 @@ class RunPipelineDialogTests(unittest.TestCase):
                     warning.assert_called_once()
                     self.assertEqual(loaded.bubble_margin_ratio, 0.75)
                     self.assertTrue(loaded.darkmode)
+                    loaded.bubble_margin_ratio = invalid
+                    with self.assertRaises(ValueError):
+                        json_dump_program_config(loaded)
 
     def test_quick_insert_characters_config_defaults_and_round_trip(self):
         default_characters = '『』「」♥♡★☆※♩♬'

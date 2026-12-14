@@ -478,6 +478,7 @@ class ProgramConfig(Config):
     let_family_flag: int = 0
     let_autolayout_flag: bool = True
     bubble_margin_ratio: float = 0.75
+    consistent_dialogue_size: bool = False
     let_letter_case: str = OCRTextPostprocess.NONE
     let_show_only_custom_fonts_flag: bool = False
     let_textstyle_indep_flag: bool = False
@@ -516,10 +517,23 @@ class ProgramConfig(Config):
     custom_colors: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        ratio = self.bubble_margin_ratio
-        if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
-            LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', ratio)
+        if not isinstance(self.consistent_dialogue_size, bool):
+            LOGGER.warning('Discard invalid consistent_dialogue_size config: %r.', self.consistent_dialogue_size)
+            self.consistent_dialogue_size = False
+        if not self._valid_bubble_margin():
+            LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', self.bubble_margin_ratio)
             self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
+
+    def _valid_bubble_margin(self) -> bool:
+        ratio = self.bubble_margin_ratio
+        return type(ratio) in (int, float) and 0 <= ratio <= 1
+
+    def to_serializable_dict(self) -> Dict[str, object]:
+        if not isinstance(self.consistent_dialogue_size, bool):
+            raise ValueError('consistent_dialogue_size must be a boolean')
+        if not self._valid_bubble_margin():
+            raise ValueError('bubble_margin_ratio must be between 0 and 1')
+        return vars(self)
 
     @staticmethod
     def load(cfg_path: str):

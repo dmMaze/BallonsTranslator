@@ -110,6 +110,7 @@ class KoharuTests(unittest.TestCase):
         bubble_block = next(b for b in blocks if b.xyxy[0] < 50)
         self.assertIsNotNone(bubble_block.bubble_shape)
         self.assertTrue(bubble_block.bubble_layout)
+        self.assertIsNone(bubble_block.bubble_group)
         self.assertLess(bubble_block.bubble_shape.frame[2], 55)
         self.assertIsNone(next(b for b in blocks if b.xyxy[0] > 50).bubble_shape)
         self.assertFalse(next(b for b in blocks if b.xyxy[0] > 50).bubble_layout)
@@ -134,6 +135,9 @@ class KoharuTests(unittest.TestCase):
         self.assertEqual(len(blocks), 2)
         frames = sorted(block.bubble_shape.frame for block in blocks)
         self.assertTrue(all(block.bubble_layout for block in blocks))
+        self.assertTrue(blocks[0].bubble_group)
+        self.assertEqual(blocks[0].bubble_group, blocks[1].bubble_group)
+        self.assertEqual([block._detected_font_size for block in blocks], [-1, -1])
         self.assertLessEqual(frames[0][0] + frames[0][2], frames[1][0] + 1)
         np.testing.assert_array_equal(mask, expected_cleanup(np.maximum(masks[0], masks[1]) * 255))
 

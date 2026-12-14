@@ -160,6 +160,16 @@ class BubbleEditingTests(unittest.TestCase):
         self.assertEqual(self.canvas.text_undo_stack.count(), steps)
         self.assertEqual(free.layout.layout_generation, free_generation)
 
+        # A removed item misses the settings signal while held by undo.
+        self.manager.onDeleteBlkItems(0)
+        self.assertNotIn(self.item, self.manager.textblk_item_list)
+        editor.setValue(0)
+        self.canvas.undo_textedit()
+        self.assertIn(self.item, self.manager.textblk_item_list)
+        self.assertEqual(self.item.layout.flow_slots[0], minimum)
+        self.assertEqual((self.item.toHtml(), self.item.absBoundingRect(qrect=True)), before)
+        self.assertEqual(free.layout.layout_generation, free_generation)
+
     def test_anchor_drag_previews_without_mutating_model_then_commits_once(self) -> None:
         self.enable()
         before = deepcopy(self.item.blk.to_dict())
@@ -631,6 +641,106 @@ class BubbleEditingTests(unittest.TestCase):
             self.addCleanup(item.deleteLater)
             self.assertEqual(item.absBoundingRect(qrect=True).getRect(), expected)
             self.assertEqual(block.xyxy, [100, 80, 180, 160])
+
+    @staticmethod
+    def dialogue(width: int, *, bubble: bool = True, label: str = 'text') -> TextBlock:
+        frame = [0, 0, width, 300]
+        return TextBlock(
+            frame.copy(), _bounding_rect=frame, translation='Hello there', det_model='koharu', label=label,
+            bubble_layout=bubble, bubble_shape=BubbleShape.rectangle(tuple(frame)) if bubble else None,
+            fontformat=FontFormat(font_family='DejaVu Sans', font_size=21, alignment=1),
+        )
+
+    @patch.object(C.pcfg, 'let_fntsize_flag', 0)
+    def test_page_limit_uses_upper_median_of_successful_dialogue_only(self) -> None:
+        manager = self.manager
+
+        def page(bubble: bool, enabled: bool, automatic: bool = True) -> list[float]:
+            manager.clearSceneTextitems()
+            blocks = [self.dialogue(width, bubble=bubble) for width in (85, 120, 155, 210)]
+            blocks.extend((self.dialogue(280, bubble=bubble, label='onomatopoeia'),
+                           self.dialogue(280, bubble=bubble, label='sfx'),
+                           self.dialogue(14, bubble=bubble), self.dialogue(160, bubble=bubble)))
+            blocks[-1].translation = ' '
+            if bubble:
+                blocks.append(self.dialogue(280, bubble=False))
+            self.project.pages['01.png'] = blocks
+            with patch.object(C.pcfg, 'consistent_dialogue_size', enabled), \
+                    patch.object(manager, 'auto_textlayout_flag', automatic):
+                manager.populateSceneTextitems()
+            self.assertEqual(self.canvas.text_undo_stack.count(), 0)
+            return [item.layout.max_font_size(to_px=True) for item in manager.textblk_item_list]
+
+        for bubble in (True, False):
+            with self.subTest(bubble=bubble):
+                original = page(bubble, False)
+                self.assertLess(original[2], original[3])
+                limited = page(bubble, True)
+                self.assertEqual(limited[:3], original[:3])
+                self.assertAlmostEqual(limited[3], original[2])
+                self.assertEqual(limited[4:], original[4:])
+        with patch.object(C.pcfg, 'let_fntsize_flag', 1):
+            self.assertEqual(page(True, True), page(True, False, automatic=False))
+
+    @patch.object(C.pcfg, 'consistent_dialogue_size', True)
+    @patch.object(C.pcfg, 'let_fntsize_flag', 0)
+    @patch.object(C.pcfg.module, 'translate_target', 'English')
+    def test_shared_size_in_mixed_selection_is_one_undoable_edit(self) -> None:
+        self.item.blk.set_lines_by_xywh([100, 80, 300, 200])
+        selected, other, unselected = [self.manager.addTextBlock(self.dialogue(width)) for width in (220, 125, 75)]
+        for item in (selected, other, unselected):
+            item.blk.bubble_group = 'a' * 32
+        selected.setSelected(True)
+        other.setSelected(True)
+        cursor = selected.document().find('there')
+        fmt = cursor.charFormat()
+        fmt.setFontPointSize(selected.layout.max_font_size() / 2)
+        fmt.setFontItalic(True)
+        cursor.setCharFormat(fmt)
+
+        def state() -> list[tuple[str, QRectF, str]]:
+            return [(item.toHtml(), item.absBoundingRect(qrect=True), pair.e_trans.toPlainText())
+                    for item, pair in zip(self.manager.textblk_item_list, self.manager.pairwidget_list)]
+
+        for sources, alike in (((-1, -1), True), ((20, 17), True), ((20, 16), False)):
+            with self.subTest(sources=sources):
+                selected.blk._detected_font_size, other.blk._detected_font_size = sources
+                before = state()
+                step = self.canvas.text_undo_stack.index()
+                self.manager.onAutoLayoutTextblks()
+                after = state()
+                self.assertEqual(self.canvas.text_undo_stack.index(), step + 1)
+                self.assertEqual(after[-1], before[-1])
+                self.assertEqual(selected.layout.max_font_size() == other.layout.max_font_size(), alike)
+                self.assertFalse(selected.layout.flow_overflow or other.layout.flow_overflow)
+                fmt = selected.document().find('there').charFormat()
+                self.assertTrue(fmt.fontItalic())
+                self.assertAlmostEqual(fmt.fontPointSize() / selected.layout.max_font_size(), .5, delta=.001)
+                for item, pair in zip(self.manager.textblk_item_list, self.manager.pairwidget_list):
+                    self.assertEqual(item.toPlainText(), pair.e_trans.toPlainText())
+                self.canvas.undo_textedit()
+                self.assertEqual(state(), before)
+                self.canvas.redo_textedit()
+                self.assertEqual(state(), after)
+                self.canvas.undo_textedit()
+
+    def test_pasting_shared_bubbles_keeps_distinct_groups_after_save(self) -> None:
+        self.item.setSelected(False)
+        for width in (120, 180):
+            item = self.manager.addTextBlock(self.dialogue(width))
+            item.blk.bubble_group = 'a' * 32
+            item.setSelected(True)
+        self.manager.onCopyBlkItems()
+        for _ in range(2):
+            self.manager.onPasteBlkItems(QPointF(200, 200))
+        self.manager.updateTextBlkList()
+        self.project.save()
+        groups = [block.bubble_group for block in ProjImgTrans(self.directory.name).pages['01.png'][1:]]
+        self.assertEqual(groups[::2], groups[1::2])
+        self.assertNotIn(None, groups)
+        self.assertEqual(len(set(groups)), 3)
+        item.set_bubble_shape(None, False, item.absBoundingRect(qrect=True))
+        self.assertIsNone(item.blk.to_dict()['bubble_group'])
 
     def test_automatic_layout_respects_disabled_constraint_and_manual_vertical_shapes(self) -> None:
         self.enable()
