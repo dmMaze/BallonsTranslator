@@ -223,7 +223,7 @@ Sugoi 翻译器作者: [mingshiba](https://www.patreon.com/mingshiba)
    * 详细说明见 [团子OCR说明](doc/团子OCR说明.md)
  * `YSGDetector` 是由 [lhj5426](https://github.com/lhj5426) 训练的模型，能更好地过滤日漫/CG里的拟声词。需要手动从 [YSGYoloDetector](https://huggingface.co/YSGforMTL/YSGYoloDetector) 下载模型放到 data/models 目录下。
  * `ysg_ctd` 结合 YSG 文本框与 CTD 精细掩膜；CTD 漏检的文本行保留框形掩膜，推理失败时回退到 YSG 掩膜。可在文本检测器中选择，参数独立于 `ysgyolo` 和 `ctd`，首次使用时会准备两套模型。
- * `koharu-layout-highres` 使用 [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) 检测文本并生成清理掩膜。
+ * `koharu-layout-highres` 使用 [Koharu Layout HighRes](https://huggingface.co/mayocream/koharu-layout-highres) 检测文本并生成清理掩膜。同一预测同时满足文本和拟声词的筛选条件时，优先保留文本。两类检测框分别去重，同类框的交并比（IoU）达到 0.5 或重叠面积占较小框的 80% 及以上时，仅保留置信度较高的框。
 
 
 ### OCR

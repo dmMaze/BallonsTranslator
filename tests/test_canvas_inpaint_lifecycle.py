@@ -23,8 +23,10 @@ from ballontranslator.ui.custom_widget import ImgtransProgressMessageBox
 from ballontranslator.ui import module_manager as M
 from ballontranslator.modules.inpaint.inpaint_llm import LLMInpaint
 from ballontranslator.utils.config import pcfg
+from ballontranslator.utils.imgproc_utils import QwenPadding
 from ballontranslator.utils.llm_profiles import default_codex_profile, default_profile, sync_codex_profile
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
+from ballontranslator.utils.textblock import TextBlock
 
 
 class ControlledInpainter:
@@ -256,23 +258,144 @@ class CanvasInpaintLifecycleTests(unittest.TestCase):
         self.assertEqual(snapshot.image_prompt, 'Profile prompt.')
         self.assertEqual(snapshot.image_model, 'profile-model')
 
-    def test_qwen_uses_the_queued_prompt_then_returns_to_default_cleanup(self) -> None:
+    def test_qwen_uses_queued_prompt_and_padding_until_the_next_edit(self) -> None:
         from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
 
         pcfg.drawpanel.inpainter = 'qwen-image-2-1-turbo'
         module = QwenImageTurboInpainter()
         self.manager.inpaint_thread.module = module
+        page = self.project.inpainted_array = np.zeros((200, 200, 3), np.uint8)
+        mask = np.zeros(page.shape[:2], np.uint8)
+        mask[85:115, 85:115] = 255
+        request = {'img': page, 'mask': mask, 'inpaint_rect': [0, 0, 200, 200]}
         with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
             module, 'generate_image', side_effect=lambda image, prompt: image.copy(),
         ) as generate:
             pcfg.drawpanel.inpaint_prompt_override = ' Draw a cat. '
-            self.manager.canvas_inpaint(self.request())
-            pcfg.drawpanel.inpaint_prompt_override = ''
+            pcfg.drawpanel.qwen_padding = QwenPadding(minimum=0)
+            with patch.object(self.manager.imgtrans_thread, 'isRunning', return_value=True):
+                self.manager.canvas_inpaint(request)
+                pcfg.drawpanel.inpaint_prompt_override = ''
+                pcfg.drawpanel.qwen_padding = QwenPadding()
+            self.manager._continue_canvas_inpaint()
             self.wait_until(lambda: len(self.completed) == 1)
             self.assertEqual(generate.call_args.args[1], 'Draw a cat.')
-            self.manager.canvas_inpaint(self.request())
+            self.assertEqual(generate.call_args.args[0].shape[:2], (48, 48))
+            self.manager.canvas_inpaint(request)
             self.wait_until(lambda: len(self.completed) == 2)
             self.assertEqual(generate.call_args.args[1], module.get_param_value('prompt'))
+            self.assertEqual(generate.call_args.args[0].shape[:2], (158, 158))
+
+    def test_qwen_selected_block_keeps_extra_context_out_of_mask_and_alpha_sampling(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+
+        pcfg.module.inpainter = 'qwen-image-2-1-turbo'
+        pcfg.drawpanel.rectool_method = 2  # Use Existing Mask
+        pcfg.drawpanel.qwen_padding = QwenPadding(minimum=40)
+        module = QwenImageTurboInpainter()
+        self.manager.inpaint_thread.module = module
+        thread = self.manager.imgtrans_thread
+        thread.imgtrans_proj = self.project
+        thread.post_process_mask = np.copy
+        self.project.img_array = np.zeros((200, 200, 4), np.uint8)
+        self.project.img_array[88:100, 88:100] = (20, 40, 60, 255)
+        self.project.inpainted_array = self.project.img_array.copy()
+        self.project.mask_array = np.zeros((200, 200), np.uint8)
+        self.project.mask_array[90:98, 90:98] = 255
+        self.project.mask_array[90:98, 120:130] = 255
+        block = TextBlock(xyxy=[90, 90, 98, 98])
+        with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
+            module, 'generate_image', side_effect=lambda image, prompt: image.copy(),
+        ) as generate:
+            thread._blktrans_pipeline([block], 3, [0])
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(generate.call_args.args[0].shape, (88, 88, 3))
+        self.assertEqual(block.region_inpaint_dict['inpaint_rect'], [90, 90, 98, 98])
+        self.assertEqual(block.region_inpaint_dict['mask'].shape, (8, 8))
+        self.assertTrue(np.all(block.region_inpaint_dict['inpainted'][..., 3] == 255))
+
+    def test_qwen_context_changes_rgb_input_without_changing_rectangle_transparency(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+
+        key = 'qwen-image-2-1-turbo'
+        pcfg.drawpanel.inpainter = key
+        pcfg.drawpanel.inpaint_prompt_override = 'Recolor'
+        module = QwenImageTurboInpainter()
+        self.manager.inpaint_thread.module = module
+        canvas = Canvas()
+        canvas.imgtrans_proj = self.project
+        panel = DrawingPanel(canvas, self.window)
+        panel.initDLModule(self.manager)
+        panel.setInpainterOptions([key])
+        panel.rectTool.click()
+        panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.rectPanel.autoChecker.setChecked(True)
+        try:
+            with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
+                module, 'generate_image', side_effect=lambda image, prompt: np.full_like(image, 200),
+            ) as generate, patch.object(canvas, 'updateLayers'):
+                # A two-pixel opaque rim should survive a larger RGB window. Without
+                # that rim, even a zero-padding edit should pick up transparency.
+                for padding, side, rim, alpha in (
+                    (QwenPadding(), 136, 2, 255),
+                    (QwenPadding(1, 0, 0), 8, 2, 255),
+                    (QwenPadding(1, 0, 0), 8, 0, 0),
+                ):
+                    with self.subTest(padding=padding, rim=rim):
+                        pcfg.drawpanel.qwen_padding = padding
+                        original = np.zeros((192, 192, 4), np.uint8)
+                        original[90 - rim:98 + rim, 90 - rim:98 + rim] = (20, 40, 60, 255)
+                        self.project.inpainted_array = original.copy()
+                        self.project.mask_array = np.zeros(original.shape[:2], np.uint8)
+                        count = len(self.completed)
+                        panel.on_end_create_rect(QRectF(90, 90, 8, 8), 0)
+                        self.wait_until(lambda: len(self.completed) > count)
+                        self.assertEqual(generate.call_args.args[0].shape, (side, side, 3))
+                        expected_alpha = original[..., 3].copy()
+                        expected_alpha[90:98, 90:98] = alpha
+                        np.testing.assert_array_equal(self.project.inpainted_array[..., 3], expected_alpha)
+                        np.testing.assert_array_equal(self.project.inpainted_array[94, 94, :3], [200] * 3)
+                        canvas.undo()
+                        np.testing.assert_array_equal(self.project.inpainted_array, original)
+        finally:
+            canvas.deleteLater()
+
+    def test_masked_qwen_rectangle_keeps_alpha_sampling_inside_selection(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
+
+        key = 'qwen-image-2-1-turbo'
+        pcfg.drawpanel.inpainter = key
+        pcfg.drawpanel.inpaint_prompt_override = 'Recolor'
+        pcfg.drawpanel.rectool_method = 2  # Use Existing Mask
+        module = QwenImageTurboInpainter()
+        self.manager.inpaint_thread.module = module
+        original = np.zeros((80, 80, 4), np.uint8)
+        original[20:50, 20:50] = (30, 60, 90, 255)
+        self.project.inpainted_array = original.copy()
+        self.project.mask_array = original[..., 3].copy()
+        canvas = Canvas()
+        canvas.imgtrans_proj = self.project
+        panel = DrawingPanel(canvas, self.window)
+        panel.initDLModule(self.manager)
+        panel.setInpainterOptions([key])
+        panel.rectTool.click()
+        panel.rectPanel.use_mask_checker.setChecked(True)
+        panel.rectPanel.autoChecker.setChecked(True)
+        try:
+            with patch.object(module, 'all_model_loaded', return_value=True), patch.object(
+                module, 'generate_image', side_effect=lambda image, prompt: np.full_like(image, 200),
+            ), patch.object(canvas, 'updateLayers'):
+                panel.on_end_create_rect(QRectF(20, 20, 30, 30), 0)
+                self.wait_until(lambda: len(self.completed) == 1)
+                expected = original.copy()
+                expected[20:50, 20:50, :3] = 200
+                np.testing.assert_array_equal(self.project.inpainted_array, expected)
+                canvas.undo()
+                np.testing.assert_array_equal(self.project.inpainted_array, original)
+                canvas.redo()
+                np.testing.assert_array_equal(self.project.inpainted_array, expected)
+        finally:
+            canvas.deleteLater()
 
     def test_unmasked_qwen_rectangle_reads_context_and_only_commits_selection(self) -> None:
         from ballontranslator.modules.inpaint.inpaint_qwen_image import QwenImageTurboInpainter
@@ -295,12 +418,12 @@ class CanvasInpaintLifecycleTests(unittest.TestCase):
         panel.setInpainterOptions([key])
         panel.rectTool.click()
         panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.qwen_padding.minimum.setValue(32)
         panel.rectPanel.autoChecker.setChecked(True)
 
         def redraw(image, prompt):
-            # The left margin hits the page edge, the area ratio gives 16px on
-            # the right, and half the selection height limits vertical padding.
-            np.testing.assert_array_equal(image, original[8:56, :616])
+            # A clipped left margin does not increase the right margin.
+            np.testing.assert_array_equal(image, original[:, :632])
             return np.full_like(image, (230, 208, 109))  # successful cleanup with a color cast
 
         try:

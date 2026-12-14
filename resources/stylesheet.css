@@ -14,7 +14,7 @@ Widget {
     background-color: @widgetBackgroundColor;
 }
 
-QSpinBox[paintSliderValueEditor="true"] {
+QAbstractSpinBox[paintSliderValueEditor="true"] {
     min-height: 22px;
     max-height: 22px;
     padding: 0px;
@@ -26,13 +26,13 @@ QSpinBox[paintSliderValueEditor="true"] {
     font-size: 12px;
 }
 
-QSpinBox[paintSliderValueEditor="true"]:hover,
-QSpinBox[paintSliderValueEditor="true"]:focus {
+QAbstractSpinBox[paintSliderValueEditor="true"]:hover,
+QAbstractSpinBox[paintSliderValueEditor="true"]:focus {
     border-bottom: 1px solid rgb(30, 147, 229);
 }
 
-QSpinBox[paintSliderValueEditor="true"]::up-button,
-QSpinBox[paintSliderValueEditor="true"]::down-button {
+QAbstractSpinBox[paintSliderValueEditor="true"]::up-button,
+QAbstractSpinBox[paintSliderValueEditor="true"]::down-button {
     width: 0px;
     height: 0px;
     border: none;
@@ -173,6 +173,7 @@ QWidget#DrawingPanel QComboBox::drop-down {
     border: none;
 }
 
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin,
 QWidget#ConfigContentScrollContent QSpinBox#SpellCheckDistanceSpin,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength {
     border: none;
@@ -184,6 +185,7 @@ QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength {
     font-size: 13px;
 }
 
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin:focus,
 QWidget#ConfigContentScrollContent QSpinBox#SpellCheckDistanceSpin:focus,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength:focus {
     border: none;
@@ -196,6 +198,25 @@ QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength::up-button,
 QWidget#ConfigContentScrollContent QSpinBox#AutoTateChuYokoMaxLength::down-button {
     border: none;
     background-color: transparent;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::up-button,
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::down-button {
+    border: none;
+    width: 26px;
+    background-color: transparent;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::up-arrow {
+    image: url(resources/icons/chevron-up.svg);
+    width: 11px;
+    height: 11px;
+}
+
+QWidget#ConfigContentScrollContent QDoubleSpinBox#BubbleMarginSpin::down-arrow {
+    image: url(resources/icons/chevron-down.svg);
+    width: 11px;
+    height: 11px;
 }
 
 QWidget#ConfigContentScrollContent QListWidget#SpellCheckDictionaryList,

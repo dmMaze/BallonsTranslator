@@ -3,6 +3,7 @@ from typing import Callable, List, Optional, Union
 from uuid import uuid4
 import os
 
+from qtpy import QT6
 from qtpy.QtWidgets import QApplication, QMenu, QGraphicsScene, QGraphicsSceneDragDropEvent , QGraphicsView, QGraphicsSceneDragDropEvent, QGraphicsRectItem, QGraphicsItem, QScrollBar, QGraphicsPixmapItem, QGraphicsSceneMouseEvent, QGraphicsSceneContextMenuEvent, QRubberBand
 from qtpy.QtCore import Qt, QRectF, QPointF, QPoint, Signal, QSize, QSizeF, QEvent, QTimer
 from qtpy.QtGui import QKeySequence, QPixmap, QImage, QHideEvent, QKeyEvent, QMouseEvent, QWheelEvent, QResizeEvent, QPainter, QPen, QPainterPath, QCursor, QNativeGestureEvent
@@ -49,6 +50,7 @@ class CustomGV(QGraphicsView):
     magic_wand_hover = Signal(QPointF)
     magic_wand_hover_left = Signal()
     canvas: Optional["Canvas"] = None
+    has_mouse_event = False
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,7 +80,13 @@ class CustomGV(QGraphicsView):
                     self.magic_wand_hover.emit(self.mapToScene(pos))
             elif etype == QEvent.Type.Leave:
                 self.magic_wand_hover_left.emit()
-        return super().viewportEvent(event)
+        handled = super().viewportEvent(event)
+        # Only a processed move or press guarantees Qt stored a mouse position.
+        # Disabled views can receive mouse events here that Qt ignores.
+        if (not self.has_mouse_event and handled and isinstance(event, QMouseEvent)
+                and event.type() in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)):
+            self.has_mouse_event = True
+        return handled
 
     def wheelEvent(self, event : QWheelEvent) -> None:
         # qgraphicsview always scroll content according to wheelevent
@@ -416,9 +424,29 @@ class Canvas(QGraphicsScene):
         # items can temporarily override them through Qt's native cursor rules.
         self.baseLayer.setCursor(cursor)
 
-    def clear_canvas_cursor(self) -> None:
-        if self.baseLayer.hasCursor():
-            self.baseLayer.unsetCursor()
+    def clear_canvas_cursor(self, item: Optional[QGraphicsItem] = None) -> None:
+        if item is None:
+            item = self.baseLayer
+        if not item.hasCursor():
+            return
+        view = self.gv
+        if not QT6 or view.has_mouse_event or not view.underMouse():
+            item.unsetCursor()
+            return
+
+        # Qt 6 can enter a newly shown view without a mouse move. In that
+        # case unsetCursor's viewport refresh dereferences a missing mouse
+        # event. Suppress just that refresh and use the real pointer position.
+        view.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+        try:
+            item.unsetCursor()
+        finally:
+            view.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        for candidate in view.items(view.viewport().mapFromGlobal(QCursor.pos())):
+            if candidate.isEnabled() and candidate.hasCursor():
+                view.viewport().setCursor(candidate.cursor())
+                return
+        self._restore_viewport_cursor()
 
     def _restore_viewport_cursor(self) -> None:
         if self.gv.dragMode() == QGraphicsView.DragMode.ScrollHandDrag:

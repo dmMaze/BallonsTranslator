@@ -110,6 +110,7 @@ class KoharuTests(unittest.TestCase):
         bubble_block = next(b for b in blocks if b.xyxy[0] < 50)
         self.assertIsNotNone(bubble_block.bubble_shape)
         self.assertTrue(bubble_block.bubble_layout)
+        self.assertIsNone(bubble_block.bubble_group)
         self.assertLess(bubble_block.bubble_shape.frame[2], 55)
         self.assertIsNone(next(b for b in blocks if b.xyxy[0] > 50).bubble_shape)
         self.assertFalse(next(b for b in blocks if b.xyxy[0] > 50).bubble_layout)
@@ -134,6 +135,9 @@ class KoharuTests(unittest.TestCase):
         self.assertEqual(len(blocks), 2)
         frames = sorted(block.bubble_shape.frame for block in blocks)
         self.assertTrue(all(block.bubble_layout for block in blocks))
+        self.assertTrue(blocks[0].bubble_group)
+        self.assertEqual(blocks[0].bubble_group, blocks[1].bubble_group)
+        self.assertEqual([block._detected_font_size for block in blocks], [-1, -1])
         self.assertLessEqual(frames[0][0] + frames[0][2], frames[1][0] + 1)
         np.testing.assert_array_equal(mask, expected_cleanup(np.maximum(masks[0], masks[1]) * 255))
 
@@ -238,6 +242,111 @@ class KoharuTests(unittest.TestCase):
         self.assertEqual(blocks, [])
         self.assertFalse(mask.any())
         self.detector.model.assert_not_called()
+
+    def test_one_label_per_query_prefers_eligible_text_then_highest_score(self) -> None:
+        logits = self.output['pred_logits'][0]
+        logits[1:] = -20
+        logits[0, 1] = torch.logit(torch.tensor(.95))
+        logits[0, 2] = torch.logit(torch.tensor(.9))
+        mask, blocks = self.detector.detect(self.img)
+        self.assertEqual([b.label for b in blocks], ['text'])
+        self.assertFalse(blocks[0].bubble_layout)
+        np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(0)))
+
+        # The first query's SFX score must not outrank a better text detection.
+        self.output['pred_boxes'][0, 1] = self.output['pred_boxes'][0, 0]
+        logits[1, 0] = torch.logit(torch.tensor(.9))
+        mask, blocks = self.detector.detect(self.img)
+        self.assertEqual([b.label for b in blocks], ['text'])
+        np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(1)))
+
+        logits[1, 0] = -20
+        self.detector.updateParam('label', {'text': False, 'onomatopoeia': True})
+        _, blocks = self.detector.detect(self.img)
+        self.assertEqual([b.label for b in blocks], ['onomatopoeia'])
+        self.detector.updateParam('label', {'text': True, 'onomatopoeia': True})
+        self.detector.updateParam('text threshold', .85)
+        logits[0, 1] = torch.logit(torch.tensor(.75))
+        mask, blocks = self.detector.detect(self.img)
+        self.assertEqual(blocks, [])
+        self.assertFalse(mask.any())
+
+    def test_nms_only_kept_boxes_suppress_later_detections(self) -> None:
+        # Each neighbor has IoU 0.5. The middle box loses to the left one
+        # and must not suppress the right one or contribute its full-page mask.
+        self.output['pred_boxes'][0, :3] = torch.tensor([
+            [.1875, .5, .375, .5], [.4375, .5, .375, .5], [.3125, .5, .375, .5],
+        ])
+        logits = self.output['pred_logits'][0]
+        for label, name in enumerate(('text', 'onomatopoeia')):
+            with self.subTest(label=name):
+                logits.fill_(-20)
+                logits[:3, label] = torch.logit(torch.tensor([.9, .7, .8]))
+                mask, blocks = self.detector.detect(self.img)
+                self.assertEqual(sorted((b.label, b.xyxy) for b in blocks),
+                                 [(name, [0, 10, 30, 30]), (name, [20, 10, 50, 30])])
+                np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(0) | self.expected_mask(1)))
+
+    def test_nested_text_and_sfx_use_smaller_area_and_keep_higher_score(self) -> None:
+        # The large box covers exactly 10 of the smaller box's 12.5 pixels
+        # horizontally. Their IoU is below 0.5.
+        self.output['pred_boxes'][0, :2] = torch.tensor([
+            [.1875, .5, .375, .5], [.328125, .5, .15625, .5],
+        ])
+        logits = self.output['pred_logits'][0]
+        for label, name in enumerate(('text', 'onomatopoeia')):
+            with self.subTest(label=name):
+                logits.fill_(-20)
+                logits[:2, label] = torch.logit(torch.tensor([.7, .9]))
+                mask, blocks = self.detector.detect(self.img)
+                self.assertEqual([(b.label, b.xyxy) for b in blocks], [(name, [20, 10, 33, 30])])
+                np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(1)))
+
+    def test_duplicate_bubbles_are_suppressed_but_nested_bubbles_survive(self) -> None:
+        # Only the weaker bubble contains the text. It can guide layout
+        # when nested, but not when it duplicates the stronger detection.
+        self.output['pred_logits'][0, 1, 1] = -20
+        self.output['pred_logits'][0, 3, 2] = torch.logit(torch.tensor(.8))
+        self.output['pred_masks'][0, 2, :, :4] = -2
+        _, blocks = self.detector.detect(self.img)
+        self.assertFalse(blocks[0].bubble_layout)
+        self.output['pred_boxes'][0, 3, 2:] = .25
+        _, blocks = self.detector.detect(self.img)
+        self.assertTrue(blocks[0].bubble_layout)
+
+    def test_nonfinite_bubble_box_preserves_mask_layout_but_text_boxes_are_strict(self) -> None:
+        expected_mask, expected = self.detector.detect(self.img)
+        self.assertTrue(any(b.bubble_layout for b in expected))
+        self.output['pred_boxes'][0, 2, 0] = float('nan')
+        mask, blocks = self.detector.detect(self.img)
+        np.testing.assert_array_equal(mask, expected_mask)
+        self.assertEqual([b.bubble_shape for b in blocks], [b.bubble_shape for b in expected])
+
+        self.output['pred_boxes'][0, 0, 1] = float('inf')
+        with self.assertRaisesRegex(ModuleRunError, 'non-finite box coordinates'):
+            self.detector.detect(self.img)
+
+    def test_off_page_box_cannot_suppress_visible_edge_text(self) -> None:
+        # The stronger prediction ends at the page edge and covers most
+        # of the weaker prediction's unclipped box.
+        self.output['pred_logits'][0, 1, 1] = -20
+        self.output['pred_logits'][0, 1, 0] = torch.logit(torch.tensor(.9))
+        self.output['pred_boxes'][0, :2] = torch.tensor([
+            [-.20, .5, .5, .5], [-.25, .5, .5, .5],
+        ])
+        mask, blocks = self.detector.detect(self.img)
+        self.assertEqual([b.xyxy for b in blocks], [[0, 10, 4, 30]])
+        np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(0)))
+
+    def test_half_precision_boxes_do_not_overflow_during_suppression(self) -> None:
+        self.output['pred_logits'].fill_(-20)
+        self.output['pred_logits'][0, :2, 0] = torch.tensor([2., 1.])
+        # Both 300 x 300 boxes exceed the maximum finite half-precision area.
+        self.output['pred_boxes'] = torch.full((1, 300, 4), .5, dtype=torch.float16)
+        self.output['pred_masks'].fill_(-2)
+        with np.errstate(over='raise', invalid='raise'):
+            _, blocks = self.detector.detect(np.zeros((600, 600, 3), np.uint8))
+        self.assertEqual([b.xyxy for b in blocks], [[150, 150, 450, 450]])
 
     def test_thresholds_empty_predictions_and_topk_background(self) -> None:
         self.detector.updateParam('text threshold', 1)

@@ -558,8 +558,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def apply_alignment(self) -> bool:
         """Translate settled columns without reshaping or resizing the box."""
         if self.flow_profile is not None:
-            self.reLayout()
-            return True
+            return False
         x_shift = self._alignment_column_shift()
         if abs(x_shift) <= 1e-9:
             return False
@@ -756,19 +755,22 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     if not ink.isEmpty():
                         bounds[x] = bounds.get(x, QRectF()).united(ink)
             block = block.next()
+        fraction = int(alignment) / 2
         if self.flow_profile is None:
-            top, bottom = self._effect_padding, self._effect_padding + self.available_height
+            anchor = self._effect_padding + self.available_height * fraction
         else:
-            top = self._effect_padding + max(slot.top() for slot in self.flow_slots)
-            bottom = self._effect_padding + min(slot.bottom() for slot in self.flow_slots)
-        for x, ink in bounds.items():
-            if alignment == VerticalAlignment.Top:
-                shift = top - ink.top()
-            elif alignment == VerticalAlignment.Bottom:
-                shift = bottom - ink.bottom()
+            # Iterate in document order so empty columns still consume their band.
+            anchor = self._flow_anchor([bounds[x].height() if x in bounds else 0. for x in columns])
+        for x, entries in columns.items():
+            ink = bounds.get(x)
+            if ink is None:
+                if self.flow_profile is None:
+                    continue
+                block, number = entries[0]
+                shift = anchor - block.layout().lineAt(number).y()
             else:
-                shift = (top + bottom) / 2 - ink.center().y()
-            for block, number in columns[x]:
+                shift = anchor - ink.top() - ink.height() * fraction
+            for block, number in entries:
                 line = block.layout().lineAt(number)
                 before = line.y()
                 line.setPosition(QPointF(x, before + shift))
@@ -780,7 +782,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             left = min(ink.left() for ink in bounds.values())
             right = max(ink.right() for ink in bounds.values())
             slack = self.available_width - (right - left)
-            target = self._effect_padding + slack * int(self.fontformat.alignment) / 2
+            target = self._effect_padding + slack / 2
             self._translate_columns(target - left)
 
     def reLayoutForResize(self):
@@ -2693,7 +2695,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             blk_line_spaces.append([num_rspaces, num_lspaces, char_yoffset_lst, char_idx - num_lspaces])
 
             char_bottom = char_yoffset_lst[-1] + tbr_h
-            planned_break = (self.flow_breaks is not None and self.flow_line < len(self.flow_breaks)
+            # The mandatory end of an empty paragraph is also its start.
+            # Only wrap before a cell when the current column already has one.
+            planned_break = (bool(line_not_set) and self.flow_breaks is not None and self.flow_line < len(self.flow_breaks)
                              and block.position() + char_idx >= self.flow_breaks[self.flow_line])
             out_of_vspace = (
                 force_ruby_wrap or planned_break

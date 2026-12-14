@@ -13,6 +13,7 @@ from .fontformat import (
 from .structures import List, Dict, Config, field, nested_dataclass
 from .logger import logger as LOGGER
 from .io_utils import json_dump_nested_obj, np, serialize_np
+from .imgproc_utils import QwenPadding
 from .llm_profiles import (
     LLMProfile,
     default_codex_profile,
@@ -271,6 +272,7 @@ class DrawPanelConfig(Config):
     inpaint_llm_id: str = ''
     inpaint_llm_model: str = ''
     inpaint_prompt_override: str = ''
+    qwen_padding: QwenPadding = field(default_factory=QwenPadding)
     inpainter_width: float = 30.
     inpainter_shape: int = 0
     magicwand_tolerance: int = 32
@@ -343,6 +345,37 @@ class DrawPanelConfig(Config):
                     else min(max(value, minimum), maximum)
                 )
             setattr(self, name, value)
+
+
+def _load_qwen_padding(raw: object) -> QwenPadding:
+    """Recover individual settings before constructing the immutable request values."""
+    if not isinstance(raw, Mapping):
+        LOGGER.warning('Discard invalid drawpanel.qwen_padding config.')
+        return QwenPadding()
+    for key in raw.keys() - {'ratio', 'minimum', 'maximum'}:
+        LOGGER.warning('Discard unknown drawpanel.qwen_padding.%s config.', key)
+    ratio = raw.get('ratio', QwenPadding.ratio)
+    if type(ratio) not in (int, float) or not 1 <= ratio <= QwenPadding.MAX_RATIO:
+        LOGGER.warning('Discard invalid drawpanel.qwen_padding.ratio %r.', ratio)
+        ratio = QwenPadding.ratio
+    bounds = {}
+    for key in ('minimum', 'maximum'):
+        if key in raw:
+            value = raw[key]
+            if type(value) is int and 0 <= value <= QwenPadding.MAX_PIXELS:
+                bounds[key] = value
+            else:
+                LOGGER.warning('Discard invalid drawpanel.qwen_padding.%s %r.', key, value)
+    minimum = bounds.get('minimum', QwenPadding.minimum)
+    maximum = bounds.get('maximum', QwenPadding.maximum)
+    if minimum > maximum:
+        LOGGER.warning('Conflicting Qwen padding limits %s and %s.', minimum, maximum)
+        if 'maximum' in bounds:
+            minimum = min(QwenPadding.minimum, maximum)
+        else:
+            maximum = minimum
+    return QwenPadding(round(ratio, 1), minimum, maximum)
+
 
 @nested_dataclass
 class PackageManagerConfig(Config):
@@ -444,6 +477,7 @@ class ProgramConfig(Config):
     let_writing_mode_flag: int = 0
     let_family_flag: int = 0
     let_autolayout_flag: bool = True
+    bubble_margin_ratio: float = 0.75
     let_letter_case: str = OCRTextPostprocess.NONE
     let_show_only_custom_fonts_flag: bool = False
     let_textstyle_indep_flag: bool = False
@@ -480,6 +514,20 @@ class ProgramConfig(Config):
     expand_ttransform_panel: bool = True
     excluded_fonts: List[str] = field(default_factory=list)
     custom_colors: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self._valid_bubble_margin():
+            LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', self.bubble_margin_ratio)
+            self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
+
+    def _valid_bubble_margin(self) -> bool:
+        ratio = self.bubble_margin_ratio
+        return type(ratio) in (int, float) and 0 <= ratio <= 1
+
+    def to_serializable_dict(self) -> Dict[str, object]:
+        if not self._valid_bubble_margin():
+            raise ValueError('bubble_margin_ratio must be between 0 and 1')
+        return vars(self)
 
     @staticmethod
     def load(cfg_path: str):
