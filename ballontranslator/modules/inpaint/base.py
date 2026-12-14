@@ -2,12 +2,14 @@ import sys
 
 import numpy as np
 import cv2
-from typing import List
+from typing import List, Optional
 
 from ballontranslator.utils.llm_profiles import LLM_INPAINT_KEY
 from ballontranslator.utils.registry import Registry
 from ballontranslator.utils.textblock_mask import extract_ballon_mask
-from ballontranslator.utils.imgproc_utils import enlarge_window, rotate_polygons, xywh2xyxypoly
+from ballontranslator.utils.imgproc_utils import (
+    INPAINT_ALPHA_RADIUS, AlphaRegion, enlarge_window, rotate_polygons, xywh2xyxypoly,
+)
 from ballontranslator.utils.config import pcfg
 
 from ..base import BaseModule, soft_empty_cache
@@ -50,29 +52,22 @@ def filter_mask_by_bboxes(mask: np.ndarray, textblock_list: List[TextBlock] = No
     return cv2.bitwise_and(mask, rect_mask)
 
 
-def inpaint_handle_alpha_channel(original_alpha, mask):
-    '''
-    perhaps a better idea is to feed the alpha into inpainting model, but it'll double the cost  
-    for now it just return the original alpha
-    '''
-
-    result_alpha = original_alpha.copy()
-
-    # Analyze the alpha values around the original mask to determine appropriate transparency
-    mask_dilated = cv2.dilate((mask > 127).astype(np.uint8), np.ones((15, 15), np.uint8), iterations=1)
-    surrounding_mask = mask_dilated - (mask > 127).astype(np.uint8)
-
-    if np.any(surrounding_mask > 0):
-        surrounding_alpha = original_alpha[surrounding_mask > 0]
-        if len(surrounding_alpha) > 0:
-            median_surrounding_alpha = np.median(surrounding_alpha)
-            # If surrounding area is mostly transparent (median alpha < 128),
-            # make inpainted areas transparent too
-            if median_surrounding_alpha < 128:
-                inpainted_mask = (mask > 127)
-                result_alpha[inpainted_mask] = median_surrounding_alpha
-
-    return result_alpha
+def inpaint_handle_alpha_channel(original_alpha: np.ndarray, mask: np.ndarray,
+                                 region: Optional[AlphaRegion] = None) -> np.ndarray:
+    """Clear masked pixels on transparent backgrounds using only the local sampling ring."""
+    if region is None:
+        region = np.s_[:, :]
+    binary = (mask[region] > 127).astype(np.uint8)
+    size = 2 * INPAINT_ALPHA_RADIUS + 1
+    ring = cv2.dilate(binary, np.ones((size, size), np.uint8)) - binary
+    samples = original_alpha[region][ring != 0]
+    if samples.size:
+        median = np.median(samples)
+        if median < 128:
+            result = original_alpha.copy()
+            result[region][binary != 0] = median
+            return result
+    return original_alpha
 
 
 def is_promptable_inpainter(key: str, *, local_only: bool = False) -> bool:
@@ -125,7 +120,9 @@ class InpainterBase(BaseModule):
         finally:
             self.moveToDevice(original_device, getattr(self, 'precision', None))
 
-    def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None, check_need_inpaint: bool = False, **kwargs: object) -> np.ndarray:
+    def inpaint(self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None,
+                check_need_inpaint: bool = False, *, alpha_region: Optional[AlphaRegion] = None,
+                **kwargs: object) -> np.ndarray:
         """Preserve crop and alpha handling for request-specific module options.
 
         >>> result = inpainter.inpaint(image, mask, profile=profile)  # doctest: +SKIP
@@ -165,7 +162,7 @@ class InpainterBase(BaseModule):
             result_rgb = self.memory_safe_inpaint(img_rgb, mask, textblock_list, **kwargs)
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
-                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask)
+                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask, alpha_region)
                 return np.concatenate([result_rgb, result_alpha], axis=2)
             return result_rgb
         else:
@@ -205,7 +202,7 @@ class InpainterBase(BaseModule):
             
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
-                result_alpha = inpaint_handle_alpha_channel(original_alpha, original_mask)
+                result_alpha = inpaint_handle_alpha_channel(original_alpha, original_mask, alpha_region)
                 return np.concatenate([inpainted, result_alpha], axis=2)
             return inpainted
 

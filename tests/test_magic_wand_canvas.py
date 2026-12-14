@@ -112,6 +112,21 @@ class MagicWandCanvasTests(unittest.TestCase):
         np.testing.assert_array_equal(self.project.mask_array, expected_mask)
         np.testing.assert_array_equal(self.project.inpainted_array, expected_image)
 
+    def test_wand_uses_qwen_context_limits_and_keeps_selection_holes(self) -> None:
+        key = 'qwen-image-2-1-turbo'
+        pcfg.drawpanel.inpainter = key
+        self.panel.setInpainterOptions([key])
+        controls = self.panel.qwen_padding
+        self.assertTrue(controls.isVisible())
+        controls.minimum.setValue(0)
+        controls.maximum.setValue(8)
+        self.click()
+        request = self.panel.module_manager.canvas_inpaint.call_args.args[0]
+        self.assertEqual(request['inpaint_rect'], [12, 12, 88, 88])
+        self.assertEqual(request['edit_rect'], [20, 20, 80, 80])
+        self.assertEqual(np.count_nonzero(request['mask']), 3200)
+        self.assertEqual(request['mask'][38, 38], 0)
+
     def test_pending_and_hidden_tools_do_not_submit_edits(self) -> None:
         submit = self.panel.module_manager.canvas_inpaint
         self.click()

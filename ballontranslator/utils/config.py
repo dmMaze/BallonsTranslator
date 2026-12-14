@@ -13,6 +13,7 @@ from .fontformat import (
 from .structures import List, Dict, Config, field, nested_dataclass
 from .logger import logger as LOGGER
 from .io_utils import json_dump_nested_obj, np, serialize_np
+from .imgproc_utils import QwenPadding
 from .llm_profiles import (
     LLMProfile,
     default_codex_profile,
@@ -271,6 +272,7 @@ class DrawPanelConfig(Config):
     inpaint_llm_id: str = ''
     inpaint_llm_model: str = ''
     inpaint_prompt_override: str = ''
+    qwen_padding: QwenPadding = field(default_factory=QwenPadding)
     inpainter_width: float = 30.
     inpainter_shape: int = 0
     magicwand_tolerance: int = 32
@@ -343,6 +345,37 @@ class DrawPanelConfig(Config):
                     else min(max(value, minimum), maximum)
                 )
             setattr(self, name, value)
+
+
+def _load_qwen_padding(raw: object) -> QwenPadding:
+    """Recover individual settings before constructing the immutable request values."""
+    if not isinstance(raw, Mapping):
+        LOGGER.warning('Discard invalid drawpanel.qwen_padding config.')
+        return QwenPadding()
+    for key in raw.keys() - {'ratio', 'minimum', 'maximum'}:
+        LOGGER.warning('Discard unknown drawpanel.qwen_padding.%s config.', key)
+    ratio = raw.get('ratio', QwenPadding.ratio)
+    if type(ratio) not in (int, float) or not 1 <= ratio <= QwenPadding.MAX_RATIO:
+        LOGGER.warning('Discard invalid drawpanel.qwen_padding.ratio %r.', ratio)
+        ratio = QwenPadding.ratio
+    bounds = {}
+    for key in ('minimum', 'maximum'):
+        if key in raw:
+            value = raw[key]
+            if type(value) is int and 0 <= value <= QwenPadding.MAX_PIXELS:
+                bounds[key] = value
+            else:
+                LOGGER.warning('Discard invalid drawpanel.qwen_padding.%s %r.', key, value)
+    minimum = bounds.get('minimum', QwenPadding.minimum)
+    maximum = bounds.get('maximum', QwenPadding.maximum)
+    if minimum > maximum:
+        LOGGER.warning('Conflicting Qwen padding limits %s and %s.', minimum, maximum)
+        if 'maximum' in bounds:
+            minimum = min(QwenPadding.minimum, maximum)
+        else:
+            maximum = minimum
+    return QwenPadding(round(ratio, 1), minimum, maximum)
+
 
 @nested_dataclass
 class PackageManagerConfig(Config):
@@ -486,6 +519,14 @@ class ProgramConfig(Config):
         
         with open(cfg_path, 'r', encoding='utf8') as f:
             config_dict = json.loads(f.read())
+
+        draw = config_dict.get('drawpanel')
+        if isinstance(draw, dict):
+            if 'qwen_brush_margin' in draw:
+                LOGGER.warning('Discard obsolete drawpanel.qwen_brush_margin pixel setting.')
+                draw.pop('qwen_brush_margin')
+            if 'qwen_padding' in draw:
+                draw['qwen_padding'] = _load_qwen_padding(draw['qwen_padding'])
 
         font_backend = config_dict.get('font_backend', {})
         if not isinstance(font_backend, Mapping):
