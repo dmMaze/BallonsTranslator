@@ -17,6 +17,57 @@ from ballontranslator.utils.bubble_shape import partition_bubble, trace_bubble
 if TYPE_CHECKING:
     import torch
 
+_TEXT, _SFX, _BUBBLE = 0, 1, 2
+_NMS_IOU = 0.5
+_NESTED_COVERAGE = 0.8
+
+
+def _suppress_duplicates(
+    queries: np.ndarray, labels: np.ndarray, boxes: np.ndarray, image_shape: Tuple[int, int],
+) -> np.ndarray:
+    """Return surviving indices from thresholded query/class pairs in descending score order.
+
+    >>> boxes = np.array([[0, 0, 20, 20], [0, 0, 20, 20], [2, 2, 8, 8]])
+    >>> _suppress_duplicates(np.array([4, 4, 7]), np.array([1, 0, 0]), boxes, (32, 32)).tolist()
+    [1]
+    """
+    # Koharu's one_label_per_query prefers text even over a higher-scoring
+    # class. Keep the text score's position for the subsequent greedy NMS.
+    chosen = {}
+    for index, (query, label) in enumerate(zip(queries, labels)):
+        if label == _TEXT or query not in chosen:
+            chosen[query] = index
+    keep = np.zeros(len(labels), dtype=bool)
+    keep[list(chosen.values())] = True
+
+    # Off-page boxes cannot suppress visible lettering. Compare the original
+    # float boxes for NMS, before rounding and clipping them for OCR.
+    height, width = image_shape
+    left, top, right, bottom = boxes.T
+    visible = ((np.minimum(right, width) > np.maximum(left, 0))
+               & (np.minimum(bottom, height) > np.maximum(top, 0)))
+    keep &= visible | (labels == _BUBBLE)
+    if not np.any(keep & (labels != _BUBBLE)):
+        return np.empty(0, dtype=np.intp)
+
+    area = np.maximum(0, right - left) * np.maximum(0, bottom - top)
+    for label in (_TEXT, _SFX, _BUBBLE):
+        ranked = np.flatnonzero(keep & visible & (labels == label))
+        while len(ranked) > 1:
+            best, rest = ranked[0], ranked[1:]
+            dx = np.minimum(right[best], right[rest]) - np.maximum(left[best], left[rest])
+            dy = np.minimum(bottom[best], bottom[rest]) - np.maximum(top[best], top[rest])
+            intersection = np.maximum(0, dx) * np.maximum(0, dy)
+            duplicate = intersection >= _NMS_IOU * (area[best] + area[rest] - intersection)
+            # Nested bubbles are valid. Use Koharu's text rule for SFX too,
+            # in place of its separate glyph-mask merging pass.
+            if label != _BUBBLE:
+                duplicate |= intersection >= _NESTED_COVERAGE * np.minimum(area[best], area[rest])
+            duplicate &= intersection > 0
+            keep[rest[duplicate]] = False
+            ranked = rest[~duplicate]
+    return np.flatnonzero(keep)
+
 
 def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
     """Infer rotation and vertical writing from Koharu's mask projection profiles.
@@ -290,30 +341,42 @@ class KoharuDetector(TextDetectorBase):
             self.get_param_value('onomatopoeia threshold') if enabled['onomatopoeia'] else float('inf'),
             .5, float('inf'), float('inf'),
         ])
-        keep = scores > thresholds[labels]
-        queries = queries[keep]
-        labels = labels[keep].cpu().tolist()
-        boxes = output['pred_boxes'][0, queries]
-        boxes = torch.cat((boxes[:, :2] - boxes[:, 2:] / 2, boxes[:, :2] + boxes[:, 2:] / 2), dim=-1)
+        pairs = torch.stack((queries, labels), dim=1)[scores > thresholds[labels]]
+        if not len(pairs):
+            return mask, []
+        # Even a 256 x 256 box overflows a half-precision area calculation.
+        boxes = output['pred_boxes'][0, pairs[:, 0]].float()
+        centers, half_sizes = boxes[:, :2], boxes[:, 2:] / 2
+        boxes = torch.cat((centers - half_sizes, centers + half_sizes), dim=-1)
         boxes = (boxes * boxes.new_tensor([width, height, width, height])).cpu().numpy()
+        queries, labels = pairs.cpu().numpy().T
+        invalid = ~np.isfinite(boxes).all(axis=1)
+        if invalid.any():
+            if np.any(labels[invalid] != _BUBBLE):
+                raise ValueError('Koharu returned non-finite box coordinates')
+            # Bubble association uses only the mask. Exclude an unusable
+            # bubble box from NMS without losing its layout constraint.
+            boxes[invalid] = 0
+        kept = _suppress_duplicates(queries, labels, boxes, image_shape)
+        if not len(kept):
+            return mask, []
+        labels, boxes = labels[kept], boxes[kept]
         # Transfer native masks once; projecting one at a time avoids an N-by-page allocation.
-        masks = output['pred_masks'][0, queries].cpu()
+        pred_masks = output['pred_masks'][0]
+        mask_queries = torch.as_tensor(queries[kept], device=pred_masks.device)
+        masks = pred_masks.index_select(0, mask_queries).cpu()
         native_masks = masks.numpy() > 0
         mask_scale = np.array([native_masks.shape[2] / width, native_masks.shape[1] / height])
-        bubbles = sorted((i for i, label in enumerate(labels) if label == 2),
+        bubbles = sorted((i for i, label in enumerate(labels) if label == _BUBBLE),
                          key=lambda i: np.count_nonzero(native_masks[i]))
         associations = {i: [] for i in bubbles}
         blocks = []
         multiplier = self.get_param_value('font size multiplier')
         for index, (label, box, instance) in enumerate(zip(labels, boxes, masks)):
-            if label == 2:
+            if label == _BUBBLE:
                 continue
-            if not np.isfinite(box).all():
-                raise ValueError('Koharu returned non-finite box coordinates')
             x1, y1 = np.maximum(np.floor(box[:2]), 0).astype(int)
             x2, y2 = np.minimum(np.ceil(box[2:]), [width, height]).astype(int)
-            if x2 <= x1 or y2 <= y1:
-                continue
             projected = F.interpolate(instance[None, None], image_shape, mode='bilinear', align_corners=False)
             foreground = projected[0, 0].numpy() > 0
             mask[foreground] = 255
