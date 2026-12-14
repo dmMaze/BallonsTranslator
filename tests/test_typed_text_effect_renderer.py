@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -15,10 +16,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from qtpy.QtCore import QPointF, QRectF, Qt, qInstallMessageHandler
+from qtpy import API
+from qtpy.QtCore import QPointF, QRectF, QStandardPaths, Qt, qInstallMessageHandler
 from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QColor,
+    QFontDatabase,
     QImage,
     QInputMethodEvent,
     QPainter,
@@ -37,7 +40,9 @@ from qtpy.QtWidgets import (
     QStyleOptionGraphicsItem,
 )
 
+from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.misc import pixmap2ndarray
+from ballontranslator.ui.text_engine.bubble_layout import fit_text_in_shape
 from ballontranslator.ui.text_engine.item import TextBlkItem
 from ballontranslator.ui.text_engine.rendering.native_paint import draw_native_layout
 from ballontranslator.ui.text_engine.rendering.raster import (
@@ -58,10 +63,14 @@ from ballontranslator.ui.text_engine.effects.shadow import (
     render_glow_alpha,
     render_shadow_alpha,
 )
+from ballontranslator.utils import shared
+from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.fontformat import (
     FontFormat,
+    ProjectiveTextTransform,
     SineTextTransform,
     TextTransformStack,
+    px2pt,
 )
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
@@ -267,6 +276,25 @@ class TypedTextEffectRendererTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+        # The test runner skips the binding setup in launch.py.
+        binding = patch.object(shared, 'USE_PYSIDE6', API == 'pyside6')
+        binding.start()
+        cls.addClassCleanup(binding.stop)
+        # The Windows offscreen backend can start with an empty database.
+        # Try the project default and the faces used by the pixel comparisons.
+        db = QFontDatabase() if API == 'pyqt5' else QFontDatabase
+        if not db.families():
+            for name in ('msyh.ttc', 'arial.ttf', 'malgun.ttf'):
+                path = QStandardPaths.locate(QStandardPaths.StandardLocation.FontsLocation, name)
+                font_id = db.addApplicationFont(path) if path else -1
+                if font_id >= 0:
+                    cls.addClassCleanup(db.removeApplicationFont, font_id)
+            if not db.families():
+                assets = Path(__file__).resolve().parents[1] / 'ballontranslator/assets'
+                font_id = db.addApplicationFont(str(assets / 'font_refresh/Abel-Regular.ttf'))
+                if font_id < 0:
+                    raise RuntimeError('Cannot load the bundled test font')
+                cls.addClassCleanup(db.removeApplicationFont, font_id)
 
     @classmethod
     def _item(cls, stack: TextEffectStack, vertical: bool = False):
@@ -277,6 +305,21 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         block.fontformat.frgb = [240, 20, 20]
         block.fontformat.text_effects = stack
         return TextBlkItem(block, 1)
+
+    _white_stroke = StrokeEffect(width=0.18, paint=SolidPaint((255, 255, 255)))
+
+    def _black_text(self, text: str, *, vertical: bool = False) -> TextBlkItem:
+        item = TextBlkItem(TextBlock(
+            [0, 0, 320, 180], _bounding_rect=[0, 0, 320, 180],
+            translation=text, text_layout_version=1,
+            fontformat=FontFormat(
+                font_size=32, alignment=1, vertical=vertical, frgb=[0, 0, 0],
+            ),
+        ), 0)
+        scene = QGraphicsScene()
+        self.addCleanup(scene.deleteLater)
+        scene.addItem(item)
+        return item
 
     @staticmethod
     def _render(item: TextBlkItem) -> np.ndarray:
@@ -919,58 +962,34 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         )
         self.assertEqual(stop_colored[0, 0].tolist(), [0, 100, 240, 64])
 
-    def test_canonical_alpha_is_extracted_for_consumers_and_center_clip(self):
-        text_fill = TextFillEffect(
-            paint=self._constant_gradient((20, 60, 220))
-        )
-        item = self._item(TextEffectStack(effects=(text_fill,)))
-        renderer = item.effect_renderer
-        renderer._effect_raster_state.effect_source_cache.clear()
-        with patch.object(
-            renderer, '_pixmap_alpha', wraps=renderer._pixmap_alpha
-        ) as pixmap_alpha:
-            rendered = renderer._render_pre_mask_effect_surface(
-                renderer.boundingRect(), 1.0
-            )
-        self.assertEqual(pixmap_alpha.call_count, 0)
-        self.assertGreater(np.count_nonzero(
-            pixmap2ndarray(rendered, keep_alpha=True)[..., 3]
-        ), 0)
-
-        center_gradient = self._item(TextEffectStack(effects=(
-            StrokeEffect(
-                width=0.2,
-                position='center',
-                paint=LinearGradientPaint(),
-            ),
-        )))
-        renderer = center_gradient.effect_renderer
-        renderer._effect_raster_state.effect_source_cache.clear()
-        with patch.object(
-            renderer, '_pixmap_alpha', wraps=renderer._pixmap_alpha
-        ) as pixmap_alpha:
-            renderer._render_pre_mask_effect_surface(
-                renderer.boundingRect(), 1.0
-            )
-        self.assertEqual(pixmap_alpha.call_count, 1)
-
-        consumers = (
-            ShadowEffect(),
-            ShadowEffect(shadow_type='inner'),
-            StrokeEffect(width=0.2, position='outside'),
-        )
-        for effect in consumers:
-            with self.subTest(effect=effect):
-                item = self._item(TextEffectStack(effects=(effect,)))
+    def test_canonical_alpha_is_extracted_only_when_needed(self) -> None:
+        fill = TextFillEffect(paint=self._constant_gradient((20, 60, 220)))
+        stroke = StrokeEffect(width=0.2)
+        center = replace(stroke, position='center', paint=LinearGradientPaint())
+        # An opaque face can cover the inner edge of an outside stroke.
+        # Hollow removes that face, so its outline needs an explicit clip.
+        for effects, alpha_reads in (
+            ((fill,), 0),
+            ((center,), 0),
+            ((stroke,), 0),
+            ((replace(stroke, position='inside'),), 1),
+            ((stroke, HollowEffect()), 1),
+            ((ShadowEffect(),), 1),
+            ((ShadowEffect(shadow_type='inner'),), 1),
+        ):
+            with self.subTest(effects=effects):
+                item = self._item(TextEffectStack(effects=effects))
+                self.addCleanup(item.deleteLater)
                 renderer = item.effect_renderer
                 renderer._effect_raster_state.effect_source_cache.clear()
                 with patch.object(
                     renderer, '_pixmap_alpha', wraps=renderer._pixmap_alpha
                 ) as pixmap_alpha:
-                    renderer._render_pre_mask_effect_surface(
+                    frame = renderer._render_pre_mask_effect_surface(
                         renderer.boundingRect(), 1.0
                     )
-                self.assertGreater(pixmap_alpha.call_count, 0)
+                self.assertEqual(pixmap_alpha.call_count, alpha_reads)
+                self.assertTrue(np.any(pixmap2ndarray(frame)[..., 3]))
 
     @staticmethod
     def _constant_gradient(color, stop_opacity=1.0):
@@ -1376,6 +1395,235 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             self.assertEqual(renderer._effect_flags(), (True, True))
         self.assertGreater(np.count_nonzero(self._render(item)[..., 3]), 0)
 
+    def _check_outside_stroke(
+        self, item: TextBlkItem, *, export: bool, widths: tuple[float, ...] = (0.18,),
+    ) -> None:
+        # White on white isolates the face. Black behind it rules out an
+        # accidentally invisible stroke, including on the export path.
+        scene = item.scene()
+        item.set_export_effect_render(export)
+        scene.setBackgroundBrush(QColor('white'))
+        plain = self._render(item)
+        self.assertTrue(np.any(plain[..., 0] < 128))
+        for width in widths:
+            stroke = replace(self._white_stroke, width=width)
+            item.set_text_effects(TextEffectStack(effects=(stroke,)))
+            np.testing.assert_array_equal(self._render(item), plain)
+            scene.setBackgroundBrush(QColor('black'))
+            self.assertTrue(np.any(self._render(item)[..., 0] > 200))
+            scene.setBackgroundBrush(QColor('white'))
+        item.set_text_effects(TextEffectStack())
+        np.testing.assert_array_equal(self._render(item), plain)
+        self.assertIsNone(item.export_effect_error)
+        item.set_export_effect_render(False)
+
+    @staticmethod
+    def _unpadded_lines(item: TextBlkItem) -> list[tuple[int, int, QPointF]]:
+        # A 1/64 px error may only become visible at a different zoom or DPI.
+        origin = QPointF(item.padding(), item.padding())
+        lines = []
+        block = item.document().firstBlock()
+        while block.isValid():
+            layout = block.layout()
+            for number in range(layout.lineCount()):
+                line = layout.lineAt(number)
+                lines.append((block.position() + line.textStart(), line.textLength(), line.position() - origin))
+            block = block.next()
+        return lines
+
+    def test_bubble_fit_ignores_outside_stroke_on_both_edges(self) -> None:
+        pinch = ((0, 0), (1, 0), (1, .476), (.86, .479), (.86, .521), (1, .524),
+                 (1, 1), (0, 1), (0, .524), (.14, .521), (.14, .479), (0, .476))
+        corner = ((0, 0), (1, 0), (1, .5), (.5, .5), (.5, 1), (0, 1))
+        for vertical, text in ((False, 'A wider line\nA wide line'), (True, '천지현황우주\n천지현황우')):
+            frame = (0, 0, 180, 216) if vertical else (0, 0, 320, 190)
+            for points in (pinch, corner):
+                for edge in (0, 2):
+                    with self.subTest(vertical=vertical, edge=edge, pinch=points is pinch), \
+                            patch.object(pcfg, 'bubble_margin_ratio', .35):
+                        nodes = [(1 - x if edge else x, y) for x, y in points]
+                        if vertical:
+                            nodes = [(1 - y, x) for x, y in nodes]
+                        shape = BubbleShape(frame, tuple(point * 3 for point in nodes))
+                        # Start both fits from the same unscaled document. Refitting
+                        # a previously rounded rich-text size can hide drift.
+                        results = []
+                        for enabled in (False, True):
+                            item = self._black_text(text, vertical=vertical)
+                            item.setAlignment(edge)
+                            item.setVerticalAlignment(edge)
+                            item.set_bubble_shape(shape, True, QRectF(*frame))
+                            stack = TextEffectStack(effects=(self._white_stroke,))
+                            if enabled:
+                                item.set_text_effects(stack)
+                            fit = fit_text_in_shape(item, auto_size=True)
+                            self.assertFalse(fit.overflow)
+                            lines = self._unpadded_lines(item)
+                            results.append((fit.font_size, lines))
+                            item.scene().setBackgroundBrush(QColor('white'))
+                            pixels = self._render(item)
+                            item.set_text_effects(TextEffectStack() if enabled else stack)
+                            self.assertEqual(self._unpadded_lines(item), lines)
+                            np.testing.assert_array_equal(self._render(item), pixels)
+                        self.assertEqual(results[0], results[1])
+
+    @patch.object(pcfg, 'bubble_margin_ratio', 1.)
+    def test_right_aligned_bubble_keeps_wide_ruby_across_zero(self) -> None:
+        item = self._black_text('日本\n語')
+        item.setFontFamily('Malgun Gothic')
+        item.setFontSize(px2pt(25))
+        item.setAlignment(2)
+        frame = (48, 26, 255, 158)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        item.startEdit()
+        cursor = item.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(2, QTextCursor.MoveMode.KeepAnchor)
+        item.setTextCursor(cursor)
+        item.setRuby('group', 'にほんごです', 'over')
+        item.endEdit(keep_focus=False)
+        lines = self._unpadded_lines(item)
+        item.scene().setBackgroundBrush(QColor('white'))
+        plain = self._render(item)
+        for width in (.18, 1., 2.):
+            item.set_text_effects(TextEffectStack(effects=(replace(self._white_stroke, width=width),)))
+            self.assertEqual(self._unpadded_lines(item), lines)
+            np.testing.assert_array_equal(self._render(item), plain)
+
+    def test_bubble_margin_refreshes_projected_stroke(self) -> None:
+        item = self._black_text('안녕,\n반가워!')
+        frame = (48, 26, 255, 158)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        item.set_text_transform(TextTransformStack((
+            ProjectiveTextTransform(vertical_scale=1.2, rotation_y=20, perspective=.6),
+        )))
+        for margin in (.75, .35, 1., .75):
+            with self.subTest(margin=margin), patch.object(pcfg, 'bubble_margin_ratio', margin):
+                # The margin control reflows the existing item while its
+                # stroke is active. A stale projected surface must not survive.
+                item.refresh_layout()
+                item.scene().setBackgroundBrush(QColor('white'))
+                refreshed = self._render(item)
+                item.set_text_effects(TextEffectStack())
+                np.testing.assert_array_equal(self._render(item), refreshed)
+                self._check_outside_stroke(item, export=False)
+                self._check_outside_stroke(item, export=True)
+                item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+
+    def test_first_outline_layout_uses_document_dpi(self) -> None:
+        item = self._black_text('Test\nHello!')
+        device = QImage(420, 260, QImage.Format.Format_ARGB32_Premultiplied)
+        device.setDotsPerMeterX(5669)
+        device.setDotsPerMeterY(5669)
+        original = item.layout.paintDevice()
+        try:
+            item.layout.setPaintDevice(device)
+            item.layout.reLayoutEverything()
+            renderer = item.effect_renderer
+            clone = renderer._clone_outline_document()
+            renderer._prepare_outline_layout(clone, stroke=True)
+            live = item.document().firstBlock().layout().lineAt(0)
+            copied = clone.firstBlock().layout().lineAt(0)
+            self.assertGreater(live.naturalTextWidth(), 0)
+            self.assertEqual(copied.naturalTextWidth(), live.naturalTextWidth())
+        finally:
+            item.layout.setPaintDevice(original)
+
+    def test_failed_translucent_group_leaves_destination_intact(self) -> None:
+        item = self._black_text('Test')
+        item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+        renderer = item.effect_renderer
+        option = QStyleOptionGraphicsItem()
+        option.exposedRect = item.boundingRect()
+        image = QImage(420, 260, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        untouched = image.copy()
+
+        def fail(layer: QPainter, *_args: object, **_kwargs: object) -> None:
+            layer.fillRect(QRectF(20, 20, 10, 7), QColor('red'))
+            raise ValueError('interrupted paint')
+
+        painter = QPainter(image)
+        try:
+            painter.setOpacity(.5)
+            with patch.object(renderer, '_draw_effects', fail), self.assertRaisesRegex(ValueError, 'interrupted'):
+                renderer.paint_item(painter, option, None, super(TextBlkItem, item).paint)
+            self.assertEqual(image, untouched)
+            renderer.paint_item(painter, option, None, super(TextBlkItem, item).paint)
+        finally:
+            painter.end()
+        self.assertNotEqual(image, untouched)
+
+    def test_outside_stroke_preserves_rotated_text_box(self) -> None:
+        item = self._black_text('안녕')
+        item.setAngle(12)  # Item rotation is independent of text transforms.
+        for export in (False, True):
+            with self.subTest(export=export):
+                self._check_outside_stroke(item, export=export)
+
+    def test_outside_stroke_keeps_overflowing_vertical_bubble_ink(self) -> None:
+        item = self._black_text('안녕', vertical=True)
+        frame = QRectF(140, 60, 40, 60)
+        item.set_bubble_shape(BubbleShape.rectangle(frame.getRect()), True, frame)
+        for scale in (1.0, 1.2):
+            item.set_text_transform(TextTransformStack((
+                ProjectiveTextTransform(vertical_scale=scale),
+            )))
+            for export in (False, True):
+                with self.subTest(scale=scale, export=export):
+                    self._check_outside_stroke(item, export=export, widths=(0.18, 1.0))
+
+    def test_outside_stroke_keeps_emphasis_and_base_text_in_place(self) -> None:
+        item = self._black_text('日本')
+        item.setFontFamily('Malgun Gothic')
+        item.setRect([0, 0, 242, 145])
+        item.startEdit()
+        cursor = item.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        item.setTextCursor(cursor)
+        item.setEmphasis('filled dot', 'over right')
+        item.endEdit(keep_focus=False)
+        item.set_text_transform(TextTransformStack((
+            ProjectiveTextTransform(vertical_scale=1.2),
+        )))
+        item.scene().setBackgroundBrush(QColor('white'))
+        for size in (24, 30):
+            with self.subTest(points=size):
+                item.setFontSize(size)
+                plain = self._render(item)
+                # A fractional drift can be invisible until zoom or export
+                # moves either the mark or the base across a pixel boundary.
+                block = item.document().firstBlock()
+                top = block.layout().lineAt(0).y()
+                item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+                np.testing.assert_array_equal(self._render(item), plain)
+                self.assertEqual(block.layout().lineAt(0).y() - item.padding(), top)
+            item.set_text_effects(TextEffectStack())
+
+    def test_outside_stroke_preserves_glyphs_and_combined_digits(self) -> None:
+        for text, vertical in (('안녕', False), ('第12話', True), ('第１２話', True)):
+            item = self._black_text(text, vertical=vertical)
+            if vertical:
+                item.startEdit()
+                self._combine_digits(item)
+                item.endEdit(keep_focus=False)
+            # Fractional placement exposes rounding changes from effect padding.
+            item.setPos(0.375, 0.375)
+            for scale, export in ((1.0, False), (1.2, False), (1.2, True)):
+                with self.subTest(text=text, scale=scale, export=export):
+                    item.set_text_transform(TextTransformStack((
+                        ProjectiveTextTransform(vertical_scale=scale),
+                    )))
+                    self._check_outside_stroke(item, export=export, widths=(0.18, 1.0))
+
+    def _combine_digits(self, item: TextBlkItem) -> None:
+        cursor = item.textCursor()
+        cursor.setPosition(1)
+        cursor.setPosition(3, QTextCursor.MoveMode.KeepAnchor)
+        item.setTextCursor(cursor)
+        item.setTateChuYoko(True)
+        self.assertTrue(item.tate_chu_yoko_enabled())
+
     def test_noop_filter_preserves_public_center_stroke_appearance(self):
         noop = FilterEffect('builtin:noise', params={
             'amount': 0.0, 'mode': 'monochrome', 'seed': 1,
@@ -1439,53 +1687,33 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             )), preview=True)
         self.assertEqual(paint_stroke.call_count, 0)
 
-    def test_gradient_stroke_positions_flip_hollow_and_multiple_paints(self):
-        def gradient(angle=0.0):
+    def test_gradient_stroke_positions_flip_hollow_and_multiple_paints(self) -> None:
+        def gradient(angle: float = 0.0) -> LinearGradientPaint:
             return LinearGradientPaint(stops=(
                 GradientStop(0.0, (255, 0, 0), 1.0),
                 GradientStop(0.1, (0, 255, 0), 0.5),
                 GradientStop(0.2, (0, 0, 255), 1.0),
             ), angle=angle)
 
-        rendered = {}
+        # Keep the glyphs fixed and black so only the stroke contributes
+        # red or blue when the gradient reverses.
+        item = self._black_text('\N{FULL BLOCK}' * 5)
         for position in ('inside', 'center', 'outside'):
-            item = self._item(TextEffectStack(effects=(StrokeEffect(
-                width=0.28,
-                position=position,
-                paint=gradient(),
-            ),)))
-            item.setPlainText('\N{FULL BLOCK}' * 5)
-            item.layout.reLayoutEverything()
-            item.repaint_background()
-            rendered[position] = self._render(item)
-            pixels = rendered[position]
-            self.assertTrue(np.any(
-                (pixels[..., 0] > 140) & (pixels[..., 2] < 100)
-            ))
-            self.assertTrue(np.any(
-                (pixels[..., 2] > 130)
-                & (pixels[..., 2] > pixels[..., 0])
-            ))
-
-        normal = rendered['center']
-        flipped_item = self._item(TextEffectStack(effects=(StrokeEffect(
-            width=0.28,
-            paint=gradient(180),
-            position='center',
-        ),)))
-        flipped_item.setPlainText('\N{FULL BLOCK}')
-        flipped_item.layout.reLayoutEverything()
-        flipped_item.repaint_background()
-        flipped = self._render(flipped_item)
-
-        def channel_center(pixels, channel):
-            mask = (pixels[..., channel] > 140) & (pixels[..., 3] > 20)
-            return np.argwhere(mask)[:, 1].mean()
-
-        self.assertLess(channel_center(normal, 0), channel_center(normal, 2))
-        self.assertGreater(
-            channel_center(flipped, 0), channel_center(flipped, 2)
-        )
+            for angle in (0.0, 180.0):
+                with self.subTest(position=position, angle=angle):
+                    stroke = StrokeEffect(
+                        width=0.28, position=position,
+                        paint=replace(gradient(angle), scale=0.1),
+                    )
+                    item.set_text_effects(TextEffectStack(effects=(stroke,)))
+                    red, _, blue, alpha = np.moveaxis(self._render(item), -1, 0)
+                    red_x = np.nonzero((red > 140) & (blue < 100) & (alpha > 20))[1]
+                    blue_x = np.nonzero((blue > 140) & (red < 100) & (alpha > 20))[1]
+                    self.assertTrue(red_x.size and blue_x.size)
+                    if angle == 0.0:
+                        self.assertLess(red_x.max(), blue_x.min())
+                    else:
+                        self.assertGreater(red_x.min(), blue_x.max())
 
         hollow = self._item(TextEffectStack(effects=(
             StrokeEffect(width=0.28, paint=gradient()),
@@ -1657,6 +1885,39 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 else:
                     self.assertGreater(np.count_nonzero(outside_source), 0)
 
+    def test_sine_export_near_raster_limits(self) -> None:
+        # The 2050-wide case fits by four pixels. Rounding its half-pixel
+        # origin outwards alone breaks the budget, even without the border.
+        for width, height in ((2048, 1705), (2050, 1705), (8192, 256), (8193, 256)):
+            with self.subTest(width=width, height=height):
+                canvas = Canvas()
+                self.addCleanup(canvas.deleteLater)
+                canvas.imgtrans_proj = ProjImgTrans()
+                page_width, page_height = width + 64, height + 400
+                canvas.baseLayer.setRect(QRectF(0, 0, page_width, page_height))
+                canvas.imgtrans_proj.inpainted_array = np.full(
+                    (page_height, page_width, 3), 255, dtype=np.uint8,
+                )
+                block = TextBlock(
+                    _bounding_rect=[32, 200, width, height],
+                    translation='Sine export', text_layout_version=1,
+                    fontformat=FontFormat(
+                        font_size=46, alignment=1, frgb=[0, 0, 0],
+                        text_transform=TextTransformStack((SineTextTransform(),)),
+                    ),
+                )
+                item = TextBlkItem(block, 0)
+                item.setParentItem(canvas.textLayer)
+                self.assertTrue(item.geometry_controller.uses_surface_warp())
+                if width == 8193:
+                    # The source itself exceeds the limit. Export must stay strict.
+                    with self.assertRaises(EffectRasterAllocationError):
+                        canvas.render_result_img()
+                    continue
+                result = canvas.render_result_img()
+                self.assertEqual((result.width(), result.height()), (page_width, page_height))
+                self.assertLess(pixmap2ndarray(result)[..., 0].min(), 128)
+
     def test_inside_does_not_add_nonlinear_external_padding(self):
         transform = TextTransformStack((SineTextTransform(),))
         plain = self._item(TextEffectStack())
@@ -1703,16 +1964,18 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             pixels[..., 0][exterior] > pixels[..., 2][exterior]
         ))
 
-    def test_drop_preserves_fractional_relative_offset(self):
+    def test_drop_preserves_fractional_relative_offset(self) -> None:
         item = self._item(TextEffectStack())
         source_alpha = np.zeros((7, 7), dtype=np.uint8)
         source_alpha[3, 3] = 255
 
+        # With no stroke, the same glyphs cast and occlude the shadow.
         pixmap = item.effect_renderer._shadow_pixmap(
             source_alpha,
             ShadowEffect(angle=0.0, distance=0.01),
             item.effect_renderer.boundingRect(),
             1.0,
+            canonical_alpha=source_alpha,
         )
         alpha = pixmap2ndarray(pixmap, keep_alpha=True)[..., 3]
 
@@ -1722,7 +1985,7 @@ class TypedTextEffectRendererTest(unittest.TestCase):
 
     def test_shadow_gradient_color_and_stop_opacity_share_block_coordinates(
         self,
-    ):
+    ) -> None:
         item = self._item(TextEffectStack())
         renderer = item.effect_renderer
         source_alpha = np.zeros((1, 6), dtype=np.uint8)
@@ -1744,7 +2007,7 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             renderer, '_shadow_metrics', return_value=(0.0, 0.0, 2.0, 0.0)
         ):
             pixmap = renderer._shadow_pixmap(
-                source_alpha, shadow, rect, 1.0
+                source_alpha, shadow, rect, 1.0, canonical_alpha=source_alpha
             )
         pixels = pixmap2ndarray(pixmap, keep_alpha=True)
 
@@ -2165,8 +2428,9 @@ class TypedTextEffectRendererTest(unittest.TestCase):
 
         feedback = item.effect_renderer._editing_feedback_context(context)
 
-        self.assertEqual(len(feedback.selections), 2)
-        replay_format = feedback.selections[1].format
+        selections = feedback.selections
+        self.assertEqual(len(selections), 2)
+        replay_format = selections[1].format
         self.assertEqual(replay_format.foreground().color().alpha(), 0)
         self.assertEqual(
             replay_format.background().color(), QColor('#3f51b5')
@@ -2613,6 +2877,51 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         self.assertIsNone(renderer._effect_raster_state)
         self.assertIsNone(renderer._preview_effect_raster_state)
         self.assertIsNone(renderer._export_effect_raster_state)
+
+    def test_pixel_sized_strokes_ignore_the_block_default(self) -> None:
+        stroke = replace(self._white_stroke, width=0.25)
+        rich_text = (
+            '<span style="font-size:48px">A</span>'
+            '<span style="font-size:12px">B</span>'
+        )
+        for vertical in (False, True):
+            reference = None
+            for default in (16, 32):
+                with self.subTest(vertical=vertical, default=default):
+                    item = TextBlkItem(TextBlock(
+                        [0, 0, 320, 180], _bounding_rect=[0, 0, 320, 180],
+                        translation='AB', rich_text=rich_text, text_layout_version=1,
+                        fontformat=FontFormat(
+                            font_size=default, vertical=vertical,
+                            text_effects=TextEffectStack(effects=(stroke,)),
+                        ),
+                    ), 0)
+                    self.addCleanup(item.deleteLater)
+                    # Live outlines and the cloned surface must use each run's
+                    # own size. Only the largest run determines effect padding.
+                    selections = item.effect_renderer._stroke_paint_context().selections
+                    widths = [sel.format.textOutline().widthF() for sel in selections]
+                    self.assertEqual(widths, [12.0, 3.0])
+                    self.assertEqual(item.layout.max_font_size(to_px=True), 48.0)
+                    pixels = self._render(item)
+                    self.assertTrue(pixels[..., 3].any())
+                    if reference is None:
+                        reference = pixels
+                    else:
+                        np.testing.assert_array_equal(pixels, reference)
+
+    def test_cloned_outline_respects_inherited_font_size(self) -> None:
+        item = self._black_text('ABC')
+        item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+        cursor = item.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.setCharFormat(QTextCharFormat())
+        inherited = cursor.charFormat()
+        self.assertEqual(inherited.fontPointSize(), 0)
+        before = self._render(item)
+        inherited.setFontPointSize(inherited.font().pointSizeF())
+        cursor.setCharFormat(inherited)
+        np.testing.assert_array_equal(self._render(item), before)
 
     def test_positioned_stroke_coverage_cache_misses_and_lifecycle(self):
         stroke = StrokeEffect(

@@ -1,6 +1,6 @@
 """Geometry and transform lifecycle for one ``TextBlkItem``."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 import math
 from typing import Iterator, Optional, TYPE_CHECKING
@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
     QGraphicsItem,
     QGraphicsTextItem,
     QStyleOptionGraphicsItem,
+    QWidget,
 )
 
 from ballontranslator.utils.fontformat import (
@@ -220,9 +221,10 @@ class TextItemGeometryController:
         source_paint_rect = self.source_paint_rect()
         rect = rect.united(source_paint_rect)
         if self.visual_mapper is not None:
-            rect = rect.united(
-                self.visual_mapper.visual_bounds(source_paint_rect)
+            _, output = NonlinearTextSurfaceRenderer.raster_bounds(
+                self.visual_mapper, source_paint_rect
             )
+            rect = rect.united(output)
         return rect
 
     def source_rect(self) -> QRectF:
@@ -409,7 +411,7 @@ class TextItemGeometryController:
         record = stages[stack_index]
         if not isinstance(record.transform, ProjectiveTextTransform):
             return None
-        source = record.context.source_bounds.center()
+        source = record.context.logical_bounds.center()
         for prefix in reversed(stages[:stack_index]):
             if prefix.mapper is not None:
                 source = prefix.mapper.inverse_point(
@@ -535,7 +537,9 @@ class TextItemGeometryController:
 
         return map_points
 
-    def capture_scene_to_source_mapper(self):
+    def capture_scene_to_source_mapper(
+        self, *, resize: bool = False,
+    ) -> Optional[Callable[..., QPointF]]:
         """Freeze the item mapping used for one shape-controller drag.
 
         Resizing changes both the nonlinear mapper and the item's position.
@@ -546,6 +550,8 @@ class TextItemGeometryController:
         if not invertible:
             return None
         visual_mapper = self.visual_mapper
+        if resize and visual_mapper is not None:
+            visual_mapper = visual_mapper.for_resize()
 
         def map_point(
             scene_point: QPointF,
@@ -817,6 +823,29 @@ class TextItemGeometryController:
         self.request_update()
         return geometry_changed
 
+    @staticmethod
+    def _projects_ink(state: TextTransformStack) -> bool:
+        return any(
+            isinstance(stage, ProjectiveTextTransform)
+            and stage.perspective and (stage.rotation_x or stage.rotation_y)
+            for stage in state
+        )
+
+    def refresh_projected_ink(self) -> None:
+        """Recheck the projection horizon when only the ink bounds changed."""
+        if not self.compiled.stages or self._compile_deferred:
+            return
+        # Resizing and padding changes already compile through set_rect().
+        # Ruby can instead extend the painted plane within a fixed frame.
+        context = self.compiled.stages[0].context
+        if (
+            self._projects_ink(self.compiled.stack)
+            and context.logical_bounds == self.logical_rect()
+            and context.source_bounds != self.source_paint_rect()
+            and self.refresh_compiled_geometry()
+        ):
+            self.item.visual_geometry_changed.emit()
+
     def refresh_compiled_geometry(self, *, force: bool = False) -> bool:
         # Rich-text formatting emits several intermediate document sizes.
         # Only the settled geometry is observable after the edit block.
@@ -828,7 +857,11 @@ class TextItemGeometryController:
         self._compile_deferred = False
         state = self.effective()
         logical_rect = self.logical_rect()
-        source_rect = self.source_rect()
+        # A projected glyph overhang can reach the horizon before the box.
+        # Keep other stacks independent of ink and annotation changes.
+        source_rect = (
+            self.source_paint_rect() if self._projects_ink(state) else self.source_rect()
+        )
         input_key = (
             state.transforms,
             self.item.fontformat.vertical,
@@ -1004,9 +1037,12 @@ class TextItemGeometryController:
             or self.visual_mapper is None
         ):
             return False
-        source_rect = self.source_paint_rect()
-        destination_rect = self.visual_mapper.visual_bounds(source_rect)
-        scale = remap_key[9]
+        plan = NonlinearTextSurfaceRenderer.raster_plan(
+            self.visual_mapper, self.source_paint_rect(), remap_key[9]
+        )
+        if plan is None:
+            return False
+        source_rect, destination_rect, scale = plan
         expected = (
             self.visual_mapper.geometry_key,
             source_rect.x(),
@@ -1096,16 +1132,33 @@ class TextItemGeometryController:
         mapper = self.visual_mapper
         renderer = self.surface_renderer
         if mapper is None or renderer is None:
-            self.item.effect_renderer.paint_item(
-                painter, option, widget, base_paint
-            )
+            # Round the scaled logical origin, so Qt clips and paints on the
+            # same pixel boundary even when effect padding is fractional.
+            world = painter.worldTransform() if self.requires_no_cache() else None
+            scaled = world is not None and world.type() == QTransform.TransformationType.TxScale
+            if scaled:
+                padding = self.item.padding()
+                sx, sy = world.m11(), world.m22()
+                x, y = sx * padding, sy * padding
+                painter.setWorldTransform(QTransform(
+                    sx, 0.0, 0.0, sy,
+                    round(world.dx() + x, 9) - x, round(world.dy() + y, 9) - y,
+                ))
+            try:
+                self.item.effect_renderer.paint_item(painter, option, widget, base_paint)
+            finally:
+                if scaled:
+                    painter.setWorldTransform(world)
             return
 
         effect_renderer = self.item.effect_renderer
         _, export_render = effect_renderer.surface_cache_state()
         cache_key = self.surface_cache_key()
 
-        def paint_source(source_painter, source_option, source_widget):
+        def paint_source(
+            source_painter: QPainter, source_option: QStyleOptionGraphicsItem,
+            source_widget: Optional[QWidget],
+        ) -> tuple[int, int, int]:
             layout = self.item.layout
             previous = layout.defer_cursor_paint
             layout.defer_cursor_paint = True
@@ -1116,6 +1169,7 @@ class TextItemGeometryController:
                     source_widget,
                     base_paint,
                 )
+                return effect_renderer.surface_matte()
             finally:
                 layout.defer_cursor_paint = previous
 

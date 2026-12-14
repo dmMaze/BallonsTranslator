@@ -23,7 +23,7 @@ from qtpy.QtGui import (
     QTransform,
 )
 
-from ..layout import get_punc_rect
+from ..layout import font_point_size, get_punc_rect
 from ..annotations import (
     AnnotationProperty,
     RubyContainerRange,
@@ -602,7 +602,7 @@ def vertical_ruby_metrics(
                 reference_height = get_punc_rect(
                     '木',
                     font.family(),
-                    font.pointSizeF(),
+                    font_point_size(font),
                     font.weight(),
                     font.italic(),
                 )[0].height()

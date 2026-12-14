@@ -33,6 +33,18 @@ _CONTOUR_CACHE_MAX_ELEMENTS = 32768
 _CONTOUR_CACHE: OrderedDict[bytes, list[QPainterPath]] = OrderedDict()
 
 
+def padded_line_coordinate(value: float, padding: float) -> float:
+    """Keep QTextLine's 1/64 px truncation in unpadded coordinates.
+
+    >>> padded_line_coordinate(4 - 0.02, 4) - 4
+    -0.015625
+    """
+    # Adding padding can move a negative origin across zero and reverse
+    # Qt's truncation direction. Cancel floating-point noise on both paths.
+    logical = round(value - padding, 9)
+    return padding + math.trunc(logical * 64) / 64 if padding else logical
+
+
 def _closed_contours(path: QPainterPath) -> Optional[list[QPainterPath]]:
     """Retain native curve coordinates and holes; leave open paths untouched.
 

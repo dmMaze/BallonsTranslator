@@ -41,11 +41,13 @@ from .rendering.emphasis import (
     emphasis_margins,
 )
 from .rendering.glyph import (
+    GLYPH_DILATED_STROKE_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_RANGE_LENGTH,
     draw_slanted_line,
     glyph_geometry,
     stroke_alignment_format,
 )
+from .rendering.native_paint import padded_line_coordinate
 from .rendering.indexing import (
     _grapheme_count,
     _grapheme_ranges,
@@ -55,6 +57,7 @@ from .rendering.indexing import (
 )
 from .rendering.tate_chu_yoko import (
     TateChuYokoRun,
+    VerticalTextLine,
     normalize_tate_chu_yoko_text,
     tate_chu_yoko_ink_bounds,
     tate_chu_yoko_natural_bounds,
@@ -773,7 +776,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             for block, number in entries:
                 line = block.layout().lineAt(number)
                 before = line.y()
-                line.setPosition(QPointF(x, before + shift))
+                line.setPosition(QPointF(x, padded_line_coordinate(before + shift, self._effect_padding)))
                 actual = line.y() - before
                 offsets = self.line_spaces_lst[block.blockNumber()][number][2]
                 offsets[:] = [value + actual for value in offsets]
@@ -823,6 +826,12 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         doc = self.document()
         block = doc.firstBlock()
         custom_rendering = self.render_delegate is not None
+        # Slanted glyphs and warped surfaces use their own ink bounds.
+        native_margin = (
+            self._effect_padding
+            if self.flow_profile is not None and not custom_rendering
+            and self.input_point_mapper is None else 0.0
+        )
 
         while block.isValid():
             blk_no = block.blockNumber()
@@ -1016,6 +1025,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                             # when leading spaces have another font or size.
                             start_x = self._line_cursor_x(line, ink_start)
                             end_x = self._line_cursor_x(line, ink_start + ink_length)
+                            # Qt clamps cursorToX at zero for overflow. Keep the
+                            # same edge when padding translates the native text.
+                            if native_margin:
+                                start_x = max(start_x, native_margin)
+                                end_x = max(end_x, native_margin)
                             xoff = (
                                 (base_width - abs(end_x - start_x)) / 2
                                 - min(start_x, end_x) + line.x() + space_shift
@@ -1078,7 +1092,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         return 'text_combine_height' in self._line_record(block, line_number)
 
     @staticmethod
-    def _line_cursor_x(line: QTextLine, position: int) -> float:
+    def _line_cursor_x(line: VerticalTextLine, position: int) -> float:
         value = line.cursorToX(position)
         if isinstance(value, (tuple, list)):
             value = value[0]
@@ -1620,7 +1634,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
     def _tate_chu_yoko_hit_position(
         self,
-        line: QTextLine,
+        line: VerticalTextLine,
         transform: QTransform,
         cell: QRectF,
         point: QPointF,
@@ -1710,7 +1724,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self,
         block: QTextBlock,
         line_number: int,
-    ) -> Optional[Tuple[QTextLine, QPointF, QTransform]]:
+    ) -> Optional[Tuple[VerticalTextLine, QPointF, QTransform]]:
         """Return the established glyph placement for annotation painters."""
         text_layout = block.layout()
         line = text_layout.lineAt(line_number)
@@ -1909,6 +1923,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         has_selection = False
         render_delegate = self.render_delegate
         custom_rendering = render_delegate is not None
+        # Keep device-space glyph rounding independent of the outline margin.
+        padding = self._effect_padding if context.clip.isValid() else 0.0
+        origin = QPointF(padding, padding)
         if len(context_sel) > 0:
             has_selection = True
 
@@ -1916,9 +1933,15 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             blk_no = block.blockNumber()
             layout = block.layout()
             blk_text = block.text()
+            has_tcy = bool(self.text_combine_ranges[blk_no])
+            stroke_tcy_block = self._is_painting_stroke and has_tcy
+            tcy_unpad = (
+                QTransform.fromTranslate(-padding, -padding)
+                if has_tcy and padding and not custom_rendering else None
+            )
             utf16_indexing = (
                 custom_rendering
-                or bool(self.text_combine_ranges[blk_no])
+                or has_tcy
                 or _utf16_length(blk_text) != len(blk_text)
             )
             blk_text_len = (
@@ -2016,44 +2039,52 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         )
                     continue
                 placement = self.vertical_line_placement(block, ii)
-                if self.is_tate_chu_yoko_line(block, ii):
-                    if placement is not None:
-                        placed_line, offset, orientation = placement
+                # Qt can change adjacent outlines when TCY uses full-width
+                # forms. Draw the stroke from the placed paths in this block
+                # without switching neighboring text to path-based fills.
+                if placement is not None and (is_combined or stroke_tcy_block or intersects):
+                    placed_line, offset, orientation = placement
+                    # Map TCY paths before adding effect padding. Otherwise the
+                    # same control point can round to a different device pixel.
+                    unpad = tcy_unpad if is_combined else None
+                    if unpad is not None:
+                        painter.save()
+                    try:
+                        if unpad is not None:
+                            painter.translate(origin)
+                            painter.setBrushOrigin(QPointF(painter.brushOrigin()) - origin)
+                            orientation = orientation * unpad
+                            if selection_backgrounds:
+                                selection_backgrounds = [
+                                    (rect.translated(-origin), brush)
+                                    for rect, brush in selection_backgrounds
+                                ]
                         draw_slanted_line(
-                            painter,
-                            block,
-                            placed_line,
-                            offset,
-                            orientation,
-                            0.0,
-                            line_context,
-                            self._report_render_failure,
+                            painter, block, placed_line, offset, orientation, 0.0,
+                            line_context, self._report_render_failure,
+                            self._selection_geometry_cache if intersects else None,
+                            (self.layout_generation, blk_no, ii),
                             background_overlays=selection_backgrounds,
                         )
-                elif (
-                    placement is not None
-                    and intersects
-                ):
-                    placed_line, offset, orientation = placement
-                    draw_slanted_line(
-                        painter,
-                        block,
-                        placed_line,
-                        offset,
-                        orientation,
-                        0.0,
-                        line_context,
-                        self._report_render_failure,
-                        self._selection_geometry_cache,
-                        (self.layout_generation, blk_no, ii),
-                        background_overlays=selection_backgrounds,
-                    )
+                    finally:
+                        if unpad is not None:
+                            painter.restore()
                 elif placement is not None and not placement[2].isIdentity():
                     _placed_line, offset, orientation = placement
                     inverse, _invertible = orientation.inverted()
                     painter.setTransform(orientation, True)
                     line.draw(painter, offset)
                     painter.setTransform(inverse, True)
+                elif padding:
+                    painter.save()
+                    try:
+                        painter.translate(origin)
+                        # QTextLine truncates its input to 1/64 px. Do it
+                        # before subtracting padding can change the sign.
+                        offset = QPointF(int(xoff * 64) / 64, int(yoff * 64) / 64)
+                        line.draw(painter, offset - origin)
+                    finally:
+                        painter.restore()
                 else:
                     line.draw(painter, QPointF(xoff, yoff))
 
@@ -2225,6 +2256,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 char_format.setProperty(
                     TATE_CHU_YOKO_LAYOUT_FORMAT_PROPERTY, True
                 )
+                if self._is_painting_stroke:
+                    # A thick pen can leave holes inside small combined glyphs.
+                    char_format.setProperty(GLYPH_DILATED_STROKE_FORMAT_PROPERTY, True)
                 entry = QTextLayout.FormatRange()
                 entry.start = range_start
                 entry.length = range_end - range_start
@@ -2238,7 +2272,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def _prepare_tate_chu_yoko_line(
         self, block: QTextBlock, line: QTextLine, text: str,
         layout_formats: List[QTextLayout.FormatRange],
-    ) -> QTextLine:
+    ) -> VerticalTextLine:
         """Shape an isolated TCY run without changing document text or positions.
 
         >>> callable(VerticalTextDocumentLayout._prepare_tate_chu_yoko_line)
@@ -2758,6 +2792,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             if not out_of_vspace:
                 shrink_height = max(shrink_height, line_bottom)
 
+            # Qt truncates line positions to 1/64 px. Ignore floating-point
+            # noise from adding effect padding without rounding flow advances.
+            line_position_y = round(line_position_y, 9)
             ypos_list.append(line_position_y)
             line_not_set.append(line)
             if self.flow_profile is not None and out_of_vspace and len(line_not_set) == 1:

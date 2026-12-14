@@ -35,6 +35,7 @@ from .indexing import _utf16_char_at, _utf16_length
 
 if TYPE_CHECKING:
     from ..layout import SceneTextLayout
+    from .tate_chu_yoko import VerticalTextLine
 
 
 _LAYOUT_CACHE_TOKENS = count(1)
@@ -143,12 +144,12 @@ class GlyphSlantLayoutRenderer:
 
     def _vertical_line_placement(
         self, block: QTextBlock, line_number: int
-    ) -> Optional[Tuple[QTextLine, QPointF, QTransform]]:
+    ) -> Optional[Tuple[VerticalTextLine, QPointF, QTransform]]:
         return self.layout.vertical_line_placement(block, line_number)
 
     def _iter_glyph_line_placements(
         self,
-    ) -> Iterator[Tuple[Tuple[int, int], QTextLine, QPointF, QTransform]]:
+    ) -> Iterator[Tuple[Tuple[int, int], VerticalTextLine, QPointF, QTransform]]:
         block = self.document().firstBlock()
         while block.isValid():
             layout = block.layout()
@@ -397,22 +398,8 @@ class GlyphSlantLayoutRenderer:
     ) -> None:
         if self.draw_uniform_block(painter, block, context):
             return
-        layout = block.layout()
-        for line_number in range(layout.lineCount()):
-            line = layout.lineAt(line_number)
-            if line.isValid() and line.textLength() > 0:
-                draw_slanted_line(
-                    painter,
-                    block,
-                    line,
-                    QPointF(),
-                    QTransform(),
-                    self.glyph_slant_angle,
-                    context,
-                    self._report_glyph_raster_failure,
-                    self.geometry_cache,
-                    (block.blockNumber(), line_number),
-                )
+        for line_number in range(block.layout().lineCount()):
+            self.draw_horizontal_line(painter, block, line_number, context)
 
     def draw_horizontal_line(
         self,
@@ -543,12 +530,24 @@ class GlyphSlantLayoutRenderer:
         if char_format is None:
             return False
         self._ensure_geometry_plan()
-        draw_uniform_glyph_geometries(
-            painter,
-            self.geometry_plan.get(block.blockNumber(), ()),
-            char_format,
-            self._report_glyph_raster_failure,
-        )
+        padding = self.layout.effectPadding()
+        if padding:
+            painter.save()
+        try:
+            if padding:
+                origin = QPointF(padding, padding)
+                painter.translate(origin)
+                # Keep patterned foregrounds anchored to the item.
+                painter.setBrushOrigin(QPointF(painter.brushOrigin()) - origin)
+            draw_uniform_glyph_geometries(
+                painter,
+                self.geometry_plan.get(block.blockNumber(), ()),
+                char_format,
+                self._report_glyph_raster_failure,
+            )
+        finally:
+            if padding:
+                painter.restore()
         return True
 
     def _ensure_geometry_plan(self) -> QRectF:
@@ -563,11 +562,15 @@ class GlyphSlantLayoutRenderer:
             if hasattr(self.layout, 'line_spaces_lst')
             else self._iter_horizontal_line_placements()
         )
+        # Build paths at the logical origin. Adding and then subtracting
+        # effect padding from their control points can change Qt's coverage.
+        padding = self.layout.effectPadding()
+        unpad = QTransform.fromTranslate(-padding, -padding) if padding else None
         for namespace, line, offset, orientation in placements:
             geometry = slanted_line_geometry(
                 line,
                 offset,
-                orientation,
+                orientation * unpad if unpad is not None else orientation,
                 self.glyph_slant_angle,
                 self.geometry_cache,
                 namespace,
@@ -585,6 +588,8 @@ class GlyphSlantLayoutRenderer:
             block_number: tuple(geometries)
             for block_number, geometries in geometry_plan.items()
         }
+        if padding and not bounds.isEmpty():
+            bounds.translate(padding, padding)
         self.geometry_plan_bounds = QRectF(bounds)
         return bounds
 

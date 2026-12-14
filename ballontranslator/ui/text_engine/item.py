@@ -532,12 +532,13 @@ class TextBlkItem(QGraphicsTextItem):
     def _update_effect_padding(self):
         return self.effect_renderer._update_effect_padding()
 
-    def docSizeChanged(self):
+    def docSizeChanged(self) -> None:
         # A padding change routes through setRect(), which synchronizes the
         # origin after updating the display rectangle. If padding is unchanged,
         # line reflow can still move the logical center, so sync it directly.
         if not self._update_effect_padding():
             self.geometry_controller.sync_origin()
+            self.geometry_controller.refresh_projected_ink()
 
     def initTextBlock(self, blk: TextBlock = None, set_format: bool = True) -> None:
         self.blk = blk
@@ -1526,12 +1527,13 @@ class TextBlkItem(QGraphicsTextItem):
         # layout and geometry signals live, but do not rasterize each step.
         self.repainting = True
         try:
-            load_rich_text_html(
-                self.document(),
-                html,
-                letter_spacing_fallback=self.fontformat.letter_spacing,
-                vertical=self.fontformat.vertical,
-            )
+            with self.geometry_controller.defer_compilation():
+                load_rich_text_html(
+                    self.document(),
+                    html,
+                    letter_spacing_fallback=self.fontformat.letter_spacing,
+                    vertical=self.fontformat.vertical,
+                )
         finally:
             self.block_change_signal = block_change_signal
             self.repainting = was_repainting
@@ -2235,7 +2237,8 @@ class TextBlkItem(QGraphicsTextItem):
                 return False
             self.prepareGeometryChange()
             self.fontformat.alignment = value
-            self.layout.apply_alignment()
+            if self.layout.apply_alignment():
+                self.geometry_controller.refresh_projected_ink()
             return True
 
         qt_align_flag = (

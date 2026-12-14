@@ -145,6 +145,27 @@ class FilterRuntime:
             self, 'params', MappingProxyType(dict(self.params))
         )
 
+    def is_identity(self) -> bool:
+        """Recognize built-in no-ops only after migration and normalization."""
+        if not getattr(self.spec, 'builtin', False):
+            return False
+        name = self.spec.filter_id
+        params = self.params
+        if name in ('builtin:noise', 'builtin:grain'):
+            return params['amount'] == 0
+        if name == 'builtin:ink_brush':
+            return params['start_density'] == params['end_density'] == 0
+        if name == 'builtin:gaussian_blur':
+            return params['radius'] == 0
+        if name == 'builtin:bloom':
+            return params['intensity'] == 0
+        if name == 'builtin:glitch':
+            return (
+                params['activity'] == 0
+                or params['shift'] == params['rgb_split'] == 0
+            )
+        return False
+
 
 def _source_signature(path: Path) -> _SOURCE_SIGNATURE:
     stat = path.stat()
