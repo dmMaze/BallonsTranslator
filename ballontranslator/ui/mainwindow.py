@@ -649,11 +649,12 @@ class MainWindow(mainwindow_cls):
         self._llm_context_dirty = True
         self.canvas.setProjSaveState(True)
 
-    def check_for_updates(self, manual: bool = True, show_release_info: bool = False):
+    def check_for_updates(self, manual: bool = True, show_release_info: bool = False) -> None:
         if self.update_thread.isBusy():
             LOGGER.info('Ignored update check request because an update check or update is already running.')
             return
-        self._manual_update_check = manual
+        # --show-release-info explicitly requests a preview even at startup.
+        self._manual_update_check = manual or show_release_info
         self.configPanel.setUpdateChecking(True)
         self.configPanel.setLatestVersion(self.tr('Checking...'))
         self.update_thread.checkLatest(show_release_info=show_release_info)
@@ -724,11 +725,17 @@ class MainWindow(mainwindow_cls):
 
         LOGGER.warning(f'Ignored unexpected updater result status: {result.status}')
 
-    def on_update_failed(self, error_msg: str, detail_traceback: str):
+    def on_update_failed(self, error_msg: str, detail_traceback: str) -> None:
+        self.configPanel.setUpdateChecking(False)
         if self._update_progress_visible:
+            # Installation was confirmed by the user, even after an automatic check.
             self.update_progress_msgbox.done(0)
             self._update_progress_visible = False
-        self.configPanel.setUpdateChecking(False)
+        else:
+            self.configPanel.setLatestVersion(self.tr('Failed to check for updates.'))
+            if not self._manual_update_check:
+                LOGGER.warning('Automatic update check failed: %s', error_msg)
+                return
         self.on_create_errdialog(
             error_msg + '\n' + self.tr('Failed to check for updates.'),
             detail_traceback,

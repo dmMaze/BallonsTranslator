@@ -168,6 +168,14 @@ def save_response_content(response, destination, file_size=None, chunk_size=3276
         if pbar is not None:
             pbar.close()
 
+
+def create_download_ssl_context() -> ssl.SSLContext:
+    """Supplement platform roots with Requests' CA bundle for this request only."""
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=requests.certs.where())
+    return context
+
+
 def download_url_to_file(
     url: str,
     dst: str,
@@ -203,10 +211,7 @@ def download_url_to_file(
     try:
         file_size = None
         req = Request(url, headers={"User-Agent": "torch.hub"})
-        # Keep verification request-local and supplement platform roots with Requests' CA bundle.
-        ssl_context = ssl.create_default_context()
-        ssl_context.load_verify_locations(cafile=requests.certs.where())
-        u = urlopen(req, context=ssl_context)
+        u = urlopen(req, context=create_download_ssl_context())
         meta = u.info()
         if hasattr(meta, "getheaders"):
             content_length = meta.getheaders("Content-Length")
