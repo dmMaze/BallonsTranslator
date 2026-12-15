@@ -1,0 +1,133 @@
+"""Text can extend past the frame without changing the wrapping area."""
+from itertools import product
+import os
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from qtpy.QtCore import QEvent, QPointF, QRectF, Qt
+from qtpy.QtGui import QFontDatabase, QImage, QPainter, QTransform
+from qtpy.QtWidgets import QApplication, QGraphicsScene
+
+from ballontranslator.ui.misc import pixmap2ndarray
+from ballontranslator.ui.text_engine.annotations import apply_ruby
+from ballontranslator.ui.text_engine.editing.commands import propagate_user_edit
+from ballontranslator.ui.text_engine.item import TextBlkItem
+from ballontranslator.utils.bubble_shape import BubbleShape
+from ballontranslator.utils.fontformat import FontFormat, ProjectiveTextTransform, TextTransformStack
+from ballontranslator.utils.text_effects import SyntheticBoldEffect, TextEffectStack
+from ballontranslator.utils.textblock import TextBlock
+
+
+class TextOverhangTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        path = Path(__file__).resolve().parents[1] / 'ballontranslator/assets/font_refresh/Abel-Regular.ttf'
+        font_id = QFontDatabase.addApplicationFont(str(path))
+        cls.addClassCleanup(QFontDatabase.removeApplicationFont, font_id)
+        cls.family = QFontDatabase.applicationFontFamilies(font_id)[0]
+
+    def setUp(self) -> None:
+        self.scene = QGraphicsScene(0, 0, 512, 400)
+        self.addCleanup(QApplication.sendPostedEvents, None, QEvent.Type.DeferredDelete)
+        self.addCleanup(self.scene.clear)
+        self.item = TextBlkItem(TextBlock(
+            _bounding_rect=[220, 120, 12, 140], translation='W', text_layout_version=1,
+            fontformat=FontFormat(font_family=self.family, font_size=42, vertical=False, alignment=0),
+        ), 0)
+        self.item.set_ui_guide_suppressed(True)
+        self.scene.addItem(self.item)
+
+    def alpha(self) -> np.ndarray:
+        image = QImage(512, 400, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            self.scene.render(painter)
+        return pixmap2ndarray(image, keep_alpha=True)[:, :, 3]
+
+    def test_ink_survives_resize(self) -> None:
+        cases = ((False, 1., False), (False, 1.2, False), (True, 1.2, False), (True, 1.2, True))
+        for vertical, scale, underline in cases:
+            self.item.setVertical(vertical)
+            self.item.setFontUnderline(underline)
+            if vertical:
+                self.item.setStandardVerticalRomanAlignment(True)
+                self.item.setVerticalAlignment(2)
+                self.item.setLetterSpacing(.6)
+            transform = ProjectiveTextTransform(vertical_scale=scale)
+            self.item.set_text_transform(TextTransformStack((transform,)))
+            self.item.set_bubble_shape(None, False, QRectF(220, 120, 110, 140))
+            reference = np.ptp(np.argwhere(self.alpha() > 40), axis=0)
+            for bubble, alignment in product((False, True), range(3)):
+                with self.subTest(vertical=vertical, scale=scale, underline=underline,
+                                  bubble=bubble, alignment=alignment):
+                    size = (110, 24) if vertical else (12, 8 if bubble else 140)
+                    frame = QRectF(220, 120, *size)
+                    shape = BubbleShape.rectangle(frame.getRect()) if bubble else None
+                    self.item.set_bubble_shape(shape, bubble, frame)
+                    self.item.setAlignment(alignment)
+                    actual = np.ptp(np.argwhere(self.alpha() > 40), axis=0)
+                    np.testing.assert_allclose(actual, reference, atol=1)
+                    self.assertEqual(self.item.absBoundingRect(qrect=True), frame)
+
+    def test_underlined_spaces_at_minimum_height(self) -> None:
+        self.item.setPlainText('    ----')
+        self.item.setFontUnderline(True)
+        for bold in (0., .05, .5):
+            effects = (SyntheticBoldEffect(x=bold, y=bold),) if bold else ()
+            self.item.set_text_effects(TextEffectStack(effects=effects))
+            self.item.setRect([220, 120, 220, 100])
+            bottom = np.where(self.alpha() > 100)[0].max()
+            self.item.setRect([220, 120, 220, 1])
+            y, x = np.where(self.alpha() > 100)
+            self.assertAlmostEqual(y.max(), bottom, delta=1)
+            self.assertLessEqual(x.min(), 220 - self.item.padding() + 2)
+
+    def test_wide_ruby_shifts_base_ink(self) -> None:
+        apply_ruby(self.item.document().find('W'), 'group', 'WWWWWW')
+        self.item.layout.reLayoutEverything()
+        ink = self.item.mapRectToScene(self.item.layout.native_ink_bounds()).toAlignedRect()
+        self.assertGreater(ink.left(), self.item.absBoundingRect(qrect=True).right())
+        self.assertTrue(self.alpha()[ink.top():ink.bottom(), ink.center().x():ink.right()].any())
+
+    def test_reflow_moves_hit_area_and_keeps_manual_breaks(self) -> None:
+        self.item.setPlainText('W\n\nW')
+        ink = self.item.layout.native_ink_bounds()
+        x = (ink.right() + self.item.logical_unpadded_rect().right()) / 2
+        old = QPointF(x, ink.bottom() - 3)
+        self.assertTrue(self.item.contains(old))
+        self.assertFalse(self.item.contains(QPointF(x, ink.center().y())))
+        propagate_user_edit(self.item, 0, 1, 'WW')
+        self.assertFalse(self.item.contains(old))
+        self.assertTrue(self.item.contains(QPointF(x, self.item.layout.native_ink_bounds().bottom() - 3)))
+        doc = self.item.document()
+        self.assertEqual(doc.firstBlock().layout().lineCount(), 2)
+        self.item.setRect([220, 120, 120, 140])
+        self.assertEqual(doc.firstBlock().layout().lineCount(), 1)
+        self.assertEqual(doc.blockCount(), 3)
+
+    def test_edit_invalidates_old_and_new_ink(self) -> None:
+        point = QPointF(240, 140)
+        damage = []
+        self.scene.changed.connect(damage.extend)
+        self.app.processEvents()
+        self.assertIs(self.scene.itemAt(point, QTransform()), self.item)
+        for char in ('i', 'W'):
+            damage.clear()
+            propagate_user_edit(self.item, 0, 1, char)
+            self.app.processEvents()
+            self.assertEqual(self.scene.itemAt(point, QTransform()) is self.item, char == 'W')
+            self.assertTrue(any(rect.contains(point) for rect in damage))
+
+    def test_perspective_keeps_original_bounds(self) -> None:
+        tilt = ProjectiveTextTransform(rotation_y=20., perspective=.8)
+        controller = self.item.geometry_controller
+        with controller.defer_compilation():
+            self.item.set_text_transform(TextTransformStack((tilt,)))
+            self.assertEqual(controller.source_paint_rect(), controller.source_rect())
+        self.assertEqual(controller.source_paint_rect(), controller.source_rect())
+        self.assertAlmostEqual(-controller.source_rect().width() * self.item.sceneTransform().m13() / 2, .8)

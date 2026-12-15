@@ -26,6 +26,7 @@ from ballontranslator.utils.fontformat import (
     TextTransformStack,
 )
 from ballontranslator.utils.textblock import TextAlignment
+from .horizontal_layout import HorizontalTextDocumentLayout
 from .rendering.surface import NonlinearTextSurfaceRenderer
 from .rendering.glyph_slant import GlyphSlantLayoutRenderer
 from .rendering.raster import (
@@ -250,6 +251,10 @@ class TextItemGeometryController:
         ink_bounds = self._source_ink_bounds()
         if not ink_bounds.isEmpty():
             padding = self.item.padding()
+            if self.layout_renderer is None and self._can_extend_native_ink():
+                # Fractional glyph positions can paint one pixel past the font metrics.
+                # Under scaling the raster edge must stay fixed as effect padding changes.
+                padding = padding + 1.0 if self.item.transform().isScaling() else max(padding, 1.0)
             rect = rect.united(
                 ink_bounds.adjusted(
                     -padding, -padding, padding, padding
@@ -269,7 +274,28 @@ class TextItemGeometryController:
         padding = self.item.padding()
         return rect.adjusted(padding, padding, -padding, -padding)
 
+    def _can_extend_native_ink(self) -> bool:
+        # Perspective and nonlinear warps have bounded source domains.
+        if self.visual_mapper is not None or not self.item.transform().isAffine():
+            return False
+        # During compilation Qt still has the previous matrix, including for previews.
+        return not any(
+            isinstance(stage, ProjectiveTextTransform)
+            and stage.perspective and (stage.rotation_x or stage.rotation_y)
+            for stage in self.effective()
+        )
+
     def shape(self) -> QPainterPath:
+        layout = getattr(self.item, 'layout', None)
+        if (
+            self.layout_renderer is None
+            and isinstance(layout, HorizontalTextDocumentLayout)
+            and self._can_extend_native_ink()
+        ):
+            path = layout.base_ink_path()
+            path.addRect(self.logical_rect())
+            path.addRect(layout.annotation_ink_bounds())
+            return path
         ink_bounds = self._source_ink_bounds()
         if self.visual_mapper is not None:
             path = self.visual_mapper.map_rect_path(self.logical_rect())
@@ -1251,7 +1277,11 @@ class TextItemGeometryController:
         if renderer is not None:
             return renderer.ink_bounds()
         layout = getattr(self.item, 'layout', None)
-        return QRectF() if layout is None else layout.base_ink_bounds()
+        if layout is None:
+            return QRectF()
+        if self._can_extend_native_ink():
+            return layout.native_ink_bounds()
+        return layout.base_ink_bounds()
 
     def has_layout_distortion(self) -> bool:
         """Return whether glyph painting is delegated to a transform renderer."""

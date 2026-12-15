@@ -331,18 +331,22 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                     self.assertEqual(
                         item.logical_unpadded_rect().width(), width
                     )
-                    self.assertTrue(item.layout.base_ink_bounds().isEmpty())
+                    ink = item.layout.native_ink_bounds()
+                    self.assertFalse(ink.isEmpty())
+                    frame = item.geometry_controller.source_rect()
                     self.assertEqual(
                         item.geometry_controller.source_paint_rect(),
-                        item.geometry_controller.source_rect(),
+                        frame.united(ink.adjusted(-1, -1, 1, 1)),
                     )
 
         item = self._make_overflow_item(vertical=False)
 
-        self.assertTrue(item.layout.base_ink_bounds().isEmpty())
+        ink = item.layout.native_ink_bounds()
+        frame = item.geometry_controller.source_rect()
+        self.assertTrue(item.logical_unpadded_rect().contains(ink))
         self.assertEqual(
             item.geometry_controller.source_paint_rect(),
-            item.geometry_controller.source_rect(),
+            frame.united(ink.adjusted(-1, -1, 1, 1)),
         )
 
     def test_rotated_ink_measurement_is_cached_by_settled_layout(self):

@@ -13,7 +13,7 @@ from qtpy.QtWidgets import (
     QStyleOptionGraphicsItem,
     QGraphicsSceneMouseEvent,
 )
-from qtpy.QtCore import Qt, QRect, QRectF, QPoint, QPointF, QMimeData, Signal
+from qtpy.QtCore import Qt, QRect, QRectF, QPoint, QPointF, QMimeData, Signal, Slot
 from qtpy.QtGui import (QKeyEvent, QKeySequence, QFont, QTextCursor,
                        QInputMethodEvent, QFocusEvent, QPainter, QColor, QTextCharFormat,
                        QBrush, QFontMetrics, QPen,
@@ -529,6 +529,12 @@ class TextBlkItem(QGraphicsTextItem):
     def export_effect_error(self) -> Optional[Exception]:
         return self.effect_renderer.export_error
 
+    @Slot()
+    def _prepare_ink_change(self) -> None:
+        # A QObject slot lets PyQt release discarded spacing previews.
+        # Connecting the protected C++ method directly keeps them alive.
+        self.prepareGeometryChange()
+
     def _update_effect_padding(self):
         return self.effect_renderer._update_effect_padding()
 
@@ -900,6 +906,7 @@ class TextBlkItem(QGraphicsTextItem):
                 if self.fontformat is not None:
                     self.fontformat.vertical = vertical
                 return
+            self.layout.ink_bounds_about_to_change.disconnect(self._prepare_ink_change)
             self.layout.size_enlarged.disconnect(self.on_document_enlarged)
             self.layout.documentSizeChanged.disconnect(self.docSizeChanged)
         else:
@@ -988,6 +995,7 @@ class TextBlkItem(QGraphicsTextItem):
             controller.initialize_layout(
                 persistent_cache=controller.preview is None,
             )
+            layout.ink_bounds_about_to_change.connect(self._prepare_ink_change)
             layout.size_enlarged.connect(self.on_document_enlarged)
             layout.documentSizeChanged.connect(self.docSizeChanged)
 

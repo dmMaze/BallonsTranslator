@@ -53,6 +53,7 @@ from .rendering.indexing import (
     _utf16_length,
     _utf16_slice,
 )
+from .rendering.native_document import line_ink_bounds
 from .rendering.tate_chu_yoko import (
     TateChuYokoRun,
     normalize_tate_chu_yoko_text,
@@ -229,6 +230,13 @@ def _single_glyph_character(
     return None
 
 
+def _upright_line_ink(line: QTextLine, offset: QPointF, orientation: QTransform) -> QRectF:
+    """A fallback glyph or underline may extend past its upright cell."""
+    if not orientation.isIdentity():
+        return QRectF()
+    return line_ink_bounds(line).translated(offset)
+
+
 def _uncached_line_ink_bounds(
     line: QTextLine,
     space_shift: float = 0.0,
@@ -351,6 +359,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._tate_chu_yoko_runs: dict[Tuple[int, int], TateChuYokoRun] = {}
         self._ruby_metrics: List[RubyBlockMetrics] = []
         self._base_ink_bounds = QRectF()
+        self._upright_ink_bounds = QRectF()
         self._annotation_ink_bounds = QRectF()
         self._cursor_update_rect = QRectF()
         self._resize_layout_max_width = None
@@ -1333,8 +1342,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         return QRectF(self._annotation_ink_bounds)
 
     def base_ink_bounds(self) -> QRectF:
-        """Return cached ink for base lines with non-native orientation."""
+        """Return the existing vector bounds used by all transform modes."""
         return QRectF(self._base_ink_bounds)
+
+    def native_ink_bounds(self) -> QRectF:
+        return self._base_ink_bounds.united(self._upright_ink_bounds)
 
     def _refresh_base_ink_bounds(self) -> None:
         """Cache vertical ink that can extend beyond the logical frame.
@@ -1345,6 +1357,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         >>> callable(VerticalTextDocumentLayout._refresh_base_ink_bounds)
         True
         """
+        upright = QRectF()
         bounds = QRectF()
         block = self.document().firstBlock()
         while block.isValid():
@@ -1354,6 +1367,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 placement = self.vertical_line_placement(block, line_number)
                 if placement is None:
                     continue
+                upright = upright.united(_upright_line_ink(*placement))
                 line, offset, orientation = placement
                 if self.flow_profile is None and orientation.isIdentity() and not _is_hangul(
                     _utf16_slice(
@@ -1378,6 +1392,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 )
             block = block.next()
         self._base_ink_bounds = bounds
+        self._upright_ink_bounds = upright
 
     def _vertical_ruby_base_cell(
         self,
