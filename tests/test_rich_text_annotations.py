@@ -2548,10 +2548,12 @@ class RichTextAnnotationTest(unittest.TestCase):
         block.vertical = True
         block.fontformat.font_family = 'Source Han Sans'
         block.fontformat.font_size = 7.0
-        # Inside strokes still need Qt's outline alignment. An outside
-        # stroke must leave the original glyph rasterization alone.
+        # Exercise the path-backed fill with a blended center stroke. This
+        # checks that Qt's temporary outline is removed without prescribing
+        # how the renderer clips strokes to either side of a glyph.
         block.fontformat.text_effects = with_primary_stroke(
-            block.fontformat.text_effects, width=0.2, position='inside',
+            block.fontformat.text_effects, width=0.2, position='center',
+            blend_mode='multiply',
         )
         item = TextBlkItem(block, 0)
         document = item.document()

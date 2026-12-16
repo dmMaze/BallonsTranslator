@@ -291,14 +291,15 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 font_id = db.addApplicationFont(path) if path else -1
                 if font_id >= 0:
                     cls.addClassCleanup(db.removeApplicationFont, font_id)
-        # Register the overlap fixture once. Removing a font between pixel
-        # tests flushes Qt's glyph cache and can change fallback metrics.
+        # Share one bundled face for tests that depend on exact advances.
+        # Removing it between cases flushes Qt's glyph cache and can change
+        # which fallback font shapes surrounding CJK text.
         assets = Path(__file__).resolve().parents[1] / 'ballontranslator/assets'
         font_id = db.addApplicationFont(str(assets / 'font_refresh/Abel-Regular.ttf'))
         if font_id < 0:
             raise RuntimeError('Cannot load the bundled test font')
         cls.addClassCleanup(db.removeApplicationFont, font_id)
-        cls._overlap_family = db.applicationFontFamilies(font_id)[0]
+        cls._fixture_family = db.applicationFontFamilies(font_id)[0]
         # Latin samples exercise the same UTF-16 ranges without missing glyphs.
         cls._has_korean = bool(db.families(QFontDatabase.WritingSystem.Korean))
 
@@ -1497,24 +1498,33 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             np.testing.assert_array_equal(self._render(item), plain)
 
     def test_bubble_margin_refreshes_projected_stroke(self) -> None:
-        item = self._black_text('안녕,\n반가워!')
+        # A hard line break can leave every margin with the same layout.
+        # Let the bundled font wrap naturally and prove a reflow took place.
+        item = self._black_text('Welcome back!')
+        item.setFontFamily(self._fixture_family)
         frame = (48, 26, 255, 158)
         item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
         item.set_text_transform(TextTransformStack((
             ProjectiveTextTransform(vertical_scale=1.2, rotation_y=20, perspective=.6),
         )))
+        stack = TextEffectStack(effects=(self._white_stroke,))
+        item.set_text_effects(stack)
+        line_counts = set()
         for margin in (.75, .35, 1., .75):
             with self.subTest(margin=margin), patch.object(pcfg, 'bubble_margin_ratio', margin):
-                # The margin control reflows the existing item while its
-                # stroke is active. A stale projected surface must not survive.
+                # Reflow with the outline active. A stale white outline is
+                # invisible on white, so compare it on black after rebuilding.
                 item.refresh_layout()
-                item.scene().setBackgroundBrush(QColor('white'))
+                line_counts.add(item.document().firstBlock().layout().lineCount())
+                item.scene().setBackgroundBrush(QColor('black'))
                 refreshed = self._render(item)
                 item.set_text_effects(TextEffectStack())
+                for export in (False, True):
+                    self._check_outside_stroke(item, export=export)
+                item.set_text_effects(stack)
+                item.scene().setBackgroundBrush(QColor('black'))
                 np.testing.assert_array_equal(self._render(item), refreshed)
-                self._check_outside_stroke(item, export=False)
-                self._check_outside_stroke(item, export=True)
-                item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))
+        self.assertGreater(len(line_counts), 1)
 
     def test_first_outline_layout_uses_document_dpi(self) -> None:
         item = self._black_text('Test\nHello!')
@@ -1541,7 +1551,7 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 # The stems overlap in both writing modes. Scaling bypasses
                 # Qt's device cache, which normally fades the whole item.
                 item = self._black_text('HH', vertical=vertical)
-                item.setFontFamily(self._overlap_family)
+                item.setFontFamily(self._fixture_family)
                 item.setFontSize(px2pt(36))
                 item.setLetterSpacing(.5)
                 item.set_text_transform(TextTransformStack((
@@ -1780,14 +1790,16 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         ))
         self._begin_ime_edit(item, pos, ruby=(0, reading) if reading else None, tcy=tcy)
         self._compose(item, text)
-        # A borrowed Qt selection format can expire between repaints. Only
-        # the composing glyph should be black, and it must align on commit.
-        for _ in range(repaints):
-            pixels = self._render(item)
-            ink = (pixels[..., 3] > 160) & (pixels[..., :3].max(axis=2) < 64)
-            self.assertTrue(ink.any())
-            blue = (pixels[..., 3] > 160) & (pixels[..., 2] > 192) & (pixels[..., 0] < 64)
-            self.assertTrue(blue.any())
+        # A borrowed selection format can expire between repaints. With the
+        # caret hidden, the entire preedit image must remain stable, even if
+        # both colors would still be present after a one-pixel shift.
+        pixels = self._render(item)
+        for _ in range(1, repaints):
+            np.testing.assert_array_equal(self._render(item), pixels)
+        ink = (pixels[..., 3] > 160) & (pixels[..., :3].max(axis=2) < 64)
+        self.assertTrue(ink.any())
+        blue = (pixels[..., 3] > 160) & (pixels[..., 2] > 192) & (pixels[..., 0] < 64)
+        self.assertTrue(blue.any())
         self.assertEqual(item.toPlainText(), initial)
         self._commit_ime(item, text)
         item.endEdit(keep_focus=False)
@@ -1799,11 +1811,16 @@ class TypedTextEffectRendererTest(unittest.TestCase):
     def test_ime_feedback_keeps_committed_text_colored(self) -> None:
         cases = (
             ((False, '안!', '녕'), (True, '第12話', '3')) if self._has_korean
-            else ((False, 'A!', 'B'), (True, 'A12B', '3'))
+            else ((False, 'A!', 'B'), (True, '(12)', '3'))
         )
         for vertical, text, preedit in cases:
             with self.subTest(text=text):
                 item = self._black_text(text, vertical=vertical)
+                if vertical:
+                    # The three digits share one vertical cell. Pin their
+                    # advances across preedit and commit so the pixel check
+                    # catches a displaced run independently of font fallback.
+                    item.setFontFamily(self._fixture_family)
                 self._check_ime_fill(item, preedit, 2 if vertical else 1, tcy=vertical, repaints=3)
 
     def test_ime_cursor_stays_in_the_preedit(self) -> None:
