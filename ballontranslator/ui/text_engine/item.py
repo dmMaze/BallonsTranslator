@@ -1745,8 +1745,11 @@ class TextBlkItem(QGraphicsTextItem):
         cursor.beginEditBlock()
         return cursor, dict(cursor_pos=cursor_pos, has_set_all=has_set_all)
 
-    def _after_set_ffmt(self, cursor: QTextCursor, repaint_background: bool, restore_cursor: bool, cursor_pos: Tuple, has_set_all: bool):
-        
+    def _after_set_ffmt(
+        self, cursor: QTextCursor, repaint_background: bool, restore_cursor: bool,
+        cursor_pos: Optional[Tuple[int, int]], has_set_all: bool, *,
+        refresh_metrics: bool = False, clip_size: bool = False,
+    ) -> None:
         if restore_cursor:
             if cursor_pos is not None:
                 pos1, pos2 = cursor_pos
@@ -1761,20 +1764,37 @@ class TextBlkItem(QGraphicsTextItem):
                     )
                 self.setTextCursor(cursor)
 
+        # Qt normally delivers documentChanged at endEditBlock. Let that
+        # rebuild the metrics once, unless fitting the frame needs them
+        # earlier. A contour owns its frame and must never be squeezed.
+        generation = self.layout.layout_generation
+        if clip_size and self.layout.flow_profile is None:
+            self.layout.reLayoutEverything()
+            self._update_effect_padding()
+            self.squeezeBoundingRect(cond_on_alignment=True, repaint=False)
         cursor.endEditBlock()
+        # An outer resize command may still own the edit block. Its inner
+        # font edit must expose the new metrics before the next operation.
+        if refresh_metrics and self.layout.layout_generation == generation:
+            self.layout.reLayoutEverything()
+            self._update_effect_padding()
         self.geometry_controller.flush_deferred_compilation()
         if repaint_background:
             self.repaint_background()
 
         self.is_formatting = False
 
-    def setFontFamily(self, value: str, repaint_background: bool = True, set_selected: bool = False, restore_cursor: bool = False):
+    def setFontFamily(
+        self, value: str, repaint_background: bool = True,
+        set_selected: bool = False, restore_cursor: bool = False,
+    ) -> None:
         cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         self.layout.relayout_on_changed = False
         self._doc_set_font_family(value, cursor)
         self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        self._after_set_ffmt(
+            cursor, repaint_background, restore_cursor, refresh_metrics=True, **after_kwargs,
+        )
 
     def setFontFamilyAndWeight(
         self,
@@ -1809,11 +1829,11 @@ class TextBlkItem(QGraphicsTextItem):
             self.set_cursor_cfmt(cursor, char_format, True)
         finally:
             self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
         self._after_set_ffmt(
             cursor,
             repaint_background,
             restore_cursor,
+            refresh_metrics=True,
             **after_kwargs,
         )
 
@@ -2197,42 +2217,30 @@ class TextBlkItem(QGraphicsTextItem):
         sizes: Optional[DocumentFontSizes] = None,
         **kwargs,
     ) -> None:
+        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         self.layout.relayout_on_changed = False
-        _, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        doc = self.document()
-        cursor = QTextCursor(doc)
-        (sizes or DocumentFontSizes(doc)).apply(cursor, value)
+        (sizes or DocumentFontSizes(self.document())).apply(cursor, value)
         self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._update_effect_padding()
-        if self.effect_renderer.has_generated_effect_layers():
-            repaint_background = True
-        # Active contours constrain the text; squeezing their frame would reshape them.
-        if clip_size and self.layout.flow_profile is None:
-            self.squeezeBoundingRect(True, repaint=False)
+        self._after_set_ffmt(
+            cursor, repaint_background or self.effect_renderer.has_generated_effect_layers(),
+            restore_cursor, refresh_metrics=True, clip_size=clip_size, **after_kwargs,
+        )
 
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
-        
-
-    def setFontSize(self, value: float, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, clip_size: bool = False, **kwargs):
-        '''
-        value should be point size
-        '''
-        
-        cursor, after_kwargs = self._before_set_ffmt(set_selected=set_selected, restore_cursor=restore_cursor)
+    def setFontSize(
+        self, value: float, repaint_background: bool = False, set_selected: bool = False,
+        restore_cursor: bool = False, clip_size: bool = False, **kwargs,
+    ) -> None:
+        """Set an absolute size in points."""
+        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         self.layout.relayout_on_changed = False
-        if self.effect_renderer.has_generated_effect_layers():
-            repaint_background = True
         cfmt = QTextCharFormat()
         cfmt.setFontPointSize(value)
         self.set_cursor_cfmt(cursor, cfmt, True)
         self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._update_effect_padding()
-        if clip_size and self.layout.flow_profile is None:
-            self.squeezeBoundingRect(cond_on_alignment=True)
-
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        self._after_set_ffmt(
+            cursor, repaint_background or self.effect_renderer.has_generated_effect_layers(),
+            restore_cursor, refresh_metrics=True, clip_size=clip_size, **after_kwargs,
+        )
 
     def _set_alignment_state(self, value: int) -> bool:
         value = int(value)

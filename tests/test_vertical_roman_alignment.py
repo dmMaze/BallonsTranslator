@@ -310,7 +310,22 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
         self.assertTrue(item.shape().contains(outside))
         self.assertIn(item, scene.items(item.mapToScene(outside)))
 
-    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self):
+    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self) -> None:
+        def check_bounds(item: TextBlkItem) -> None:
+            ink = item.layout.native_ink_bounds()
+            self.assertFalse(ink.isEmpty())
+            if not item.fontformat.vertical:
+                self.assertTrue(item.logical_unpadded_rect().contains(ink))
+            geometry = item.geometry_controller
+            required = geometry.source_rect().united(ink.adjusted(-1, -1, 1, 1))
+            paint = geometry.source_paint_rect()
+            # The guard must fit inside the repaint region. Only its origin
+            # snaps outwards so cached fills stay on the native pixel grid.
+            self.assertTrue(paint.contains(required))
+            self.assertEqual(paint.left(), math.floor(required.left()))
+            self.assertEqual(paint.top(), math.floor(required.top()))
+            self.assertEqual(paint.bottomRight(), required.bottomRight())
+
         for alignment in (
             TextAlignment.Left,
             TextAlignment.Center,
@@ -331,23 +346,9 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                     self.assertEqual(
                         item.logical_unpadded_rect().width(), width
                     )
-                    ink = item.layout.native_ink_bounds()
-                    self.assertFalse(ink.isEmpty())
-                    frame = item.geometry_controller.source_rect()
-                    self.assertEqual(
-                        item.geometry_controller.source_paint_rect(),
-                        frame.united(ink.adjusted(-1, -1, 1, 1)),
-                    )
+                    check_bounds(item)
 
-        item = self._make_overflow_item(vertical=False)
-
-        ink = item.layout.native_ink_bounds()
-        frame = item.geometry_controller.source_rect()
-        self.assertTrue(item.logical_unpadded_rect().contains(ink))
-        self.assertEqual(
-            item.geometry_controller.source_paint_rect(),
-            frame.united(ink.adjusted(-1, -1, 1, 1)),
-        )
+        check_bounds(self._make_overflow_item(vertical=False))
 
     def test_rotated_ink_measurement_is_cached_by_settled_layout(self):
         with patch(

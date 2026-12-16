@@ -671,16 +671,18 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._plain_column_cache.clear()
         self.reLayoutEverything()
 
-    def documentChanged(self, position: int, charsRemoved: int, charsAdded: int) -> None:
-        # Qt needs the old ink bounds before relayout. Replacing a tall glyph
-        # can shrink the overhang without changing the logical frame.
-        if self.relayout_on_changed and not (
+    def reLayoutEverything(self) -> None:
+        # Font edits can rebuild metrics while Qt is still batching document
+        # changes. Notify the scene here, before either a direct rebuild or
+        # documentChanged replaces the old overhang. Placement-only changes
+        # (e.g. alignment) already prepare their geometry at the item.
+        if not (
             self._upright_ink_bounds.isEmpty()
             and self._base_ink_bounds.isEmpty()
             and self._annotation_ink_bounds.isEmpty()
         ):
             self.ink_bounds_about_to_change.emit()
-        super().documentChanged(position, charsRemoved, charsAdded)
+        super().reLayoutEverything()
 
     def reLayout(self) -> None:
         self._begin_layout_generation()

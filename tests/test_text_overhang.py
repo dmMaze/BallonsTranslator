@@ -2,6 +2,7 @@
 from itertools import product
 import os
 from pathlib import Path
+from typing import Callable
 import unittest
 
 import numpy as np
@@ -17,9 +18,12 @@ from ballontranslator.ui.text_engine.annotations import apply_ruby
 from ballontranslator.ui.text_engine.editing.commands import propagate_user_edit
 from ballontranslator.ui.text_engine.item import TextBlkItem
 from ballontranslator.utils.bubble_shape import BubbleShape
-from ballontranslator.utils.fontformat import FontFormat, ProjectiveTextTransform, TextTransformStack
+from ballontranslator.utils.fontformat import (
+    FontFormat, ProjectiveTextTransform, TextTransformStack, px2pt,
+)
 from ballontranslator.utils.text_effects import (
-    GradientStop, LinearGradientPaint, StrokeEffect, SyntheticBoldEffect, TextEffectStack, TextFillEffect,
+    GradientStop, HollowEffect, LinearGradientPaint, StrokeEffect,
+    SyntheticBoldEffect, TextEffectStack, TextFillEffect,
 )
 from ballontranslator.utils.textblock import TextBlock
 
@@ -106,6 +110,25 @@ class TextOverhangTest(unittest.TestCase):
                 self.assertGreater(plain.max(), 180)
                 np.testing.assert_allclose(filled, plain, rtol=0, atol=4)
 
+    def test_inside_stroke_stays_in_native_ink(self) -> None:
+        # Hollow exposes the stroke alone. Compare its coverage to the
+        # original glyph, including the part outside the wrapping box.
+        for vertical in (False, True):
+            self.item.setVertical(vertical)
+            self.item.setRect([128, 128, 96, 20] if vertical else [128, 128, 12, 96])
+            plain = self.alpha()
+            for blend in ('normal', 'multiply'):
+                with self.subTest(vertical=vertical, blend=blend):
+                    stroke = StrokeEffect(width=.24, position='inside', blend_mode=blend)
+                    self.item.set_text_effects(TextEffectStack(effects=(stroke, HollowEffect())))
+                    band = self.alpha()
+                    self.item.set_text_effects(TextEffectStack())
+                    # Qt 5 Multiply returns alpha 1 even for two transparent
+                    # pixmaps. Normal must keep those pixels exactly clear.
+                    self.assertGreater(band.max(), 1)
+                    self.assertLessEqual(band[plain == 0].max(), 1 if blend == 'multiply' else 0)
+                    np.testing.assert_array_equal(self.alpha(), plain)
+
     def test_underlined_spaces_at_minimum_height(self) -> None:
         self.item.setPlainText('    ----')
         self.item.setFontUnderline(True)
@@ -155,11 +178,12 @@ class TextOverhangTest(unittest.TestCase):
             self.assertEqual(self.scene.itemAt(point, QTransform()) is self.item, char == 'W')
             self.assertTrue(any(rect.contains(point) for rect in damage))
 
-    def test_vertical_edit_invalidates_ink_above_the_frame(self) -> None:
+    def _check_vertical_ink_change(self, change: Callable[[], None]) -> None:
         self.item.setVertical(True)
         self.item.setStandardVerticalRomanAlignment(True)
         self.item.setVerticalAlignment(2)
         self.item.setLetterSpacing(.5)
+        self.item.setFontSize(px2pt(52))
         self.item.setRect([128, 128, 96, 20])
         damage = []
         self.scene.changed.connect(damage.extend)
@@ -167,7 +191,7 @@ class TextOverhangTest(unittest.TestCase):
         old = self.alpha()
         self.app.processEvents()
         damage.clear()
-        propagate_user_edit(self.item, 0, 1, '.')
+        change()
         self.app.processEvents()
         # A view needs to repaint the top of the old W even though the new
         # item bounds no longer contain it. Sample the actual glyph pixels.
@@ -177,6 +201,27 @@ class TextOverhangTest(unittest.TestCase):
         point = QPointF(float(x) + .5, float(y) + .5)
         self.assertFalse(self.item.sceneBoundingRect().contains(point))
         self.assertTrue(any(rect.contains(point) for rect in damage), (point, damage))
+
+    def test_vertical_edit_invalidates_ink_above_the_frame(self) -> None:
+        self._check_vertical_ink_change(lambda: propagate_user_edit(self.item, 0, 1, '.'))
+
+    def test_vertical_font_shrink_invalidates_ink_above_the_frame(self) -> None:
+        self._check_vertical_ink_change(lambda: self.item.setFontSize(px2pt(16)))
+
+    def test_vertical_resize_inside_an_outer_edit_block(self) -> None:
+        def shrink() -> None:
+            # A size drag groups font and spacing edits in one undo command.
+            # The next edit needs the new bounds before the group closes.
+            top = self.item.sceneBoundingRect().top()
+            cursor = self.item.textCursor()
+            cursor.beginEditBlock()
+            try:
+                self.item.setRelFontSize(.5)
+                self.assertGreater(self.item.sceneBoundingRect().top(), top)
+            finally:
+                cursor.endEditBlock()
+
+        self._check_vertical_ink_change(shrink)
 
     def test_perspective_keeps_original_bounds(self) -> None:
         tilt = ProjectiveTextTransform(rotation_y=20., perspective=.8)
