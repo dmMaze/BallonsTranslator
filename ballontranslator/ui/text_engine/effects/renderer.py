@@ -113,6 +113,7 @@ _FilterExecutionPlan = Tuple[
     Tuple[int, FilterEffect, FilterRuntime, int], ...
 ]
 _BasePaint = Callable[[QPainter, QStyleOptionGraphicsItem, Optional[QWidget]], None]
+_OpacityGroup = Tuple[QPainter, QImage, QRectF]
 
 
 class _ExteriorLayer(NamedTuple):
@@ -298,7 +299,7 @@ class TextEffectRenderer:
     def surface_cache_state(self) -> Tuple[Tuple[str, int], bool]:
         """Return settled final-warp inputs without allocating effect state."""
         stale = self._invalidate_stale_active_raster_state()
-        if stale and not self._export_active and any(self._effect_flags()):
+        if stale and not self._export_active and self.has_generated_effect_layers():
             # The nonlinear cache key includes the completed effect pixmap.
             # Settle it before geometry snapshots that key.
             self.repaint_background()
@@ -355,7 +356,7 @@ class TextEffectRenderer:
         """Return whether strict export must own the complete effect output."""
         return (
             self.has_synthetic_bold()
-            or any(self._effect_flags())
+            or self.has_generated_effect_layers()
             or self._renders_completed_foreground()
             or bool(self._active_image_effects(
                 self.canonical_text_effects(), suppress_editing=False
@@ -366,9 +367,15 @@ class TextEffectRenderer:
             )
         )
 
-    def has_generated_effect_layers(self) -> bool:
-        """Return whether font/geometry changes invalidate generated layers."""
-        return any(self._effect_flags())
+    def has_generated_effect_layers(
+        self, nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
+    ) -> bool:
+        """Check visibility without classifying strokes for rasterization."""
+        if nodes is None:
+            nodes = self._ordered_surface_nodes(strict_assets=False)
+        # Every retained node draws something. Fills and masks belong to the
+        # face and can still require a surface when the node list is empty.
+        return bool(nodes) or self._face_requires_surface()
 
     def surface_matte(self) -> Tuple[int, int, int]:
         """Choose the interpolation background for a solid exterior stroke."""
@@ -451,10 +458,10 @@ class TextEffectRenderer:
         mask = self.effective_text_alpha_mask()
         return mask if mask is not None and not mask.is_neutral() else None
 
-    def _mask_requires_surface(self) -> bool:
-        return (
+    def _face_requires_surface(self) -> bool:
+        return not self._hollow_enabled() and (
             self._active_text_alpha_mask() is not None
-            and not self._hollow_enabled()
+            or bool(self._active_text_fills())
         )
 
     def _uses_preview_cache_namespace(self) -> bool:
@@ -1077,7 +1084,7 @@ class TextEffectRenderer:
         if self.geometry_controller.uses_surface_warp():
             return not (
                 self._has_layout_distortion()
-                and any(self._effect_flags())
+                and self.has_generated_effect_layers()
             )
         return self.item._text_transform_is_neutral()
 
@@ -1093,7 +1100,7 @@ class TextEffectRenderer:
         nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
     ) -> bool:
         """Let the effect raster cache see the actual paint-device scale."""
-        return any(self._effect_flags(nodes))
+        return self.has_generated_effect_layers(nodes)
 
     def release_caches(self) -> None:
         """Release every item-owned raster cache before page removal."""
@@ -1512,7 +1519,7 @@ class TextEffectRenderer:
             state.cache_input_key = current_key
         needs_repaint = bool(
             changed_pixels
-            and (any(self._effect_flags()) or self._renders_completed_foreground())
+            and (self.has_generated_effect_layers() or self._renders_completed_foreground())
             and (
                 state is None
                 or state.cache_dirty
@@ -1562,7 +1569,7 @@ class TextEffectRenderer:
             state.cache_input_key = current_key
         needs_repaint = bool(
             effects_changed
-            and any(self._effect_flags())
+            and self.has_generated_effect_layers()
             and (
                 state is None
                 or state.cache_dirty
@@ -1594,58 +1601,55 @@ class TextEffectRenderer:
     ) -> None:
         """Draw the face once, leaving native editing feedback on top."""
         if self.reshaping and not self._export_active:
-            option.state = QStyle.State_None
-            base_paint(painter, option, widget)
-            return
-        if (
-            not self.has_active_effects()
-            and self._active_text_alpha_mask() is None
-        ):
-            if self.has_synthetic_bold():
-                was_in_graphics_paint = self.in_graphics_paint
-                self.in_graphics_paint = True
-                try:
-                    if (
-                        self._draw_cached_synthetic_bold(painter)
-                        or self._paint_uniform_synthetic_bold(painter)
-                    ):
-                        self._paint_effect_interaction(
-                            painter, option, widget, base_paint
-                        )
-                        return
-                finally:
-                    self.in_graphics_paint = was_in_graphics_paint
+            effects = bold_only = fade = False
+        else:
+            effects = self.has_active_effects() or self._active_text_alpha_mask() is not None
+            bold_only = not effects and self.has_synthetic_bold()
+            fade = 0.0 < painter.opacity() < 1.0
+        if not (effects or bold_only or fade):
             option.state = QStyle.State_None
             base_paint(painter, option, widget)
             return
 
-        was_in_graphics_paint = self.in_graphics_paint
-        self.in_graphics_paint = True
+        # Plain text needs no persistent effect cache, even when it fades.
+        state = self._raster_state() if effects or bold_only else None
+        if state is not None:
+            was_in_graphics_paint = state.in_graphics_paint
+            state.in_graphics_paint = True
         destination = painter
         group = None
         failed = False
         try:
-            image_rasters: Dict[
-                RasterAssetRef, Optional[np.ndarray]
-            ] = {}
-            nodes = self._ordered_surface_nodes(
-                image_rasters=image_rasters,
-                strict_assets=self.export_render,
-            )
-            preedit = self.pre_editing and not self.export_render
-            if preedit:
-                # An identity filter leaves no completed foreground to replay.
-                # Keep the live prefix, preedit and suffix together in this case.
-                filters = self._retained_filter_indices(nodes)
-                if filters and not self._filter_execution_plan(
-                    self._paint_device_scale(painter), included_filters=filters
-                ):
-                    nodes = tuple(node for node in nodes if node[0] not in filters)
-            paint_surface = any(self._effect_flags(nodes))
-            hollow = self._hollow_enabled()
+            paint_surface = hollow = False
+            if effects:
+                image_rasters: Dict[RasterAssetRef, Optional[np.ndarray]] = {}
+                nodes = self._ordered_surface_nodes(
+                    image_rasters=image_rasters, strict_assets=self.export_render,
+                )
+                preedit = self.pre_editing and not self.export_render
+                if preedit:
+                    # An identity filter leaves no completed foreground to replay.
+                    # Keep the live prefix, preedit and suffix together in this case.
+                    filters = self._retained_filter_indices(nodes)
+                    if filters and not self._filter_execution_plan(
+                        self._paint_device_scale(painter), included_filters=filters
+                    ):
+                        nodes = tuple(node for node in nodes if node[0] not in filters)
+                paint_surface = self.has_generated_effect_layers(nodes)
+                hollow = self._hollow_enabled()
+            elif bold_only and (
+                self._draw_cached_synthetic_bold(painter)
+                or self._paint_uniform_synthetic_bold(painter)
+            ):
+                self._paint_effect_interaction(painter, option, widget, base_paint)
+                return
+
             if not paint_surface and not hollow:
-                option.state = QStyle.State_None
-                base_paint(painter, option, widget)
+                # Transforms can bypass Qt's item cache. Fade the entire layout so
+                # overlapping 50% glyphs do not become 75% opaque.
+                if fade and self._direct_layout() and not self.item.isEditing():
+                    group = self._begin_opacity_group(painter)
+                self._paint_native_layout(group, destination, option, widget, base_paint)
                 return
 
             # Composition can move both ends of a centered line. Even protected
@@ -1653,7 +1657,6 @@ class TextEffectRenderer:
             replay_preedit = preedit and self._renders_completed_foreground(nodes)
             self._invalidate_stale_active_raster_state(include_preedit=preedit)
             editing = self.item.isEditing()
-            fade = 0.0 < painter.opacity() < 1.0
             cache_face = not editing and not self._direct_layout()
             device_face = None
             if (
@@ -1664,7 +1667,7 @@ class TextEffectRenderer:
                 if fade:
                     group = self._begin_opacity_group(painter)
                     if group is not None:
-                        painter, surface, target = group
+                        painter = group[0]
                 # A cold font can change its first outline after a native
                 # draw. Resolve the glyphs before exporting any tiles.
                 if self.export_render and cache_face and self._allows_native_face(painter):
@@ -1675,9 +1678,11 @@ class TextEffectRenderer:
                     painter, option.exposedRect, nodes=nodes,
                     image_rasters=image_rasters, include_preedit=preedit,
                 )
-            native_face = paint_surface and self._raster_state().native_face
+            # An empty document can retire the active cache during repaint.
+            current = self._raster_state()
+            native_face = paint_surface and current.native_face
             if hollow or replay_preedit or (
-                not self.direct_stroke and not native_face
+                not current.direct_stroke and not native_face
                 and (self.export_render or self._completed_foreground_ready())
             ):
                 self._paint_effect_interaction(
@@ -1690,28 +1695,37 @@ class TextEffectRenderer:
                 if device_face is not None:
                     self._draw_device_layer(painter, *device_face)
                     return
-                if group is not None:
-                    # Windows Qt uses grayscale coverage for translucent text
-                    # but can switch to RGB subpixels on an opaque painter.
-                    # Stay just below 1 for glyph rasterization. The outer
-                    # painter still applies the actual group opacity once.
-                    painter.setOpacity(math.nextafter(1.0, 0.0))
                 # A wider effect clip must not expose previously clipped ink.
                 option = QStyleOptionGraphicsItem(option)
                 option.exposedRect = option.exposedRect.intersected(self._face_paint_rect())
-            option.state = QStyle.State_None
-            base_paint(painter, option, widget)
+            self._paint_native_layout(group, destination, option, widget, base_paint)
         except BaseException:
             failed = True
             raise
         finally:
-            self.in_graphics_paint = was_in_graphics_paint
+            if state is not None:
+                state.in_graphics_paint = was_in_graphics_paint
             if group is not None:
-                painter.end()
+                layer, surface, target = group
+                layer.end()
                 # Normal early returns still need the group. Never composite
                 # a partially painted layer while unwinding an exception.
                 if not failed:
                     self._draw_device_layer(destination, target, surface)
+
+    @staticmethod
+    def _paint_native_layout(
+        group: Optional[_OpacityGroup],
+        painter: QPainter, option: QStyleOptionGraphicsItem,
+        widget: Optional[QWidget], base_paint: _BasePaint,
+    ) -> None:
+        if group is not None:
+            # Match Qt's translucent grayscale coverage on Windows. The
+            # destination applies the actual opacity to the finished group.
+            painter = group[0]
+            painter.setOpacity(math.nextafter(1.0, 0.0))
+        option.state = QStyle.State_None
+        base_paint(painter, option, widget)
 
     def _may_use_device_face(self, nodes: Tuple[Tuple[int, TextEffect], ...]) -> bool:
         if self._completed_foreground_ready():
@@ -1738,7 +1752,7 @@ class TextEffectRenderer:
 
     def _begin_opacity_group(
         self, painter: QPainter,
-    ) -> Optional[Tuple[QPainter, QImage, QRectF]]:
+    ) -> Optional[_OpacityGroup]:
         """Keep the native face on its device grid and fade both layers once.
 
         >>> callable(TextEffectRenderer._begin_opacity_group)
@@ -1850,7 +1864,7 @@ class TextEffectRenderer:
         return (
             self._hollow_enabled()
             or bool(self._retained_phase_effects('interior', retained))
-            or self._mask_requires_surface()
+            or self._active_text_alpha_mask() is not None
             or self._has_inside_strokes(retained)
             or bool(self._active_text_fills())
             or any(
@@ -2116,7 +2130,7 @@ class TextEffectRenderer:
             state.cache_rendered_generation = -1
         self.clear_cached_surface()
         self.item.update()
-        if not any(self._effect_flags()):
+        if not self.has_generated_effect_layers():
             self._drop_active_raster_state()
 
     def _effect_paint_context(self):
@@ -3086,8 +3100,7 @@ class TextEffectRenderer:
         composite = (
             len(strokes) != len(retained)
             or not self._all_strokes_vector_compatible(strokes)
-            or self._mask_requires_surface()
-            or (not self._hollow_enabled() and bool(self._active_text_fills()))
+            or self._face_requires_surface()
         )
         return bool(strokes), composite
 
@@ -5435,9 +5448,9 @@ class TextEffectRenderer:
                 br.height(),
                 self._raster_request(requested_scale),
             )
-            if plan.mode == 'full' and not self.force_tiles:
+            state = self._raster_state()
+            if plan.mode == 'full' and not state.force_tiles:
                 native = self._allows_native_face(painter)
-                state = self._raster_state()
                 if (
                     state.background_pixmap is None
                     or state.background_pixmap_scale != plan.tier
@@ -5450,20 +5463,21 @@ class TextEffectRenderer:
                         geometry_prepared=include_preedit, include_preedit=include_preedit,
                         native=native,
                     )
+                    state = self._raster_state()
             # A failed full allocation may have requested a bounded retry.
-            if self.force_tiles:
+            if state.force_tiles:
                 plan = EffectRasterPlan(
                     'tiles', min(1.0, plan.tier), 0, 0, EFFECT_TILE_MAX_EDGE,
                 )
             if plan.mode == 'tiles':
-                self.background_pixmap = None
-                self.background_pixmap_scale = None
+                state.background_pixmap = None
+                state.background_pixmap_scale = None
                 self._draw_tiled_effects(
                     painter, plan, exposed_rect, nodes=nodes, image_rasters=image_rasters,
                 )
             else:
                 # A retry may have succeeded at a lower scale.
-                pixmap, scale = self.background_pixmap, self.background_pixmap_scale
+                pixmap, scale = state.background_pixmap, state.background_pixmap_scale
                 if (
                     pixmap is not None and scale is not None
                     and self._completed_foreground_ready()

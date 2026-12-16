@@ -1400,7 +1400,7 @@ class TextItemGeometryController:
     def _refresh_effect_geometry(self, rendering_changed: bool) -> bool:
         item = self.item
         if rendering_changed:
-            if any(item.effect_renderer._effect_flags()):
+            if item.effect_renderer.has_generated_effect_layers():
                 item.effect_renderer._mark_effect_cache_dirty()
             item.refresh_cache_policy()
             item.update()

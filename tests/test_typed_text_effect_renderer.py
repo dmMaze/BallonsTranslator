@@ -291,12 +291,14 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 font_id = db.addApplicationFont(path) if path else -1
                 if font_id >= 0:
                     cls.addClassCleanup(db.removeApplicationFont, font_id)
-            if not db.families():
-                assets = Path(__file__).resolve().parents[1] / 'ballontranslator/assets'
-                font_id = db.addApplicationFont(str(assets / 'font_refresh/Abel-Regular.ttf'))
-                if font_id < 0:
-                    raise RuntimeError('Cannot load the bundled test font')
-                cls.addClassCleanup(db.removeApplicationFont, font_id)
+        # Register the overlap fixture once. Removing a font between pixel
+        # tests flushes Qt's glyph cache and can change fallback metrics.
+        assets = Path(__file__).resolve().parents[1] / 'ballontranslator/assets'
+        font_id = db.addApplicationFont(str(assets / 'font_refresh/Abel-Regular.ttf'))
+        if font_id < 0:
+            raise RuntimeError('Cannot load the bundled test font')
+        cls.addClassCleanup(db.removeApplicationFont, font_id)
+        cls._overlap_family = db.applicationFontFamilies(font_id)[0]
         # Latin samples exercise the same UTF-16 ranges without missing glyphs.
         cls._has_korean = bool(db.families(QFontDatabase.WritingSystem.Korean))
 
@@ -1532,6 +1534,30 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             self.assertEqual(copied.naturalTextWidth(), live.naturalTextWidth())
         finally:
             item.layout.setPaintDevice(original)
+
+    def test_overlapping_glyphs_fade_once_with_and_without_an_outside_stroke(self) -> None:
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                # The stems overlap in both writing modes. Scaling bypasses
+                # Qt's device cache, which normally fades the whole item.
+                item = self._black_text('HH', vertical=vertical)
+                item.setFontFamily(self._overlap_family)
+                item.setFontSize(px2pt(36))
+                item.setLetterSpacing(.5)
+                item.set_text_transform(TextTransformStack((
+                    ProjectiveTextTransform(vertical_scale=1.2),
+                )))
+                item.scene().setBackgroundBrush(QColor('white'))
+                stack = TextEffectStack(effects=(self._white_stroke,), overall_opacity=.5)
+                item.set_text_effects(stack)
+                outlined = self._render(item)
+                hidden = replace(self._white_stroke, enabled=False)
+                item.set_text_effects(replace(stack, effects=(hidden,)))
+                plain = self._render(item)
+
+                # Two separate 50% passes would leave only 25% white (64).
+                self.assertAlmostEqual(int(plain[..., 0].min()), 128, delta=1)
+                np.testing.assert_allclose(plain, outlined, rtol=0, atol=1)
 
     def test_failed_translucent_group_leaves_destination_intact(self) -> None:
         item = self._black_text('Test')
