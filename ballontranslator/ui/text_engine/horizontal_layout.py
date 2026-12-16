@@ -774,7 +774,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         return QPainterPath(path)
 
     def native_ink_bounds(self) -> QRectF:
-        return self.base_ink_path().boundingRect()
+        # Only hit testing needs a writable copy of the path.
+        path = self._base_ink if self._base_ink is not None else self.base_ink_path()
+        return path.boundingRect()
 
     def _refresh_annotation_ink_bounds(self) -> None:
         if not any(self._ruby_metrics):

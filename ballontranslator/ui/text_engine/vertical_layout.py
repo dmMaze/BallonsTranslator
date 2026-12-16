@@ -671,6 +671,17 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._plain_column_cache.clear()
         self.reLayoutEverything()
 
+    def documentChanged(self, position: int, charsRemoved: int, charsAdded: int) -> None:
+        # Qt needs the old ink bounds before relayout. Replacing a tall glyph
+        # can shrink the overhang without changing the logical frame.
+        if self.relayout_on_changed and not (
+            self._upright_ink_bounds.isEmpty()
+            and self._base_ink_bounds.isEmpty()
+            and self._annotation_ink_bounds.isEmpty()
+        ):
+            self.ink_bounds_about_to_change.emit()
+        super().documentChanged(position, charsRemoved, charsAdded)
+
     def reLayout(self) -> None:
         self._begin_layout_generation()
         doc = self.document()
@@ -1361,6 +1372,14 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         bounds = QRectF()
         block = self.document().firstBlock()
         while block.isValid():
+            # During composition Qt can add a line for which layoutBlock
+            # recorded only a caret. Preserve the previous ink origin while
+            # the renderer still uses the committed text's cached surface.
+            if block.layout().preeditAreaText() and any(
+                len(offsets) < 2
+                for _, _, offsets, _ in self.line_spaces_lst[block.blockNumber()]
+            ):
+                return
             text_layout = block.layout()
             block_text = block.text()
             for line_number in range(text_layout.lineCount()):
@@ -1753,10 +1772,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         )
         if char_offset < 0:
             return line, QPointF(), QTransform()
-        char = _utf16_char_at(block_text, char_offset)
-        char = self._line_record(block, line_number).get(
-            'orientation_char', char
-        )
+        # The offset already identifies the visible run after leading spaces.
+        # Reuse it instead of resolving the same QTextLine a second time.
+        char = self.per_char_records[block_number].get(char_offset, {}).get('orientation_char')
+        if char is None:
+            char = _utf16_char_at(block_text, char_offset)
         x_offset, y_offset = self._draw_offset[block_number][line_number]
         orientation = QTransform()
         if self.needs_vertical_rotation(char):

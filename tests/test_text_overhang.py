@@ -18,7 +18,9 @@ from ballontranslator.ui.text_engine.editing.commands import propagate_user_edit
 from ballontranslator.ui.text_engine.item import TextBlkItem
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.fontformat import FontFormat, ProjectiveTextTransform, TextTransformStack
-from ballontranslator.utils.text_effects import SyntheticBoldEffect, TextEffectStack
+from ballontranslator.utils.text_effects import (
+    GradientStop, LinearGradientPaint, StrokeEffect, SyntheticBoldEffect, TextEffectStack, TextFillEffect,
+)
 from ballontranslator.utils.textblock import TextBlock
 
 
@@ -74,6 +76,36 @@ class TextOverhangTest(unittest.TestCase):
                     np.testing.assert_allclose(actual, reference, atol=1)
                     self.assertEqual(self.item.absBoundingRect(qrect=True), frame)
 
+    def test_stroke_padding_keeps_the_same_overflow_clip(self) -> None:
+        frame = QRectF(110, 110, 12, 12)
+        self.item.set_bubble_shape(BubbleShape.rectangle(frame.getRect()), True, frame)
+        self.item.setLetterSpacing(.95)
+        self.item.setAlignment(2)
+        geometry = self.item.geometry_controller
+        before = self.item.mapRectToScene(geometry.source_paint_rect())
+        self.assertLess(before.left(), frame.left())
+
+        # The renderer removes the effect margin before clipping the face.
+        self.item.set_text_effects(TextEffectStack(effects=(StrokeEffect(width=.18),)))
+        after = self.item.mapRectToScene(geometry.unpad_rect(geometry.source_paint_rect()))
+        np.testing.assert_allclose(after.getRect(), before.getRect(), rtol=0, atol=1/64)
+        self.assertEqual(self.item.absBoundingRect(qrect=True), frame)
+
+    def test_opaque_gradient_preserves_overflow_alpha(self) -> None:
+        gradient = TextFillEffect(paint=LinearGradientPaint(stops=(
+            GradientStop(0., (0, 0, 255)), GradientStop(1., (0, 0, 255)),
+        )))
+        self.item.setLetterSpacing(.95)
+        for alignment in range(3):
+            with self.subTest(alignment=alignment):
+                self.item.setAlignment(alignment)
+                plain = self.alpha()
+                self.item.set_text_effects(TextEffectStack(effects=(gradient,)))
+                filled = self.alpha()
+                self.item.set_text_effects(TextEffectStack())
+                self.assertGreater(plain.max(), 180)
+                np.testing.assert_allclose(filled, plain, rtol=0, atol=4)
+
     def test_underlined_spaces_at_minimum_height(self) -> None:
         self.item.setPlainText('    ----')
         self.item.setFontUnderline(True)
@@ -122,6 +154,29 @@ class TextOverhangTest(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(self.scene.itemAt(point, QTransform()) is self.item, char == 'W')
             self.assertTrue(any(rect.contains(point) for rect in damage))
+
+    def test_vertical_edit_invalidates_ink_above_the_frame(self) -> None:
+        self.item.setVertical(True)
+        self.item.setStandardVerticalRomanAlignment(True)
+        self.item.setVerticalAlignment(2)
+        self.item.setLetterSpacing(.5)
+        self.item.setRect([128, 128, 96, 20])
+        damage = []
+        self.scene.changed.connect(damage.extend)
+        self.app.processEvents()
+        old = self.alpha()
+        self.app.processEvents()
+        damage.clear()
+        propagate_user_edit(self.item, 0, 1, '.')
+        self.app.processEvents()
+        # A view needs to repaint the top of the old W even though the new
+        # item bounds no longer contain it. Sample the actual glyph pixels.
+        changed = np.argwhere((old > 128) & (self.alpha() < 55))
+        self.assertTrue(len(changed))
+        y, x = changed[0]
+        point = QPointF(float(x) + .5, float(y) + .5)
+        self.assertFalse(self.item.sceneBoundingRect().contains(point))
+        self.assertTrue(any(rect.contains(point) for rect in damage), (point, damage))
 
     def test_perspective_keeps_original_bounds(self) -> None:
         tilt = ProjectiveTextTransform(rotation_y=20., perspective=.8)
