@@ -1577,13 +1577,13 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         block = self.document().firstBlock()
         while block.isValid():
             text_layout = block.layout()
-            has_ruby = (
+            has_annotations = (
                 block.blockNumber() < len(self._ruby_metrics)
                 and bool(self._ruby_metrics[block.blockNumber()])
-            )
+            ) or self._block_has_emphasis(block)
             for line_number in range(text_layout.lineCount()):
                 cell = self.tate_chu_yoko_cell_rect(block, line_number)
-                if cell is None and not has_ruby:
+                if cell is None and not has_annotations:
                     continue
                 placement = self.vertical_line_placement(
                     block, line_number

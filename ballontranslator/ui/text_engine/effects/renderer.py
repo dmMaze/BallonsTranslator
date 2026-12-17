@@ -2308,6 +2308,7 @@ class TextEffectRenderer:
             and not self._has_layout_distortion()
         ):
             ink_bounds = ink_bounds.united(self._native_text_line_bounds())
+        ink_bounds = ink_bounds.united(self.layout.annotation_ink_bounds())
         if ink_bounds.isEmpty():
             return False
         outset = self._synthetic_bold_outset() + EFFECT_RASTER_GUARD
@@ -3737,6 +3738,12 @@ class TextEffectRenderer:
             if phase == 'interior' and allow_inner:
                 if original_face or effect.blend_mode == 'normal':
                     continue
+            if (
+                allow_inner and original_face and outline
+                and isinstance(effect, StrokeEffect)
+                and effect.position == 'inside' and effect.blend_mode == 'normal'
+            ):
+                continue
             if phase != 'exterior' and not (
                 isinstance(effect, StrokeEffect) and effect.position != 'inside'
             ):
@@ -3869,6 +3876,7 @@ class TextEffectRenderer:
                         )
                     continue
                 if isinstance(effect, StrokeEffect):
+                    inner_layer = effect.position == 'inside'
                     layer = self._stroke_layer_pixmap(
                         effect,
                         surface_rect,
@@ -3876,7 +3884,7 @@ class TextEffectRenderer:
                         canonical_alpha,
                         positioned_stroke_bands,
                     )
-                    if not exterior_group and not hollow and effect.position != 'inside':
+                    if not exterior_group and not hollow and not inner_layer:
                         # Clip a copy when the current stack requires a separate band.
                         layer = QPixmap(layer)
                         with self._begin_effect_layer_painter(
@@ -3886,11 +3894,8 @@ class TextEffectRenderer:
                             draw(clip, canonical, erase)
                 else:
                     assert canonical is not None
-                    source_alpha = (
-                        exterior_alphas[index]
-                        if effect_phase(effect) == 'exterior'
-                        else canonical_alpha
-                    )
+                    inner_layer = effect_phase(effect) == 'interior'
+                    source_alpha = canonical_alpha if inner_layer else exterior_alphas[index]
                     assert source_alpha is not None
                     layer = self._generated_effect_pixmap(
                         source_alpha,
@@ -3899,24 +3904,24 @@ class TextEffectRenderer:
                         render_scale,
                         None if exterior_group else canonical_alpha,
                     )
-                    if exterior_group and effect_phase(effect) == 'interior':
-                        # Inner effects belong to the face. Keep their card
-                        # order without clipping an outer Stroke over them.
-                        if interior is None:
-                            if not original_face:
-                                interior = layer
-                                continue
-                            interior = QPixmap(source)
-                        if effect.blend_mode in CUSTOM_BLEND_MODES:
-                            interior = self._custom_blend_surface_pixmaps(
-                                interior, layer, effect.blend_mode, render_scale
-                            )
-                        else:
-                            with self._begin_effect_layer_painter(
-                                interior, surface_rect, render_scale
-                            ) as inner:
-                                draw(inner, layer, _BLEND_COMPOSITION_MODES[effect.blend_mode])
-                        continue
+                if exterior_group and inner_layer:
+                    # Inner effects belong to the face. Keep their card
+                    # order without clipping an outer Stroke over them.
+                    if interior is None:
+                        if not original_face:
+                            interior = layer
+                            continue
+                        interior = QPixmap(source)
+                    if effect.blend_mode in CUSTOM_BLEND_MODES:
+                        interior = self._custom_blend_surface_pixmaps(
+                            interior, layer, effect.blend_mode, render_scale
+                        )
+                    else:
+                        with self._begin_effect_layer_painter(
+                            interior, surface_rect, render_scale
+                        ) as inner:
+                            draw(inner, layer, _BLEND_COMPOSITION_MODES[effect.blend_mode])
+                    continue
                 if effect.blend_mode in CUSTOM_BLEND_MODES:
                     painter.end()
                     target = self._custom_blend_surface_pixmaps(

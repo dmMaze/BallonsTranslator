@@ -1129,7 +1129,13 @@ class TextItemGeometryController:
             painter.restore()
             layout.defer_cursor_paint = previous
 
-    def paint_item(self, painter, option, widget, base_paint) -> None:
+    def paint_item(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem,
+        widget: Optional[QWidget],
+        base_paint: Callable[[QPainter, QStyleOptionGraphicsItem, Optional[QWidget]], None],
+    ) -> None:
         """Paint directly or through the active nonlinear surface warp."""
         mapper = self.visual_mapper
         renderer = self.surface_renderer
@@ -1138,6 +1144,7 @@ class TextItemGeometryController:
             # same pixel boundary even when effect padding is fractional.
             world = painter.worldTransform() if self.requires_no_cache() else None
             scaled = world is not None and world.type() == QTransform.TransformationType.TxScale
+            projected = world is not None and not world.isAffine()
             if scaled:
                 padding = self.item.padding()
                 sx, sy = world.m11(), world.m22()
@@ -1146,11 +1153,19 @@ class TextItemGeometryController:
                     sx, 0.0, 0.0, sy,
                     round(world.dx() + x, 9) - x, round(world.dy() + y, 9) - y,
                 ))
+            elif projected:
+                # The homography is safe only over its declared source. A
+                # rounded pixmap edge can cross it by a fraction of a pixel,
+                # which is magnified near the projection horizon.
+                painter.save()
+                painter.setClipRect(self.source_paint_rect(), Qt.ClipOperation.IntersectClip)
             try:
                 self.item.effect_renderer.paint_item(painter, option, widget, base_paint)
             finally:
                 if scaled:
                     painter.setWorldTransform(world)
+                elif projected:
+                    painter.restore()
             return
 
         effect_renderer = self.item.effect_renderer

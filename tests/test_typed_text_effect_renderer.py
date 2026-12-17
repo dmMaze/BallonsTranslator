@@ -1597,6 +1597,75 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             painter.end()
         self.assertNotEqual(image, untouched)
 
+    def test_projected_synthetic_bold_stays_inside_paint_bounds(self) -> None:
+        item = self._black_text('W')
+        item.setFontFamily(self._fixture_family)
+        item.setFontSize(px2pt(48))
+        bold = SyntheticBoldEffect(x=.05, y=.05)
+        item.set_export_effect_render(True)
+        item.scene().setBackgroundBrush(QColor('white'))
+        for angle, depth, width, alignment in ((25, .4, 16, 0), (-30, .8, 22.125, 2)):
+            item.setAlignment(alignment)
+            item.setRect([100.25, 60.25, width, 88])
+            item.set_text_transform(TextTransformStack((
+                ProjectiveTextTransform(rotation_y=angle, perspective=depth),
+            )))
+            for effects in ((bold, self._white_stroke), (bold,)):
+                with self.subTest(angle=angle, stroke=len(effects) > 1):
+                    item.set_text_effects(TextEffectStack(effects=effects))
+                    y, x = np.where(self._render(item)[..., 0] < 128)
+                    self.assertGreater(x.size, 0)
+                    # _render offsets the scene by 30 px. Allow for edge sampling.
+                    rect = item.sceneBoundingRect().translated(30, 30).adjusted(-2, -2, 2, 2)
+                    self.assertTrue(rect.contains(QPointF(float(x.min()), float(y.min()))))
+                    self.assertTrue(rect.contains(QPointF(float(x.max()), float(y.max()))))
+        self.assertIsNone(item.export_effect_error)
+
+    def test_synthetic_bold_keeps_annotations_without_an_outside_stroke(self) -> None:
+        bold = SyntheticBoldEffect(x=.05, y=.05)
+        for vertical in (False, True):
+            for position in ('over', 'under', 'emphasis'):
+                with self.subTest(vertical=vertical, position=position):
+                    item = self._black_text('HH', vertical=vertical)
+                    item.setFontFamily(self._fixture_family)
+                    item.startEdit()
+                    cursor = item.textCursor()
+                    cursor.select(QTextCursor.SelectionType.Document)
+                    item.setTextCursor(cursor)
+                    if position == 'emphasis':
+                        item.setEmphasis('filled dot', 'over right')
+                    else:
+                        item.setRuby('group', 'reading', position)
+                    item.endEdit(keep_focus=False)
+                    item.scene().setBackgroundBrush(QColor('white'))
+                    item.set_text_effects(TextEffectStack(effects=(bold, self._white_stroke)))
+                    outlined = self._render(item)
+                    item.set_text_effects(TextEffectStack(effects=(bold,)))
+                    self.assertFalse(item.layout.annotation_ink_bounds().isEmpty())
+                    # GDI can round a dot's antialiased edge differently
+                    # when it is drawn into a tightly cropped surface.
+                    np.testing.assert_allclose(self._render(item), outlined, rtol=0, atol=3)
+
+    def test_normal_outside_stroke_keeps_inside_stroke_on_the_face(self) -> None:
+        inside = StrokeEffect(width=.24, position='inside', paint=SolidPaint((195, 20, 0)))
+        for vertical in (False, True):
+            item = self._black_text('Hi!', vertical=vertical)
+            item.setFontFamily(self._fixture_family)
+            item.set_text_transform(TextTransformStack((
+                ProjectiveTextTransform(vertical_scale=1.2),
+            )))
+            item.scene().setBackgroundBrush(QColor('white'))
+            item.set_text_effects(TextEffectStack(effects=(inside,)))
+            face = self._render(item)
+            self.assertTrue(np.any(np.ptp(face[..., :3], axis=2) > 30))
+            for effects in ((inside, self._white_stroke), (self._white_stroke, inside)):
+                with self.subTest(vertical=vertical, first=effects[0].position):
+                    item.set_text_effects(TextEffectStack(effects=effects))
+                    np.testing.assert_allclose(self._render(item), face, rtol=0, atol=2)
+                    item.scene().setBackgroundBrush(QColor('black'))
+                    self.assertTrue(np.any(self._render(item)[..., :3].min(axis=2) > 200))
+                    item.scene().setBackgroundBrush(QColor('white'))
+
     def test_outside_stroke_preserves_rotated_text_box(self) -> None:
         item = self._black_text('안녕')
         item.setAngle(12)  # Item rotation is independent of text transforms.

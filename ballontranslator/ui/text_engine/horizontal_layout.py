@@ -79,6 +79,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._space_caret_rects = {}
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
+        self._has_emphasis = False
         self.long_line_blocks: set[int] = set()
         self._preedit_block: Optional[int] = None
         self._annotation_ink_bounds = QRectF()
@@ -742,7 +743,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         return QRectF(self._annotation_ink_bounds)
 
     def _refresh_annotation_ink_bounds(self) -> None:
-        if not any(self._ruby_metrics):
+        if not self._has_emphasis and not any(self._ruby_metrics):
             self._annotation_ink_bounds = QRectF()
             return
         bounds = QRectF()
@@ -928,6 +929,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self._relocated_spaces = []
             self._space_caret_rects = {}
             self._ruby_metrics = []
+            self._has_emphasis = False
             self.long_line_blocks.clear()
             self._preedit_block = None
             self._annotation_ink_bounds = QRectF()
@@ -1157,6 +1159,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             emphasis_over, emphasis_under = emphasis_margins(
                 block, line, vertical=False
             )
+            if emphasis_over or emphasis_under:
+                self._has_emphasis = True
             ruby_over, ruby_under = ruby_side_margins(
                 block, line, ruby_metrics, vertical=False
             )
