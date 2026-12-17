@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSignalBlocker, QTimer
-from qtpy.QtWidgets import QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
+from qtpy.QtWidgets import QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
 from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage
 
 from typing import Union, Tuple, List
@@ -27,6 +27,7 @@ from .module_manager import ModuleManager
 from .module_tool_button import ModuleSelectionMenu, ModuleSelectionToolButton
 from .llm_modality import LLM_MODALITY_IMAGE
 from .image_edit import ImageEditMode, PenShape, PixmapItem, StrokeImgItem, shape_fill_image
+from .adaptive_wrap_layout import WrappingHBoxLayout
 from .custom_widget import Widget, SeparatorWidget, PaintQSlider, ColorPickerLabel, configure_slider_value_editor
 from .canvas import Canvas
 from .misc import ndarray2pixmap, themed_icon_path
@@ -841,7 +842,7 @@ class DrawingPanel(Widget):
         self.shapeTool.stateChanged.connect(self.on_shapechecker_changed)
         self.shapePanel = ShapeFillPanel()
 
-        toolboxlayout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        toolboxlayout = WrappingHBoxLayout()
         toolboxlayout.setAlignment(Qt.AlignmentFlag.AlignLeft)
         toolboxlayout.addWidget(self.handTool)
         toolboxlayout.addWidget(self.inpaintTool)
@@ -879,7 +880,9 @@ class DrawingPanel(Widget):
         layout.addWidget(self.toolConfigStackwidget)
         layout.addWidget(SeparatorWidget())
         layout.addLayout(masklayout)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # A stretch keeps the tools at the top. An alignment would lay the
+        # rows out at their size-hint heights and squeeze a wrapped tool row.
+        layout.addStretch()
 
     def _inpainter_selector_rows(self) -> tuple[InpainterSelectorRow, InpainterSelectorRow]:
         return (
