@@ -557,6 +557,12 @@ class GlobalSearchWidget(Widget):
         size.setWidth(360)
         return size
 
+    def clearResults(self) -> None:
+        """Drop all results, as when no search has been made yet."""
+        self.search_tree.clearPages()
+        self.counter_sum = 0
+        self.result_label.setText(self.no_result_str)
+
     def set_document_edited(self):
         if self.counter_sum > 0:
             self.search_tree.clearPages()

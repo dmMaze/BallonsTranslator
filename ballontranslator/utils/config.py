@@ -456,6 +456,9 @@ class ProgramConfig(Config):
     original_transparency: float = 0.
     open_recent_on_startup: bool = True 
     check_update_on_startup: bool = True
+    # Set by Close Project: the next start opens no project, even with
+    # open_recent_on_startup. Opening a project clears it.
+    last_project_closed: bool = False
     spellcheck_enabled: bool = False
     spellcheck_external_dict_path: str = ""
     spellcheck_repo_dicts: str = ""
@@ -558,6 +561,12 @@ class ProgramConfig(Config):
                 'Discard invalid quick_insert_characters config: expected a string.'
             )
             config_dict.pop('quick_insert_characters')
+
+        if not isinstance(config_dict.get('last_project_closed', False), bool):
+            LOGGER.warning(
+                'Discard invalid last_project_closed config: expected true or false.'
+            )
+            config_dict.pop('last_project_closed')
 
         if 'excluded_fonts' in config_dict:
             excluded_fonts = config_dict['excluded_fonts']
