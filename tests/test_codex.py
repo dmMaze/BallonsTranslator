@@ -1680,8 +1680,8 @@ class CodexSettingsAccountTest(unittest.TestCase):
                     if isinstance(failure, LLMUserActionRequiredError):
                         self.assertEqual(message, str(failure))
 
-    def test_browser_open_failure_cancels_login_and_shows_only_actionable_browser_error(self) -> None:
-        from ballontranslator.ui import codex_account
+    def test_browser_open_failure_keeps_the_link_to_copy_and_the_sign_in_waiting(self) -> None:
+        from ballontranslator.ui import codex_sign_in
 
         panel = self.make_panel()
         submitted = threading.Event()
@@ -1694,37 +1694,52 @@ class CodexSettingsAccountTest(unittest.TestCase):
                 cancelled.set()
             raise RuntimeError('private provider failure after browser cancellation')
 
-        with patch.object(codex_account.QDesktopServices, 'openUrl', return_value=False), \
+        with patch.object(codex_sign_in.QDesktopServices, 'openUrl', return_value=False), \
                 patch.object(self.account, 'login', side_effect=login), \
                 patch.object(self.account, 'catalog', side_effect=AssertionError('Unexpected catalog request')):
             self.controller.start('login')
             self.assertTrue(submitted.wait(2))
-            self.app.processEvents()
-            if self.controller.worker is not None:
-                self.finish_worker()
+            deadline = time.monotonic() + 2
+            while self.controller._link_dialog is None and time.monotonic() < deadline:
+                self.app.processEvents()
+            dialog = self.controller._link_dialog
+            dialog.open_button.click()
+            # The link stays on offer to copy, and the sign-in goes on waiting.
+            self.assertIs(self.controller._link_dialog, dialog)
+            self.assertIn('browser', dialog.message.text())
+            self.assertNotIn('private', dialog.message.text())
+            self.assertFalse(self.controller.worker.stop_event.is_set())
+            dialog.cancel_button.click()
+            self.finish_worker()
         self.assertTrue(cancelled.is_set())
-        self.warning.assert_called_once()
-        message = self.warning.call_args.args[2]
-        self.assertIn('browser', message)
-        self.assertIn('try signing in again', message)
-        self.assertNotIn('private', message)
+        self.warning.assert_not_called()
+        self.assertIsNone(self.controller._link_dialog)
         self.assertEqual(self.controller.account, '')
         self.assertTrue(panel.account_buttons['login'].isEnabled())
 
-    def test_browser_open_succeeds_and_ignores_url_after_cancellation(self) -> None:
-        from ballontranslator.ui import codex_account
+    def test_login_url_waits_for_a_choice_and_is_ignored_after_cancellation(self) -> None:
+        from ballontranslator.ui import codex_account, codex_sign_in
 
         worker = codex_account.CodexAccountWorker('login', self.controller)
         self.controller.worker = worker
         worker.login_url.connect(self.controller.openLoginUrl)
         try:
-            with patch.object(codex_account.QDesktopServices, 'openUrl', return_value=True) as open_url:
+            with patch.object(codex_sign_in.QDesktopServices, 'openUrl', return_value=True) as open_url:
                 worker.login_url.emit('https://auth.openai.com/authorize')
-                self.assertTrue(open_url.called)
+                dialog = self.controller._link_dialog
+                self.assertIsNotNone(dialog)
+                open_url.assert_not_called()
+                dialog.open_button.click()
+                open_url.assert_called_once()
+                # Opened, the window stays; closed then, it leaves the sign-in waiting.
+                self.assertIs(self.controller._link_dialog, dialog)
+                dialog.reject()
+                self.assertIsNone(self.controller._link_dialog)
                 self.assertFalse(worker.stop_event.is_set())
                 worker.stop_event.set()
                 open_url.reset_mock()
                 worker.login_url.emit('https://auth.openai.com/authorize')
+                self.assertIsNone(self.controller._link_dialog)
                 open_url.assert_not_called()
             self.warning.assert_not_called()
         finally:

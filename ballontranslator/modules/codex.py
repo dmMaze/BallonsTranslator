@@ -43,6 +43,8 @@ _client_version_lock = threading.Lock()
 API_URL = 'https://chatgpt.com/backend-api/codex'
 AUTH_URL = 'https://auth.openai.com'
 CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
+# How long a sign-in waits for the browser, counted from when its link is shown.
+LOGIN_TIMEOUT_SECONDS = 180
 
 
 def _system_keyring() -> KeyringBackend:
@@ -542,7 +544,7 @@ class CodexAccount:
                 'codex_cli_simplified_flow': 'true', 'state': state, 'originator': 'ballontranslator',
             }))
             try:
-                code = await asyncio.wait_for(callback, 180)
+                code = await asyncio.wait_for(callback, LOGIN_TIMEOUT_SECONDS)
             except asyncio.TimeoutError:
                 raise LLMUserActionRequiredError('ChatGPT sign-in timed out. Try signing in again.') from None
         async with _http_client() as client:

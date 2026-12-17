@@ -6,8 +6,7 @@ import threading
 
 from typing import Dict, Optional, TYPE_CHECKING
 
-from qtpy.QtCore import QObject, QThread, QUrl, Signal
-from qtpy.QtGui import QDesktopServices
+from qtpy.QtCore import QObject, QThread, Signal
 from qtpy.QtWidgets import QApplication, QMessageBox
 
 from ballontranslator.modules.codex import account
@@ -18,7 +17,7 @@ from ballontranslator.utils.llm_profiles import profile_by_id, sync_codex_profil
 from ballontranslator.utils.logger import logger as LOGGER
 
 if TYPE_CHECKING:
-    from .codex_sign_in import CodexSignInDialog
+    from .codex_sign_in import CodexSignInDialog, CodexSignInLinkDialog
 
 
 def show_codex_sign_in_required(error: CodexSignInRequiredError) -> None:
@@ -88,6 +87,7 @@ class CodexAccountController(QObject):
         self.worker = None
         self.account = account.cached_account_label or ''
         self._sign_in_dialog: Optional[CodexSignInDialog] = None
+        self._link_dialog: Optional[CodexSignInLinkDialog] = None
         self.sign_in_required.connect(self.showSignInRequired)
         parent.aboutToQuit.connect(self.shutdown)
 
@@ -117,11 +117,27 @@ class CodexAccountController(QObject):
         self.worker.start()
 
     def openLoginUrl(self, url: str) -> None:
-        if self.worker is None or self.worker.stop_event.is_set():
+        """Let the user open the sign-in page in the default browser or copy its link to another."""
+        from .codex_sign_in import CodexSignInLinkDialog
+
+        if self.worker is None or self.worker.stop_event.is_set() or self._link_dialog is not None:
             return
-        if not QDesktopServices.openUrl(QUrl(url)):
-            self.cancel()
-            self.showAccountError(self.tr('Could not open the browser. Check your default browser settings and try signing in again.'))
+        # Over the window that started the sign-in: settings or the sign-in dialog.
+        parent = QApplication.activeModalWidget() or QApplication.activeWindow()
+        self._link_dialog = CodexSignInLinkDialog(self, url, parent)
+        self._link_dialog.finished.connect(self._clearLinkDialog)
+        self._link_dialog.show()
+
+    def _clearLinkDialog(self) -> None:
+        dialog = self._link_dialog
+        self._link_dialog = None
+        if dialog is not None:
+            dialog.deleteLater()
+
+    def _closeLinkDialog(self) -> None:
+        # The sign-in has ended, so closing the window must not cancel anything.
+        if self._link_dialog is not None:
+            self._link_dialog.accept()
 
     def cancel(self) -> None:
         if self.worker is not None:
@@ -133,6 +149,7 @@ class CodexAccountController(QObject):
         if worker is None:
             return
         self.worker = None
+        self._closeLinkDialog()
         if worker.account is not None:
             self.account = worker.account
         # Public model metadata survives logout; only an authenticated catalog
@@ -181,6 +198,7 @@ class CodexAccountController(QObject):
             QMessageBox.warning(QApplication.activeWindow(), self.tr('Codex'), message)
 
     def shutdown(self) -> None:
+        self._closeLinkDialog()
         if self._sign_in_dialog is not None:
             self._sign_in_dialog.reject()
         account.invalidate()
