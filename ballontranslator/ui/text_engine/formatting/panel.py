@@ -54,6 +54,7 @@ from ballontranslator.utils.fontformat import (
 from ballontranslator.utils.font_registry import FontEntry, normalize_key
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.font_refresh import runtime_font_refresh_supported
+from ...adaptive_wrap_layout import WrappingHBoxLayout
 from ...custom_widget import (
     AlignmentChecker,
     CheckableLabel,
@@ -974,7 +975,6 @@ class FontFormatPanel(Widget):
         self.app = app
 
         self.vlayout = QVBoxLayout(self)
-        self.vlayout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.familybox = FontFamilyComboBox(parent=self)
         self.familybox.setContentsMargins(0, 0, 0, 0)
         self.familybox.setToolTip(self.tr("Font Family"))
@@ -1153,7 +1153,7 @@ class FontFormatPanel(Widget):
         vl0.addWidget(self.texttransform_panel.view_widget)
         vl0.setSpacing(0)
         vl0.setContentsMargins(0, 0, 0, 0)
-        hl1 = QHBoxLayout()
+        hl1 = WrappingHBoxLayout()
         font_selector_layout = QHBoxLayout()
         font_selector_layout.addWidget(self.colorPicker)
         font_selector_layout.addWidget(self.familybox, 1)
@@ -1165,7 +1165,7 @@ class FontFormatPanel(Widget):
         hl1.addWidget(self.fontWeightBox)
         hl1.setSpacing(7)
         hl1.setContentsMargins(0, 11, 0, 0)
-        hl2 = QHBoxLayout()
+        hl2 = WrappingHBoxLayout()
         hl2.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hl2.addWidget(self.alignBtnGroup)
         hl2.addWidget(self.formatBtnGroup)
@@ -1178,7 +1178,7 @@ class FontFormatPanel(Widget):
         hl2.addLayout(vertical_layout)
         hl2.setSpacing(FONTFORMAT_SPACING)
         hl2.setContentsMargins(0, 0, 0, 0)
-        hl3 = QHBoxLayout()
+        hl3 = WrappingHBoxLayout()
         hl3.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hl3.addWidget(self.fontsizebox)
         hl3.addLayout(lettersp_hlayout)
