@@ -8,7 +8,7 @@ from qtpy.QtWidgets import (
     QSizePolicy,
     QVBoxLayout,
 )
-from qtpy.QtCore import QCoreApplication, QEvent, Qt, Signal
+from qtpy.QtCore import QCoreApplication, QEvent, QSize, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QMouseEvent
 
 from .scrollbar import ScrollBar
@@ -157,6 +157,14 @@ class PanelArea(QScrollArea):
 
     def setContentLayout(self, layout):
         self.scrollContent.setLayout(layout)
+
+    def minimumSizeHint(self) -> QSize:
+        # Horizontal scrolling is off, so a panel narrower than its content's
+        # minimum would cut the content off. Report that minimum, so a parent
+        # that can be made narrow (the text panel's side panel) stops there.
+        hint = super().minimumSizeHint()
+        content = self.scrollContent.minimumSizeHint().width() + 2 * self.frameWidth()
+        return QSize(max(hint.width(), content), hint.height())
 
     def _sync_scroll_content_height(self, content_layout: QLayout) -> None:
         """Expose a card layout's full height to the scroll area.
