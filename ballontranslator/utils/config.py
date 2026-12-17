@@ -445,6 +445,10 @@ class ProgramConfig(Config):
     global_fontformat: FontFormat = field(default_factory=lambda: FontFormat())
     recent_proj_list: List = field(default_factory=lambda: list())
     show_page_list: bool = False
+    # Widths the side panels were last dragged to, in pixels. 0 opens a
+    # panel at its own default width.
+    left_panel_width: int = 0
+    right_panel_width: int = 0
     show_llm_page_summary: bool = True
     expand_llm_page_summary: bool = True
     show_llm_compact_memory: bool = True
@@ -519,6 +523,11 @@ class ProgramConfig(Config):
         if not self._valid_bubble_margin():
             LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', self.bubble_margin_ratio)
             self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
+        for name in ('left_panel_width', 'right_panel_width'):
+            width = getattr(self, name)
+            if type(width) is not int or width < 0:
+                LOGGER.warning('Discard invalid %s config: %r.', name, width)
+                setattr(self, name, 0)
 
     def _valid_bubble_margin(self) -> bool:
         ratio = self.bubble_margin_ratio

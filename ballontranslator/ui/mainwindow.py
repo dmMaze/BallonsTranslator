@@ -122,10 +122,10 @@ class PageListView(QListWidget):
 class SidePanelStack(QStackedWidget):
     """The panel right of the page, holding the drawing and text panels.
 
-    The window's splitter opens it at its size hint: the narrowest width at
-    which none of its rows of controls wraps, on either panel. It can then
-    be dragged as narrow as the current panel allows once its rows wrap,
-    but not below ``LEAST_WIDTH``. QStackedWidget would hold it to the
+    The window's splitter opens it at its size hint: the width it was last
+    dragged to, or else the narrowest width at which none of its rows of
+    controls wraps, on either panel. It can be dragged as narrow as the
+    current panel allows once its rows wrap, but not below ``LEAST_WIDTH``. QStackedWidget would hold it to the
     widest minimum of all its panels, so the drawing tool settings would
     keep the text panel wide.
     """
@@ -150,7 +150,14 @@ class SidePanelStack(QStackedWidget):
         return QSize(width, hint.height())
 
     def sizeHint(self) -> QSize:
-        width = max(unwrapped_minimum_width(self), self.minimumSizeHint().width())
+        # A remembered width is not raised to the current minimum: while the
+        # window is built the minimum is not final yet, and the splitter keeps
+        # the width it first reads. The splitter itself never shows the panel
+        # narrower than its minimum, so a page that needs more room still
+        # gets it, and the remembered width returns when it fits again.
+        width = pcfg.right_panel_width or max(
+            unwrapped_minimum_width(self), self.minimumSizeHint().width()
+        )
         return QSize(width, super().sizeHint().height())
 
 
@@ -412,6 +419,7 @@ class MainWindow(mainwindow_cls):
         self.comicTransSplitter.addWidget(self.llmContextEditor)
         self.comicTransSplitter.addWidget(self.canvas.gv)
         self.comicTransSplitter.addWidget(self.rightComicTransStackPanel)
+        self.comicTransSplitter.splitterMoved.connect(self.on_side_panel_dragged)
 
         self.centralStackWidget.addWidget(self.comicTransSplitter)
 
@@ -432,6 +440,29 @@ class MainWindow(mainwindow_cls):
         self.comicTransSplitter.setStretchFactor(1, 10)
         self.comicTransSplitter.setStretchFactor(2, 0)
         self.imgtrans_progress_msgbox = ImgtransProgressMessageBox(self)
+    def on_side_panel_dragged(self, _position: int, handle: int) -> None:
+        """Remember a side panel's width when its own divider is dragged.
+
+        The panel opens at that width on the next start. Changes made by the
+        window itself, such as resizing or showing the other panel, are not
+        remembered.
+        """
+        splitter = self.comicTransSplitter
+        left = splitter.indexOf(self.llmContextEditor)
+        right = splitter.indexOf(self.rightComicTransStackPanel)
+        # A splitter's handle number is that of the widget after it.
+        if handle == left + 1:
+            index, name = left, 'left_panel_width'
+        elif handle == right:
+            index, name = right, 'right_panel_width'
+        else:
+            return
+        width = splitter.sizes()[index]
+        # A panel dragged shut keeps its last width; it would otherwise
+        # open invisible.
+        if width > 0:
+            setattr(pcfg, name, width)
+
     def on_finish_settranslator(self):
         module_manager = self.module_manager
         translator = module_manager.translator

@@ -189,9 +189,10 @@ class LLMContextEditor(QSplitter):
         return super().changeEvent(event)
 
     def sizeHint(self) -> QSize:
-        # The window's splitter opens this panel at its size hint. Keep the
-        # width it opened at while 300 pixels was its minimum.
-        return QSize(300, super().sizeHint().height())
+        # The window's splitter opens this panel at its size hint: the width
+        # it was last dragged to, or else the 300 pixels it opened at while
+        # that was its minimum.
+        return QSize(pcfg.left_panel_width or 300, super().sizeHint().height())
 
     def register_views(self) -> None:
         self.summary_view.register_view_widget(
