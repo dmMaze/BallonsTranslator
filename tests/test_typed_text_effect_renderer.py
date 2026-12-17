@@ -380,10 +380,11 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 html, undo_steps = document.toHtml(), document.availableUndoSteps()
                 bounds = QRectF(-40, -40, 400, 320)
                 rendered = []
-                for live_shape, enabled in (
+                previews = (
                     (shape, True), (edited_shape, True),
                     (shape, False), (shape, True),
-                ):
+                )
+                for live_shape, enabled in previews:
                     with self.subTest(vertical=vertical, effect=effect,
                                       shape=live_shape, enabled=enabled):
                         # Anchor dragging changes the live shape before it is saved.
@@ -394,7 +395,7 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                             source = renderer._new_effect_pixmap(1.0, bounds)
                             painter = renderer._begin_effect_layer_painter(source, bounds, 1.0)
                             try:
-                                renderer.paint_stroke(painter)
+                                renderer.paint_stroke(painter, surface_rect=bounds)
                             finally:
                                 painter.end()
                         else:
@@ -410,9 +411,11 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                         self.assertEqual(document.availableUndoSteps(), undo_steps)
                         self.assertEqual(item.blk.bubble_shape, shape)
                         self.assertTrue(item.blk.bubble_layout)
-                np.testing.assert_array_equal(rendered[0], rendered[-1])
-                for pixels in rendered[1:-1]:
-                    self.assertFalse(np.array_equal(pixels, rendered[0]))
+                # A failed subtest already reports which preview was wrong.
+                if len(rendered) == len(previews):
+                    np.testing.assert_array_equal(rendered[0], rendered[-1])
+                    for pixels in rendered[1:-1]:
+                        self.assertFalse(np.array_equal(pixels, rendered[0]))
 
     def test_first_outlined_emoji_fit_uses_settled_native_width(self) -> None:
         # A fresh Qt font cache is required: earlier glyph paint masks this bug.

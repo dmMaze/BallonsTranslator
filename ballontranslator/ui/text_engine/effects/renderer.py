@@ -2729,7 +2729,6 @@ class TextEffectRenderer:
     ):
         """Stroke vertical glyphs per rich-text fragment on every binding."""
         stroke_alpha = None
-        rgba = None
         stroke_context = self._stroke_paint_context()
         selections_by_radius = {}
         for selection in stroke_context.selections:
@@ -2779,12 +2778,20 @@ class TextEffectRenderer:
             else:
                 np.maximum(stroke_alpha, alpha, out=stroke_alpha)
 
-        if stroke_alpha is None or rgba is None:
+        if stroke_alpha is None:
             return
-        stroke = np.empty_like(rgba)
-        stroke[..., 0] = self.stroke_qcolor.red()
-        stroke[..., 1] = self.stroke_qcolor.green()
-        stroke[..., 2] = self.stroke_qcolor.blue()
+        self._draw_vertical_stroke_mask(painter, rect, render_scale, stroke_alpha)
+        # Half-font annotations own native outlines, not the base mask's
+        # full-font morphology radius.
+        self.geometry_controller.draw_layout_annotations(
+            painter, stroke_context
+        )
+
+    def _draw_vertical_stroke_mask(
+        self, painter: QPainter, rect: QRectF, render_scale: float, stroke_alpha: np.ndarray,
+    ) -> None:
+        stroke = np.empty((*stroke_alpha.shape, 4), dtype=np.uint8)
+        stroke[..., :3] = self.stroke_qcolor.getRgb()[:3]
         stroke[..., 3] = stroke_alpha
         try:
             stroke_pixmap = ndarray2pixmap(stroke)
@@ -2801,11 +2808,25 @@ class TextEffectRenderer:
         self._draw_surface_pixmap(
             painter, rect, stroke_pixmap, render_scale
         )
-        # Half-font annotations own native outlines, not the base mask's
-        # full-font morphology radius.
-        self.geometry_controller.draw_layout_annotations(
-            painter, stroke_context
+
+    def _uses_vertical_bitmap(self) -> bool:
+        # Qt 5 can draw a hinted bitmap for a fallback glyph whose vector
+        # outline differs in both placement and shape. Keep the native ink.
+        return (
+            not QT6 and isinstance(self.layout, VerticalTextDocumentLayout)
+            and not self._has_layout_distortion()
+            and self.layout.annotation_ink_bounds().isEmpty()
         )
+
+    def _bitmap_stroke_radius(self, render_scale: float) -> Optional[float]:
+        # Low-resolution previews need the continuous outline. One extra
+        # mask pixel there can move the edge by several display pixels.
+        if render_scale < 1.0 or not self._uses_vertical_bitmap():
+            return None
+        stroke = self._current_stroke()
+        if stroke is None or stroke.position != 'outside' or self.item.isMultiFontSize():
+            return None
+        return self.layout.max_font_size(to_px=True) * stroke.width * render_scale / 2
 
     def paint_stroke(
         self,
@@ -2813,6 +2834,23 @@ class TextEffectRenderer:
         render_scale: float = 1.0,
         surface_rect: Optional[QRectF] = None,
     ) -> None:
+        radius = self._bitmap_stroke_radius(render_scale)
+        if radius is not None:
+            rect = self.boundingRect() if surface_rect is None else surface_rect
+            if self.has_synthetic_bold():
+                # Stroke coverage receives the bold expansion after this pass.
+                alpha = self._pixmap_alpha(self._capture_plain_effect_source(rect, render_scale))
+            else:
+                _, alpha = self._cached_effect_source(rect, render_scale, needs_alpha=True)
+            lower = math.floor(radius)
+            stroke_alpha = dilate_alpha_disc(alpha, lower)
+            if radius > lower:
+                fraction = radius - lower
+                stroke_alpha = cv2.addWeighted(
+                    stroke_alpha, 1 - fraction, dilate_alpha_disc(alpha, lower + 1), fraction, 0,
+                )
+            self._draw_vertical_stroke_mask(painter, rect, render_scale, stroke_alpha)
+            return
         if self._text_transform_is_neutral():
             self._paint_cloned_document_stroke(painter)
             return
@@ -4068,6 +4106,7 @@ class TextEffectRenderer:
                 if (
                     editing and retain
                     and stroke.position == 'outside'
+                    and not self._uses_vertical_bitmap()
                     and not self._has_layout_distortion()
                     and not self.has_synthetic_bold()
                     and self.document().characterCount() >= 10
@@ -4235,14 +4274,15 @@ class TextEffectRenderer:
         self.surface_raster_error = None
         try:
             x_ratio, y_ratio = self._synthetic_bold_ratios()
-            anisotropic = (
+            expand_pixels = (
                 (x_ratio > 0.0 or y_ratio > 0.0)
                 and (
                     self.effective_text_effects().synthetic_bold.shape == 'rect'
                     or not math.isclose(x_ratio, y_ratio, abs_tol=1e-12)
+                    or self._uses_vertical_bitmap()
                 )
             )
-            if anisotropic:
+            if expand_pixels:
                 source = self._capture_expanded_effect_source(
                     surface_rect, render_scale
                 )
