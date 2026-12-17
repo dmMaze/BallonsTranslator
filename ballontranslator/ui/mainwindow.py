@@ -56,6 +56,7 @@ from .run_pipeline_dialog import RunPipelineDialog
 from .custom_widget import ScrollBar, Widget, ViewWidget
 from .global_search_widget import GlobalSearchWidget
 from .llm_context_editor import LLMContextEditor
+from .original_view import OriginalPageView, SideBySideSplitter
 from .text_engine.editing.commands import GlobalRepalceAllCommand
 from .text_engine.transforms.grid import start_grid_numba_warmup
 from .text_engine.effects.paint import (
@@ -363,6 +364,11 @@ class MainWindow(mainwindow_cls):
         self.canvas.search_widget.replace_one.connect(self.st_manager.on_page_replace_one)
         self.canvas.search_widget.replace_all.connect(self.st_manager.on_page_replace_all)
 
+        # The page view, with room for the original page beside it.
+        self.originalView = OriginalPageView(self.canvas)
+        self.sideBySideSplitter = SideBySideSplitter(self.canvas.gv, self.originalView)
+        self.sideBySideSplitter.setHandleWidth(5)
+
         # comic trans pannel
         self.rightComicTransStackPanel = QStackedWidget(self)
         self.rightComicTransStackPanel.addWidget(self.drawingPanel)
@@ -373,7 +379,7 @@ class MainWindow(mainwindow_cls):
         self.comicTransSplitter.setObjectName('ComicTransSplitter')
         self.comicTransSplitter.setHandleWidth(5)
         self.comicTransSplitter.addWidget(self.llmContextEditor)
-        self.comicTransSplitter.addWidget(self.canvas.gv)
+        self.comicTransSplitter.addWidget(self.sideBySideSplitter)
         self.comicTransSplitter.addWidget(self.rightComicTransStackPanel)
 
         self.centralStackWidget.addWidget(self.comicTransSplitter)
@@ -1022,6 +1028,8 @@ class MainWindow(mainwindow_cls):
         self.titleBar.importtstyle_trigger.connect(self.import_tstyles)
         self.titleBar.exporttstyle_trigger.connect(self.export_tstyles)
         self.titleBar.darkmode_trigger.connect(self.on_darkmode_triggered)
+        self.titleBar.original_side_changed.connect(self.setOriginalSideBySide)
+        self.sideBySideSplitter.setOriginalSide(pcfg.original_side_by_side)
         self.titleBar.merge_tool_trigger.connect(self.on_open_merge_tool)
         self.titleBar.ps_bridge_trigger.connect(self.on_open_photoshop_bridge)
         self.titleBar.path_reorder_trigger.connect(self.on_path_reorder)
@@ -2526,6 +2534,11 @@ class MainWindow(mainwindow_cls):
         pcfg.darkmode = self.titleBar.darkModeAction.isChecked()
         self.resetStyleSheet()
         self.save_config()
+
+    def setOriginalSideBySide(self, side: str) -> None:
+        """Show the original page left or right of the page being edited, or not ('off')."""
+        pcfg.original_side_by_side = side
+        self.sideBySideSplitter.setOriginalSide(side)
 
     def on_copy_src(self):
         blks = self.canvas.selected_text_items()
