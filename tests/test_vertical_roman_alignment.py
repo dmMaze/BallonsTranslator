@@ -314,8 +314,6 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
         def check_bounds(item: TextBlkItem) -> None:
             ink = item.layout.native_ink_bounds()
             self.assertFalse(ink.isEmpty())
-            if not item.fontformat.vertical:
-                self.assertTrue(item.logical_unpadded_rect().contains(ink))
             geometry = item.geometry_controller
             required = geometry.source_rect().united(ink.adjusted(-1, -1, 1, 1))
             paint = geometry.source_paint_rect()
@@ -348,7 +346,12 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                     )
                     check_bounds(item)
 
-        check_bounds(self._make_overflow_item(vertical=False))
+        # Horizontal glyph bearings can also cross the first baseline's
+        # line box. Only the paint bounds should grow to contain them.
+        bounds = (260.0, 210.0)
+        horizontal = self._make_overflow_item(vertical=False, bounds=bounds)
+        self.assertEqual(horizontal.logical_unpadded_rect(), QRectF(0, 0, *bounds))
+        check_bounds(horizontal)
 
     def test_rotated_ink_measurement_is_cached_by_settled_layout(self):
         with patch(
