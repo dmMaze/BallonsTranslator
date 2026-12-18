@@ -234,6 +234,36 @@ class LLMOCRTest(unittest.TestCase):
         prompt = ocr.completions.calls[0]['messages'][1]['content'][0]['text']
         self.assertNotIn('"order"', prompt)
 
+    def test_full_page_ocr_accepts_integer_order_ids_without_fallback(self) -> None:
+        response = json.dumps({
+            'texts': {'1': 'first', '2': 'second'},
+            'order': [2, 1],
+        })
+        ocr = FakeOCR(contents=[response, 'first crop', 'second crop'])
+        first = TextBlock(xyxy=[0, 0, 4, 4])
+        second = TextBlock(xyxy=[4, 0, 8, 4])
+        pcfg.module.ocr_llm_page_level = True
+
+        result = ocr.run_ocr(
+            np.zeros((8, 8, 3), dtype=np.uint8),
+            [first, second],
+            full_page=True,
+        )
+
+        self.assertEqual(len(ocr.completions.calls), 1)
+        self.assertEqual(result, [second, first])
+        self.assertEqual([first.text, second.text], ['first', 'second'])
+
+    def test_page_parser_rejects_invalid_numeric_order_ids(self) -> None:
+        for order in ([1, '1'], [3, 1], [2, True], [2, 1.0]):
+            with self.subTest(order=order):
+                response = json.dumps({
+                    'texts': {'1': 'first', '2': 'second'},
+                    'order': order,
+                })
+                with self.assertRaisesRegex(ValueError, 'order must contain'):
+                    self.ocr._parse_page_ocr_response(response, 2, True)
+
     def test_selected_blocks_keep_crop_ocr_when_page_mode_is_enabled(self):
         ocr = FakeOCR(contents=['crop one', 'crop two'])
         blocks = [
