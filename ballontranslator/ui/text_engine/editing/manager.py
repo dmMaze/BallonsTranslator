@@ -14,7 +14,10 @@ except:
     from qtpy.QtGui import QUndoCommand
 
 from ..item import TextBlkItem, TextBlock
-from ..bubble_layout import TextFit, fit_text_in_shape, limit_dialogue_sizes
+from ..bubble_layout import (
+    KOHARU_MARGINS, TextFit, adapt_koharu_fits, fit_text_in_shape,
+    limit_dialogue_sizes,
+)
 from ..rendering.indexing import _grapheme_ranges, _utf16_slice
 from ...canvas import Canvas
 from .widgets import TransTextEdit, SourceTextEdit, TransPairWidget, TextEditListScrollArea, QVBoxLayout, Widget
@@ -573,9 +576,17 @@ class SceneTextManager(QObject):
             blk.translation = ''
         item = TextBlkItem(blk, idx, show_rect=self.canvas.textblock_mode)
         if measured_layout and item.toPlainText().strip():
-            fit = TextFit(item, auto_size=pcfg.let_fntsize_flag == 0, bounding_rect=QRectF(*fit_rect),
-                          use_bubble_frame=use_bubble_frame)
+            auto_size = pcfg.let_fntsize_flag == 0
+            adaptive = pcfg.koharu_font_sizing_flag and blk.bubble_layout and auto_size
+            fit = TextFit(
+                item, auto_size=auto_size, bounding_rect=QRectF(*fit_rect),
+                use_bubble_frame=use_bubble_frame,
+                margin_ratio=KOHARU_MARGINS[0] if adaptive else None,
+                persist_margin=(adaptive if auto_size else None),
+            )
             if fits is None:
+                if adaptive:
+                    adapt_koharu_fits([fit])
                 fit.apply()
             else:
                 fits.append(fit)
@@ -873,8 +884,17 @@ class SceneTextManager(QObject):
             editors = [self.pairwidget_list[item.idx].e_trans for item in selected_blks]
             fits = {}
             if pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
-                fits = {item: TextFit(item, auto_size=True) for item in selected_blks
-                        if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip()}
+                for item in selected_blks:
+                    block = item.blk
+                    if not ((block.det_model == 'koharu' or block.bubble_layout)
+                            and item.toPlainText().strip()):
+                        continue
+                    adaptive = pcfg.koharu_font_sizing_flag and block.bubble_layout
+                    fits[item] = TextFit(
+                        item, auto_size=True,
+                        margin_ratio=KOHARU_MARGINS[0] if adaptive else None,
+                        persist_margin=adaptive,
+                    )
                 limit_dialogue_sizes(list(fits.values()))
 
             def apply(item: TextBlkItem) -> Optional[bool]:

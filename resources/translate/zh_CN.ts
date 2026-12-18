@@ -897,6 +897,16 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <translation>自动调整字号时，较大的对白字号会缩小到当前页面或选区内对白字号的中位数。同一气泡内原文字号相近的各段对白会统一使用能容纳所有段落的字号。</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu font sizing</source>
+        <translation>沿用 Koharu 字号逻辑</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1136"/>
+        <source>Use Koharu-style adaptive bubble margins (1.0, 0.875, then 0.75 em). Start at the widest margin and narrow it only until text reaches 1.15 times the page median of bubbles fitted at the widest margin. Similar text in a shared bubble still uses one size that fits all its parts.</source>
+        <translation>采用 Koharu 风格的自适应气泡边距（依次为 1.0、0.875、0.75 em）。从最大边距开始，只有当文字小于最宽边距下整页气泡字号中位数的 1.15 倍时，才逐步收窄边距。同一气泡内原文字号相近的各段对白仍统一使用能容纳所有段落的字号。</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>
         <source>Independent text styles for each projects</source>
         <translation>在每个项目下建立独立的字体样式</translation>

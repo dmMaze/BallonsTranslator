@@ -166,6 +166,16 @@ of the largest in their group use a common size. Unmeasured sources form a
 separate group. The fitter checks smaller sizes against each contour and
 lowers the shared target again if needed. Opening a page keeps the saved sizes.
 
+With **Use Koharu font sizing** enabled, page and multi-selection fitting replaces
+that page-wide median cap with Koharu-style adaptive bubble margins. The widest
+1.0 em margin is measured first using the actual em font size rather than tight
+ink extent; the page baseline is the median of those fits calibrated for BT's
+contour drift. Each bubble narrows to 0.875 or 0.75 em only until its text
+reaches 1.15 times that baseline. Complex curved outlines are capped at the same
+roomy threshold, while rectangles and ellipses retain their full grow-to-fill
+result. The chosen margin is saved per block so rendering, save, and reload keep
+the same wrap; similar text sharing one bubble still uses one common size.
+
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.
 At each font size the fitter compares feasible counts by how evenly the text

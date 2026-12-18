@@ -778,7 +778,9 @@ class TextBlkItem(QGraphicsTextItem):
             self.blk.bubble_layout = enabled
             if shape is None:
                 self.blk.bubble_group = None
+                self.blk.bubble_margin = None
         self.layout.flow_profile = self.layout.profile_for_shape(shape if enabled else None)
+        self.layout.flow_margin = self.blk.bubble_margin if enabled else None
         self.setRect(rect, update_blk_rect=not preview)
         self.update()
 
@@ -977,6 +979,7 @@ class TextBlkItem(QGraphicsTextItem):
             else:
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
             layout.flow_profile = layout.profile_for_shape(self.blk.bubble_shape if self.blk.bubble_layout else None)
+            layout.flow_margin = self.blk.bubble_margin if self.blk.bubble_layout else None
             if valid_layout:
                 # setDocumentLayout() immediately announces the existing
                 # document. Defer that provisional zero-size layout and run
