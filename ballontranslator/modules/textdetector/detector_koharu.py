@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import math
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 from uuid import uuid4
@@ -21,6 +22,60 @@ if TYPE_CHECKING:
 _TEXT, _SFX, _BUBBLE = 0, 1, 2
 _NMS_IOU = 0.5
 _NESTED_COVERAGE = 0.8
+_MASK_DILATION_PATTERN = re.compile(r'^([+-]?)(\d+)$')
+
+
+def _parse_mask_dilation_adjustment(value: object) -> str:
+    """Normalize the Mask dilation field; an empty value means the default.
+
+    >>> [_parse_mask_dilation_adjustment(v) for v in ('', ' 3 ', '+1', '-2', 4)]
+    ['', '3', '+1', '-2', '4']
+    >>> _parse_mask_dilation_adjustment(' +01 ')
+    '+1'
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError('Mask dilation must be a whole number of pixels')
+    if not isinstance(value, str):
+        if not math.isfinite(value) or not float(value).is_integer():
+            raise ValueError('Mask dilation must be a whole number of pixels')
+        value = str(int(value))
+    text = value.strip()
+    if not text:
+        return ''
+    match = _MASK_DILATION_PATTERN.fullmatch(text)
+    if match is None:
+        raise ValueError(
+            'Mask dilation must be blank, a whole number of pixels, or a signed offset such as +1 or -1'
+        )
+    sign, digits = match.groups()
+    amount = int(digits)
+    if amount > 255:
+        raise ValueError('Mask dilation must be between 0 and 255 pixels, or an offset from -255 to +255')
+    return f'{sign}{amount}' if sign else str(amount)
+
+
+def _mask_dilation_radius(adjustment: str, shape: Tuple[int, int]) -> int:
+    """Cleanup radius: page-scaled default, signed offset, or absolute pixels.
+
+    >>> _mask_dilation_radius('', (100, 1024))
+    6
+    >>> _mask_dilation_radius('+1', (100, 1024))
+    7
+    >>> _mask_dilation_radius('-1', (100, 1024))
+    5
+    >>> _mask_dilation_radius('1', (100, 1024))
+    1
+    >>> _mask_dilation_radius('-10', (100, 1024)), _mask_dilation_radius('+255', (100, 1024))
+    (0, 255)
+    """
+    radius = min(255, max(1, math.floor(max(shape) * 6 / 1024 + 0.5)))
+    if not adjustment:
+        return radius
+    if adjustment[0] in '+-':
+        radius += int(adjustment)
+    else:
+        radius = int(adjustment)
+    return max(0, min(255, radius))
 
 
 def _suppress_duplicates(
@@ -124,6 +179,8 @@ class KoharuDetector(TextDetectorBase):
     ('koharu', False)
     >>> detector.get_param_value('label')
     {'text': True, 'onomatopoeia': True}
+    >>> detector.get_param_value('mask dilation adjustment')
+    ''
     """
 
     dependencies = [
@@ -155,6 +212,14 @@ class KoharuDetector(TextDetectorBase):
             'type': 'selector', 'options': [768, 1152, 1536, 1920], 'value': 1152,
             'display_name': 'Detect size',
             'description': '1152 by default. Larger sizes may recover small text but use more memory.',
+        },
+        'mask dilation adjustment': {
+            'type': 'line_editor', 'value': '', 'display_name': 'Mask dilation',
+            'description': (
+                'Cleanup mask growth in pixels. Leave empty for the page-scaled default; '
+                'a signed value such as +1 or -1 adds to or subtracts from it, while a plain '
+                'value such as 1 sets the total outward growth. The result stays between 0 and 255 pixels.'
+            ),
         },
         'text threshold': {
             'value': 0.25, 'display_name': 'Text threshold',
@@ -222,6 +287,8 @@ class KoharuDetector(TextDetectorBase):
             return value
         if isinstance(value, bool):
             raise ValueError(f'{key} must be numeric')
+        if key == 'mask dilation adjustment':
+            return _parse_mask_dilation_adjustment(value)
         number = float(value)
         if not math.isfinite(number):
             raise ValueError(f'{key} must be finite')
@@ -441,7 +508,10 @@ class KoharuDetector(TextDetectorBase):
         """
         if not mask.any():
             return mask
-        radius = min(255, max(1, math.floor(max(mask.shape) * 6 / 1024 + 0.5)))
+        radius = _mask_dilation_radius(
+            self.get_param_value('mask dilation adjustment'), mask.shape[:2])
+        if radius == 0:
+            return mask
         # Full-page L2 morphology preserves interactions and page-edge neighborhoods.
         for _ in range(2):
             distance = cv2.distanceTransform(255 - mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)

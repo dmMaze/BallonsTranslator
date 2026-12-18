@@ -402,6 +402,44 @@ class KoharuTests(unittest.TestCase):
         self.assertEqual(mask.dtype, np.uint8)
         self.assertEqual(mask.shape, self.img.shape[:2])
 
+    def test_mask_dilation_controls_cleanup_width(self) -> None:
+        raw = np.zeros((40, 80), np.uint8)
+        raw[10:16, 20:26] = 255
+        instance = torch.from_numpy(np.where(raw > 0, 2., -2.).astype(np.float32))
+        self.output['pred_masks'] = instance[None, None].expand(1, 300, *raw.shape)
+        self.output['pred_logits'] = torch.full((1, 300, 5), -20.)
+        self.output['pred_logits'][0, 0, 0] = 20.
+        self.detector.num_select = 1
+        image = np.zeros((*raw.shape, 3), np.uint8)
+        # Blank keeps the page-scaled radius this detector used before the option existed.
+        mask, _ = self.detector.detect(image)
+        np.testing.assert_array_equal(mask, expected_cleanup(raw, 1))
+        # On this 40 x 80 page the default radius is 1: signed values offset it,
+        # while unsigned values set the whole outward growth.
+        cases = [('', 1, ''), ('  ', 1, ''), ('+0', 1, '+0'), ('-0', 1, '-0'),
+                 ('+1', 2, '+1'), (' +01 ', 2, '+1'), ('-1', 0, '-1'), ('-2', 0, '-2'),
+                 ('0', 0, '0'), ('1', 1, '1'), ('2', 2, '2'), ('007', 7, '7'),
+                 ('255', 255, '255'), (3, 3, '3'), (-1, 0, '-1')]
+        for dilation, radius, stored in cases:
+            with self.subTest(dilation=dilation):
+                self.detector.updateParam('mask dilation adjustment', dilation)
+                self.assertEqual(self.detector.get_param_value('mask dilation adjustment'), stored)
+                mask, blocks = self.detector.detect(image)
+                np.testing.assert_array_equal(mask, expected_cleanup(raw, radius))
+                self.assertEqual(len(blocks), 1)
+
+    def test_mask_dilation_offsets_follow_larger_page_default(self) -> None:
+        raw = np.zeros((100, 1024), np.uint8)
+        raw[40:50, 500:512] = 255
+        for dilation, radius in [('', 6), ('+1', 7), ('-1', 5), ('3', 3), ('0', 0),
+                                 ('-6', 0), ('+3', 9)]:
+            with self.subTest(dilation=dilation):
+                self.detector.updateParam('mask dilation adjustment', dilation)
+                cleaned = self.detector._refine_mask(raw.copy())
+                np.testing.assert_array_equal(cleaned, expected_cleanup(raw, radius))
+        self.assertEqual(detector_koharu._mask_dilation_radius('+255', (1024, 1024)), 255)
+        self.assertEqual(detector_koharu._mask_dilation_radius('-255', (1024, 1024)), 0)
+
     def test_boxes_clip_to_page_and_degenerate_boxes_are_ignored(self) -> None:
         self.output['pred_boxes'][0, 0] = torch.tensor([0, 0, .5, .5])
         self.output['pred_boxes'][0, 1] = torch.tensor([2, 2, .1, .1])
@@ -491,7 +529,19 @@ class KoharuTests(unittest.TestCase):
         for key, value in [('text threshold', float('nan')), ('text threshold', 1.1),
                            ('onomatopoeia threshold', -.1), ('detect size', 1024),
                            ('font size multiplier', 0), ('device', 'bad'),
-                           ('label', {'text': 'false'}), ('model path', None)]:
+                           ('label', {'text': 'false'}), ('model path', None),
+                           ('mask dilation adjustment', '+256'),
+                           ('mask dilation adjustment', '-256'),
+                           ('mask dilation adjustment', '256'),
+                           ('mask dilation adjustment', '-1.5'),
+                           ('mask dilation adjustment', 2.5),
+                           ('mask dilation adjustment', 'wide'),
+                           ('mask dilation adjustment', '++1'),
+                           ('mask dilation adjustment', '1px'),
+                           ('mask dilation adjustment', '-'),
+                           ('mask dilation adjustment', float('inf')),
+                           ('mask dilation adjustment', True),
+                           ('mask dilation adjustment', None)]:
             with self.subTest(key=key, value=value):
                 previous = self.detector.get_param_value(key)
                 with patch.object(self.detector.logger, 'warning') as warning:
@@ -504,6 +554,7 @@ class KoharuTests(unittest.TestCase):
         with patch.object(KoharuDetector.logger, 'warning') as warning:
             detector = KoharuDetector(**{
                 'text threshold': {'value': .6}, 'onomatopoeia threshold': float('inf'),
+                'mask dilation adjustment': {'value': '9'},
                 'mask dilate size': 7, 'removed setting': 12,
                 'mask postprocessing': {'value': 'ctd'},
                 'label': {'value': {'text': False, 'onomatopoeia': 'false', 'bubble': True}},
@@ -511,11 +562,17 @@ class KoharuTests(unittest.TestCase):
         self.assertTrue(warning.called)
         self.assertEqual(detector.get_param_value('text threshold'), .6)
         self.assertEqual(detector.get_param_value('onomatopoeia threshold'), .3)
+        self.assertEqual(detector.get_param_value('mask dilation adjustment'), '9')
         self.assertNotIn('mask dilate size', detector.params)
         self.assertNotIn('mask postprocessing', detector.params)
         self.assertEqual(detector.get_param_value('label'), {'text': False, 'onomatopoeia': True})
         self.assertFalse(detector.all_model_loaded())
         self.assertEqual(KoharuDetector().get_param_value('text threshold'), .25)
+        self.assertEqual(KoharuDetector().get_param_value('mask dilation adjustment'), '')
+        with patch.object(KoharuDetector.logger, 'warning') as warning:
+            invalid = KoharuDetector(**{'mask dilation adjustment': 300})
+        warning.assert_called_once()
+        self.assertEqual(invalid.get_param_value('mask dilation adjustment'), '')
 
     def test_reloads_are_lazy_and_only_for_model_or_device_changes(self) -> None:
         model = self.detector.model
@@ -523,6 +580,8 @@ class KoharuTests(unittest.TestCase):
             self.detector.updateParam('device', 'cpu')
             self.detector.updateParam('detect size', 1152)
             self.detector.updateParam('text threshold', '.4')
+            self.detector.updateParam('mask dilation adjustment', '+1')
+            self.detector.updateParam('mask dilation adjustment', '')
             self.assertIs(self.detector.model, model)
             self.detector.updateParam('device', 'mps')
             self.assertIsNone(self.detector.model)
@@ -580,6 +639,8 @@ spec = TEXTDETECTORS.get_spec('koharu')
 assert spec is not None and not validate_lazy_module_specs([spec])
 assert spec.params['label']['value'] == {'text': True, 'onomatopoeia': True}
 assert spec.params['detect size']['value'] == 1152
+assert spec.params['mask dilation adjustment']['value'] == ''
+assert spec.params['mask dilation adjustment']['type'] == 'line_editor'
 assert 'mask postprocessing' not in spec.params
 assert 'mask dilate size' not in spec.params
 assert 'transformers>=5.1,<6' in spec.dependencies
@@ -605,6 +666,7 @@ assert not any(name in sys.modules for name in ('torch', 'transformers', 'rfdetr
         self.assertEqual(saved['ctd']['mask dilate size'], 4)
         self.assertEqual(saved['koharu']['text threshold']['value'], .7)
         self.assertEqual(saved['koharu']['detect size']['value'], 1152)
+        self.assertEqual(saved['koharu']['mask dilation adjustment']['value'], '')
         self.assertNotIn('mask postprocessing', saved['koharu'])
         self.assertNotIn('mask dilate size', saved['koharu'])
 
