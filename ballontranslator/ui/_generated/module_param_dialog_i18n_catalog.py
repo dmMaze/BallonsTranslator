@@ -379,6 +379,12 @@ MODULE_PARAM_CATALOG = {
     ('textdetector', 'koharu', 'label', 'display_name'): {
         "source": 'Types', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Types'),
     },
+    ('textdetector', 'koharu', 'mask dilation adjustment', 'description'): {
+        "source": 'Cleanup mask growth in pixels. Leave empty for the page-scaled default; a signed value such as +1 or -1 adds to or subtracts from it, while a plain value such as 1 sets the total outward growth. The result stays between 0 and 255 pixels.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Cleanup mask growth in pixels. Leave empty for the page-scaled default; a signed value such as +1 or -1 adds to or subtracts from it, while a plain value such as 1 sets the total outward growth. The result stays between 0 and 255 pixels.'),
+    },
+    ('textdetector', 'koharu', 'mask dilation adjustment', 'display_name'): {
+        "source": 'Mask dilation', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Mask dilation'),
+    },
     ('textdetector', 'koharu', 'model path', 'description'): {
         "source": 'Default files download automatically. Custom weights need config.json in the same folder.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Default files download automatically. Custom weights need config.json in the same folder.'),
     },

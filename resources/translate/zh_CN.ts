@@ -4168,6 +4168,16 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="383"/>
+        <source>Cleanup mask growth in pixels. Leave empty for the page-scaled default; a signed value such as +1 or -1 adds to or subtracts from it, while a plain value such as 1 sets the total outward growth. The result stays between 0 and 255 pixels.</source>
+        <translation>清理蒙版向字形外扩张的像素数。留空时按页面尺寸使用默认值；带符号的值（如 +1、-1）在默认值基础上增加或减少；不带符号的值（如 1）直接将总外扩设为该像素数。结果限制在 0～255 像素。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="386"/>
+        <source>Mask dilation</source>
+        <translation>蒙版扩张</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="389"/>
         <source>Default files download automatically. Custom weights need config.json in the same folder.</source>
         <translation>默认模型文件会自动下载。自定义权重需在同一文件夹中放置 config.json。</translation>
     </message>
