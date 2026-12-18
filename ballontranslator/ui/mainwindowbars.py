@@ -289,6 +289,7 @@ class TitleBar(Widget):
     closebtn_clicked = Signal()
     display_lang_changed = Signal(str)
     show_module = Signal(int, bool)
+    original_side_changed = Signal(str)
 
     def __init__(self, parent, *args, **kwargs) -> None:
         super().__init__(parent, *args, **kwargs)
@@ -380,6 +381,7 @@ class TitleBar(Widget):
         viewMenu.addActions(module_visibility_actions)
         viewMenu.addSeparator()
         viewMenu.addActions([drawBoardAction, texteditAction])
+        viewMenu.addMenu(self._makeOriginalSideMenu(viewMenu))
         viewMenu.addSeparator()
         viewMenu.addAction(importTextStyles)
         viewMenu.addAction(exportTextStyles)
@@ -508,6 +510,28 @@ class TitleBar(Widget):
                 return False
 
         return super().eventFilter(obj, e)
+
+    def _makeOriginalSideMenu(self, parent: QMenu) -> QMenu:
+        """Where the original page is shown beside the page being edited."""
+        menu = QMenu(self.tr('Original Side by Side'), parent)
+        self.original_side_group = group = QActionGroup(self)
+        group.setExclusive(True)
+        for side, text in (
+            ('off', self.tr('Off')),
+            ('left', self.tr('On the Left')),
+            ('right', self.tr('On the Right')),
+        ):
+            action = QAction(text, self)
+            action.setCheckable(True)
+            action.setData(side)
+            action.setChecked(side == pcfg.original_side_by_side)
+            group.addAction(action)
+            menu.addAction(action)
+        group.triggered.connect(self.on_original_side_triggered)
+        return menu
+
+    def on_original_side_triggered(self, action: QAction) -> None:
+        self.original_side_changed.emit(action.data())
 
     def moduleVisibilityStateChanged(self):
         sender = self.sender()
