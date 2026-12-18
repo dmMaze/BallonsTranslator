@@ -1,5 +1,6 @@
 """Invertible free-form grid mapping for transformed text surfaces."""
 
+from functools import partialmethod
 import math
 import threading
 
@@ -483,7 +484,10 @@ class GridMapper:
         x, y = self._normalized_to_source(float(source_x), float(source_y))
         return QPointF(x, y)
 
-    def inverse_arrays(self, visual_x, visual_y, *, return_valid=False):
+    def inverse_arrays(
+        self, visual_x: np.ndarray, visual_y: np.ndarray, *,
+        return_valid: bool = False, sample_margin: float = 0.0,
+    ) -> tuple[np.ndarray, ...]:
         normalized_x, normalized_y = self._source_to_normalized(
             visual_x, visual_y
         )
@@ -492,7 +496,7 @@ class GridMapper:
             if self.transform.interpolation == 'catmull_rom'
             else self._array_points
         )
-        source_bounds = self._normalized_source_bounds()
+        source_bounds = self._normalized_source_bounds(sample_margin)
         compiled = _compiled_inverse_grid_arrays(
             points,
             self.horizontal,
@@ -541,12 +545,16 @@ class GridMapper:
             return x, y, valid
         return x, y
 
-    def _normalized_source_bounds(self):
+    inverse_samples = partialmethod(inverse_arrays, sample_margin=2.0)
+
+    def _normalized_source_bounds(
+        self, margin: float = 0.0,
+    ) -> tuple[float, float, float, float]:
         source_left, source_top = self._source_to_normalized(
-            self.source_rect.left(), self.source_rect.top()
+            self.source_rect.left() - margin, self.source_rect.top() - margin
         )
         source_right, source_bottom = self._source_to_normalized(
-            self.source_rect.right(), self.source_rect.bottom()
+            self.source_rect.right() + margin, self.source_rect.bottom() + margin
         )
         return source_left, source_top, source_right, source_bottom
 

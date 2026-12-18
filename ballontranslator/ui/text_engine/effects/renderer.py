@@ -1,21 +1,28 @@
 """Typed effects, block alpha masks, and completed text rendering."""
 
 import math
-from typing import Callable, Dict, Optional, Set, Tuple
+from fractions import Fraction
+from typing import Callable, Dict, Iterator, NamedTuple, Optional, Set, Tuple, Union
 
 import cv2
 import numpy as np
-from qtpy.QtCore import QRectF, Qt
+from qtpy import QT6
+from qtpy.QtCore import QPointF, QRect, QRectF, Qt
 from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QColor,
     QImage,
+    QPaintDevice,
     QPainter,
+    QPalette,
     QPen,
     QPixmap,
+    QTextBlock,
     QTextCharFormat,
     QTextCursor,
+    QTextDocument,
     QTextLayout,
+    QTransform,
 )
 from qtpy.QtWidgets import QStyle, QStyleOptionGraphicsItem, QWidget
 
@@ -30,6 +37,7 @@ from ballontranslator.utils.text_effects import (
     ImageEffect,
     LinearGradientPaint,
     ShadowEffect,
+    SolidPaint,
     StrokeEffect,
     TextFillEffect,
     TextEffect,
@@ -41,7 +49,9 @@ from ballontranslator.utils.text_effects import (
     primary_stroke,
 )
 from ...misc import ndarray2pixmap, pixmap2ndarray
+from ..annotations import emphasis_values, prepare_ruby_insertion, ruby_values
 from ..horizontal_layout import HorizontalTextDocumentLayout
+from ..layout import font_point_size
 from ..vertical_layout import VerticalTextDocumentLayout
 from .alpha_mask import render_text_alpha_mask
 from .blend import CUSTOM_BLEND_MODES, composite_custom_blend_rgba
@@ -49,12 +59,15 @@ from .paint import (
     colorize_effect_paint_rgba,
     colorize_texture_paint_rgba,
 )
+from ..rendering.indexing import _utf16_length
+from ..rendering.native_paint import OutlineSignature, draw_edit_outline
 from ..rendering.glyph import (
     GLYPH_DILATED_STROKE_FORMAT_PROPERTY,
     GLYPH_FEEDBACK_ONLY_FORMAT_PROPERTY,
     GLYPH_STROKE_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_LAYOUT_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_RANGE_LENGTH,
+    logical_span_rect,
     stroke_alignment_format,
 )
 from .filters import (
@@ -99,6 +112,20 @@ _FILTER_WARNING_LIMIT = 64
 _FilterExecutionPlan = Tuple[
     Tuple[int, FilterEffect, FilterRuntime, int], ...
 ]
+_BasePaint = Callable[[QPainter, QStyleOptionGraphicsItem, Optional[QWidget]], None]
+_OpacityGroup = Tuple[QPainter, QImage, QRectF]
+
+
+class _ExteriorLayer(NamedTuple):
+    """An exterior whose unchanged glyphs can still be painted natively."""
+
+    exterior: QPixmap
+
+
+class _StrokeCoverage(NamedTuple):
+    # Edit signatures share the same lifetime and two-entry limit as their pixels.
+    alpha: np.ndarray
+    outline: Optional[OutlineSignature]
 
 
 class _EffectRasterState:
@@ -120,11 +147,14 @@ class _EffectRasterState:
         self.surface_raster_error = None
         self.force_tiles = False
         self.direct_stroke = False
+        # None means the stack needs a single composited surface. Otherwise
+        # record whether this cache leaves the ordinary glyphs to the device.
+        self.native_face: Optional[bool] = None
         self.background_pixmap = None
         self.background_pixmap_scale = None
         self.cache_input_key = None
         # Mask previews only change the final alpha. Keep at most two complete
-        # pre-mask surfaces so visible full/tile output can be derived cheaply.
+        # pre-mask surfaces, including their shared face when separable.
         self.pre_mask_cache = {}
         # Filter previews reuse the fixed base and generated prefix below the
         # bottom Filter. The two entries mirror the existing full/tile bound.
@@ -134,9 +164,17 @@ class _EffectRasterState:
         self.effect_source_cache = {}
         # Stroke paint and opacity consume, but do not change, native outline
         # coverage. Keep the same bounded full/tile working set.
-        self.positioned_stroke_coverage_cache: Dict[
-            tuple, np.ndarray
-        ] = {}
+        self.positioned_stroke_coverage_cache: Dict[tuple, _StrokeCoverage] = {}
+
+    def invalidate_output(self) -> None:
+        """Drop the completed group, retaining reusable source and filter pixels."""
+        self.cache_generation += 1
+        self.cache_dirty = True
+        self.cache_input_key = None
+        self.tile_cache.clear()
+        self.background_pixmap = None
+        self.background_pixmap_scale = None
+        self.native_face = None
 
 
 class _EffectRasterField:
@@ -261,7 +299,7 @@ class TextEffectRenderer:
     def surface_cache_state(self) -> Tuple[Tuple[str, int], bool]:
         """Return settled final-warp inputs without allocating effect state."""
         stale = self._invalidate_stale_active_raster_state()
-        if stale and not self._export_active and any(self._effect_flags()):
+        if stale and not self._export_active and self.has_generated_effect_layers():
             # The nonlinear cache key includes the completed effect pixmap.
             # Settle it before geometry snapshots that key.
             self.repaint_background()
@@ -318,7 +356,7 @@ class TextEffectRenderer:
         """Return whether strict export must own the complete effect output."""
         return (
             self.has_synthetic_bold()
-            or any(self._effect_flags())
+            or self.has_generated_effect_layers()
             or self._renders_completed_foreground()
             or bool(self._active_image_effects(
                 self.canonical_text_effects(), suppress_editing=False
@@ -329,9 +367,28 @@ class TextEffectRenderer:
             )
         )
 
-    def has_generated_effect_layers(self) -> bool:
-        """Return whether font/geometry changes invalidate generated layers."""
-        return any(self._effect_flags())
+    def has_generated_effect_layers(
+        self, nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
+    ) -> bool:
+        """Check visibility without classifying strokes for rasterization."""
+        if nodes is None:
+            nodes = self._ordered_surface_nodes(strict_assets=False)
+        # Every retained node draws something. Fills and masks belong to the
+        # face and can still require a surface when the node list is empty.
+        return bool(nodes) or self._face_requires_surface()
+
+    def surface_matte(self) -> Tuple[int, int, int]:
+        """Choose the interpolation background for a solid exterior stroke."""
+        strokes = self._active_strokes()
+        if not strokes:
+            return (0, 0, 0)
+        stroke = strokes[0]
+        if (
+            stroke.position != 'inside' and stroke.blend_mode == 'normal'
+            and isinstance(stroke.paint, SolidPaint)
+        ):
+            return stroke.paint.color
+        return (0, 0, 0)
 
     def surface_semantic_state(self) -> tuple:
         """Return effect values that change completed source-surface pixels."""
@@ -401,10 +458,10 @@ class TextEffectRenderer:
         mask = self.effective_text_alpha_mask()
         return mask if mask is not None and not mask.is_neutral() else None
 
-    def _mask_requires_surface(self) -> bool:
-        return (
+    def _face_requires_surface(self) -> bool:
+        return not self._hollow_enabled() and (
             self._active_text_alpha_mask() is not None
-            and not self._hollow_enabled()
+            or bool(self._active_text_fills())
         )
 
     def _uses_preview_cache_namespace(self) -> bool:
@@ -578,6 +635,9 @@ class TextEffectRenderer:
             layout_render_key,
             self.geometry_controller.effective(),
             self.fontformat.vertical,
+            # Entering rotation changes outline preparation. Only the device
+            # face depends on the actual angle during a rotation drag.
+            bool(self.item.rotation()),
             (
                 rect.x(), rect.y(), rect.width(), rect.height()
             ),
@@ -766,6 +826,7 @@ class TextEffectRenderer:
             layout_render_key,
             self.geometry_controller.effective(),
             self.fontformat.vertical,
+            bool(self.item.rotation()),
             (self.effective_text_effects().synthetic_bold, self._synthetic_bold_ratios()),
             self._native_stroke_alignment,
             (
@@ -879,11 +940,11 @@ class TextEffectRenderer:
             self.item.update()
         return True
 
-    def _invalidate_stale_active_raster_state(self) -> bool:
+    def _invalidate_stale_active_raster_state(self, *, include_preedit: bool = False) -> bool:
         state = self._peek_raster_state()
         if (
             state is not None
-            and (not self.pre_editing or self._export_active)
+            and (not self.pre_editing or self._export_active or include_preedit)
             and not state.cache_dirty
             and state.cache_rendered_generation == state.cache_generation
             and state.cache_input_key != self._effect_cache_input_key()
@@ -986,10 +1047,23 @@ class TextEffectRenderer:
     def document(self):
         return self.item.document()
 
-    def boundingRect(self):
-        if self.geometry_controller.uses_surface_warp():
-            return self.geometry_controller.source_paint_rect()
-        return self.item.boundingRect()
+    def boundingRect(self) -> QRectF:
+        rect = (
+            self.geometry_controller.source_paint_rect()
+            if self.geometry_controller.uses_surface_warp()
+            else self.item.boundingRect()
+        )
+        padding = self.padding()
+        # Match the raster origin with or without a Stroke. Rounding
+        # layout padding itself would resize a transformed box.
+        extra = math.ceil(padding) - padding
+        if not padding and self._active_text_fills():
+            # A fill replaces Qt's device cache. Preserve its one-pixel
+            # border so negative bearings survive even without a stroke.
+            extra = 1.0
+        if extra:
+            rect = rect.adjusted(-extra, -extra, extra, extra)
+        return rect
 
     def logical_unpadded_rect(self):
         return self.item.logical_unpadded_rect()
@@ -1010,7 +1084,7 @@ class TextEffectRenderer:
         if self.geometry_controller.uses_surface_warp():
             return not (
                 self._has_layout_distortion()
-                and any(self._effect_flags())
+                and self.has_generated_effect_layers()
             )
         return self.item._text_transform_is_neutral()
 
@@ -1026,7 +1100,7 @@ class TextEffectRenderer:
         nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
     ) -> bool:
         """Let the effect raster cache see the actual paint-device scale."""
-        return any(self._effect_flags(nodes))
+        return self.has_generated_effect_layers(nodes)
 
     def release_caches(self) -> None:
         """Release every item-owned raster cache before page removal."""
@@ -1082,21 +1156,12 @@ class TextEffectRenderer:
                 *effect_paint_fallback_color(stroke.paint)
             )
 
-    @staticmethod
-    def _invalidate_raster_state(state: Optional[_EffectRasterState]) -> None:
+    def _invalidate_raster_state(self, state: Optional[_EffectRasterState]) -> None:
         if state is None:
             return
-        state.cache_generation += 1
-        state.cache_dirty = True
-        state.cache_rendered_generation = -1
-        state.cache_input_key = None
-        state.tile_cache.clear()
-        state.pre_mask_cache.clear()
-        state.pre_filter_cache.clear()
+        self._invalidate_project_raster_state(state)
         state.effect_source_cache.clear()
         state.positioned_stroke_coverage_cache.clear()
-        state.background_pixmap = None
-        state.background_pixmap_scale = None
 
     @staticmethod
     def _invalidate_mask_raster_state(
@@ -1104,30 +1169,16 @@ class TextEffectRenderer:
     ) -> None:
         if state is None:
             return
-        state.cache_generation += 1
-        state.cache_dirty = True
+        state.invalidate_output()
         state.cache_rendered_generation = -1
-        state.cache_input_key = None
-        state.tile_cache.clear()
-        state.background_pixmap = None
-        state.background_pixmap_scale = None
 
-    @staticmethod
-    def _invalidate_project_raster_state(
-        state: Optional[_EffectRasterState],
-    ) -> None:
+    def _invalidate_project_raster_state(self, state: Optional[_EffectRasterState]) -> None:
         """Drop asset-derived output while retaining canonical text pixels."""
         if state is None:
             return
-        state.cache_generation += 1
-        state.cache_dirty = True
-        state.cache_rendered_generation = -1
-        state.cache_input_key = None
-        state.tile_cache.clear()
+        self._invalidate_mask_raster_state(state)
         state.pre_mask_cache.clear()
         state.pre_filter_cache.clear()
-        state.background_pixmap = None
-        state.background_pixmap_scale = None
 
     def _finish_effect_transition(self, repaint: bool) -> None:
         self._apply_effective_opacity()
@@ -1348,7 +1399,7 @@ class TextEffectRenderer:
                 self._copy_source_caches(source_state, preview_state)
                 self._preview_effect_raster_state = preview_state
                 self.geometry_controller.retain_effect_preview_surface()
-            self._mark_mask_cache_dirty()
+            self._raster_state().invalidate_output()
             self.item.refresh_cache_policy()
             if not self.reshaping:
                 self.repaint_background()
@@ -1405,7 +1456,7 @@ class TextEffectRenderer:
             if can_rekey_scratch and scratch_state is not None:
                 scratch_state.cache_input_key = current_key
             else:
-                self._mark_mask_cache_dirty()
+                self._raster_state().invalidate_output()
                 if not self.reshaping:
                     self.repaint_background()
             self.item.refresh_cache_policy()
@@ -1448,7 +1499,7 @@ class TextEffectRenderer:
         self._mask_preview = self._NO_MASK_PREVIEW
         self._mask_preview_changes_pixels = False
         if effect_preview_active:
-            self._mark_mask_cache_dirty()
+            self._raster_state().invalidate_output()
             self.item.refresh_cache_policy()
             if not self.reshaping:
                 self.repaint_background()
@@ -1468,7 +1519,7 @@ class TextEffectRenderer:
             state.cache_input_key = current_key
         needs_repaint = bool(
             changed_pixels
-            and (any(self._effect_flags()) or self._renders_completed_foreground())
+            and (self.has_generated_effect_layers() or self._renders_completed_foreground())
             and (
                 state is None
                 or state.cache_dirty
@@ -1518,7 +1569,7 @@ class TextEffectRenderer:
             state.cache_input_key = current_key
         needs_repaint = bool(
             effects_changed
-            and any(self._effect_flags())
+            and self.has_generated_effect_layers()
             and (
                 state is None
                 or state.cache_dirty
@@ -1544,83 +1595,267 @@ class TextEffectRenderer:
         """Rebuild only the effective namespace after geometry settles."""
         self.repaint_background()
 
-    def paint_item(self, painter: QPainter, option, widget: QWidget, base_paint) -> None:
-        """Paint effects around the host item's normal text pass."""
+    def paint_item(
+        self, painter: QPainter, option: QStyleOptionGraphicsItem,
+        widget: Optional[QWidget], base_paint: _BasePaint,
+    ) -> None:
+        """Draw the face once, leaving native editing feedback on top."""
         if self.reshaping and not self._export_active:
-            option.state = QStyle.State_None
-            base_paint(painter, option, widget)
-            return
-        if (
-            not self.has_active_effects()
-            and self._active_text_alpha_mask() is None
-        ):
-            if self.has_synthetic_bold():
-                interaction_option = QStyleOptionGraphicsItem(option)
-                was_in_graphics_paint = self.in_graphics_paint
-                self.in_graphics_paint = True
-                try:
-                    if (
-                        self._draw_cached_synthetic_bold(painter)
-                        or self._paint_uniform_synthetic_bold(painter)
-                    ):
-                        self._paint_effect_interaction(
-                            painter, interaction_option, widget, base_paint
-                        )
-                        return
-                finally:
-                    self.in_graphics_paint = was_in_graphics_paint
+            effects = bold_only = fade = False
+        else:
+            effects = self.has_active_effects() or self._active_text_alpha_mask() is not None
+            bold_only = not effects and self.has_synthetic_bold()
+            fade = 0.0 < painter.opacity() < 1.0
+        if not (effects or bold_only or fade):
             option.state = QStyle.State_None
             base_paint(painter, option, widget)
             return
 
-        # Effects must be composited before the normal fill. DestinationOver
-        # against an already opaque scene would discard them.
-        was_in_graphics_paint = self.in_graphics_paint
-        self.in_graphics_paint = True
+        # Plain text needs no persistent effect cache, even when it fades.
+        state = self._raster_state() if effects or bold_only else None
+        if state is not None:
+            was_in_graphics_paint = state.in_graphics_paint
+            state.in_graphics_paint = True
+        destination = painter
+        group = None
+        failed = False
         try:
-            image_rasters: Dict[
-                RasterAssetRef, Optional[np.ndarray]
-            ] = {}
-            nodes = self._ordered_surface_nodes(
-                image_rasters=image_rasters,
-                strict_assets=self.export_render,
-            )
-            flags = self._effect_flags(nodes)
-            renders_foreground = self._renders_completed_foreground(nodes)
-            if not any(flags) and not renders_foreground:
-                option.state = QStyle.State_None
-                base_paint(painter, option, widget)
+            paint_surface = hollow = False
+            if effects:
+                image_rasters: Dict[RasterAssetRef, Optional[np.ndarray]] = {}
+                nodes = self._ordered_surface_nodes(
+                    image_rasters=image_rasters, strict_assets=self.export_render,
+                )
+                preedit = self.pre_editing and not self.export_render
+                if preedit:
+                    # An identity filter leaves no completed foreground to replay.
+                    # Keep the live prefix, preedit and suffix together in this case.
+                    filters = self._retained_filter_indices(nodes)
+                    if filters and not self._filter_execution_plan(
+                        self._paint_device_scale(painter), included_filters=filters
+                    ):
+                        nodes = tuple(node for node in nodes if node[0] not in filters)
+                paint_surface = self.has_generated_effect_layers(nodes)
+                hollow = self._hollow_enabled()
+            elif bold_only and (
+                self._draw_cached_synthetic_bold(painter)
+                or self._paint_uniform_synthetic_bold(painter)
+            ):
+                self._paint_effect_interaction(painter, option, widget, base_paint)
                 return
-            interaction_option = QStyleOptionGraphicsItem(option)
-            if any(flags):
+
+            if not paint_surface and not hollow:
+                # Transforms can bypass Qt's item cache. Fade the entire layout so
+                # overlapping 50% glyphs do not become 75% opaque.
+                if fade and self._direct_layout() and not self.item.isEditing():
+                    group = self._begin_opacity_group(painter)
+                self._paint_native_layout(group, destination, option, widget, base_paint)
+                return
+
+            # Composition can move both ends of a centered line. Even protected
+            # effects need the live layout underneath the native IME feedback.
+            replay_preedit = preedit and self._renders_completed_foreground(nodes)
+            self._invalidate_stale_active_raster_state(include_preedit=preedit)
+            editing = self.item.isEditing()
+            cache_face = not editing and not self._direct_layout()
+            device_face = None
+            if (
+                (fade or self.export_render) and not editing
+                and self._active_text_alpha_mask() is None
+                and self._may_use_device_face(nodes)
+            ):
+                if fade:
+                    group = self._begin_opacity_group(painter)
+                    if group is not None:
+                        painter = group[0]
+                # A cold font can change its first outline after a native
+                # draw. Resolve the glyphs before exporting any tiles.
+                if self.export_render and cache_face and self._allows_native_face(painter):
+                    device_face = self._device_face(painter)
+
+            if paint_surface:
                 self._draw_effects(
-                    painter,
-                    option.exposedRect,
-                    nodes=nodes,
-                    image_rasters=image_rasters,
-                    flags=flags,
+                    painter, option.exposedRect, nodes=nodes,
+                    image_rasters=image_rasters, include_preedit=preedit,
                 )
-            replace_foreground = self._hollow_enabled() or (
-                renders_foreground
-                and (
-                    self.export_render
-                    or self._completed_foreground_ready()
-                )
-            )
-            if replace_foreground:
+            # An empty document can retire the active cache during repaint.
+            current = self._raster_state()
+            native_face = paint_surface and current.native_face
+            if hollow or replay_preedit or (
+                not current.direct_stroke and not native_face
+                and (self.export_render or self._completed_foreground_ready())
+            ):
                 self._paint_effect_interaction(
-                    painter, interaction_option, widget, base_paint
+                    painter, option, widget, base_paint, replay_preedit=replay_preedit,
                 )
-            else:
-                option.state = QStyle.State_None
-                base_paint(painter, option, widget)
+                return
+            if native_face and not editing:
+                if cache_face and device_face is None:
+                    device_face = self._device_face(painter)
+                if device_face is not None:
+                    self._draw_device_layer(painter, *device_face)
+                    return
+                # A wider effect clip must not expose previously clipped ink.
+                option = QStyleOptionGraphicsItem(option)
+                option.exposedRect = option.exposedRect.intersected(self._face_paint_rect())
+            self._paint_native_layout(group, destination, option, widget, base_paint)
+        except BaseException:
+            failed = True
+            raise
         finally:
-            self.in_graphics_paint = was_in_graphics_paint
+            if state is not None:
+                state.in_graphics_paint = was_in_graphics_paint
+            if group is not None:
+                layer, surface, target = group
+                layer.end()
+                # Normal early returns still need the group. Never composite
+                # a partially painted layer while unwinding an exception.
+                if not failed:
+                    self._draw_device_layer(destination, target, surface)
+
+    @staticmethod
+    def _paint_native_layout(
+        group: Optional[_OpacityGroup],
+        painter: QPainter, option: QStyleOptionGraphicsItem,
+        widget: Optional[QWidget], base_paint: _BasePaint,
+    ) -> None:
+        if group is not None:
+            # Match Qt's translucent grayscale coverage on Windows. The
+            # destination applies the actual opacity to the finished group.
+            painter = group[0]
+            painter.setOpacity(math.nextafter(1.0, 0.0))
+        option.state = QStyle.State_None
+        base_paint(painter, option, widget)
+
+    def _may_use_device_face(self, nodes: Tuple[Tuple[int, TextEffect], ...]) -> bool:
+        if self._completed_foreground_ready():
+            return self._raster_state().native_face is not None
+        # The builder can discard every image and filter. Even an empty
+        # exterior group then needs the same native face as a warm cache.
+        generated = tuple(
+            node for node in nodes if not isinstance(node[1], (FilterEffect, ImageEffect))
+        )
+        return self._can_separate_face(generated)
+
+    @staticmethod
+    def _draw_device_layer(
+        painter: QPainter, target: QRectF, layer: Union[QPixmap, QImage],
+    ) -> None:
+        """Each layer already accounts for the item transform and device scale."""
+        painter.save()
+        try:
+            painter.resetTransform()
+            draw = painter.drawPixmap if isinstance(layer, QPixmap) else painter.drawImage
+            draw(target, layer, QRectF(layer.rect()))
+        finally:
+            painter.restore()
+
+    def _begin_opacity_group(
+        self, painter: QPainter,
+    ) -> Optional[_OpacityGroup]:
+        """Keep the native face on its device grid and fade both layers once.
+
+        >>> callable(TextEffectRenderer._begin_opacity_group)
+        True
+        """
+        world = painter.worldTransform()
+        bounds = world.mapRect(self.boundingRect()).toAlignedRect().adjusted(-1, -1, 1, 1)
+        target = QRectF(bounds)
+        device = painter.device()
+        ratio = device.devicePixelRatioF()
+        # An integral origin on both grids avoids re-sampling the entire
+        # group on fractional-DPI screens. Bound any additional padding.
+        if not ratio.is_integer():
+            step = Fraction(ratio).limit_denominator(64).denominator
+            target.setLeft(math.floor(target.left() / step) * step)
+            target.setTop(math.floor(target.top() / step) * step)
+        # Qt chooses different glyph coverage for the native viewport and
+        # the byte-ordered RGB/RGBA images used by Canvas.render_result_img.
+        # Match that choice while retaining an alpha channel for the group.
+        fmt = QImage.Format.Format_ARGB32_Premultiplied
+        if isinstance(device, QImage) and device.format() in (
+            QImage.Format.Format_RGB888, QImage.Format.Format_RGBA8888,
+            QImage.Format.Format_RGBA8888_Premultiplied,
+        ):
+            fmt = QImage.Format.Format_RGBA8888_Premultiplied
+        try:
+            width, height = self._effect_surface_size(target, ratio)
+            surface = QImage(width, height, fmt)
+            if surface.isNull():
+                return None
+            surface.setDevicePixelRatio(ratio)
+            surface.fill(Qt.GlobalColor.transparent)
+        except RASTER_BOUNDARY_FAILURES:
+            # Oversized groups use the bounded combined surface or tile path.
+            return None
+        group = QPainter(surface)
+        if not group.isActive():
+            return None
+        group.setRenderHints(painter.renderHints())
+        group.translate(-target.topLeft())
+        group.setWorldTransform(world, True)
+        target.setWidth(surface.width() / ratio)
+        target.setHeight(surface.height() / ratio)
+        return group, surface, target
+
+    def _direct_layout(self) -> bool:
+        return (
+            self.geometry_controller.requires_no_cache()
+            or self._has_layout_distortion()
+        )
+
+    def _allows_native_face(self, painter: QPainter) -> bool:
+        if painter.opacity() != 1.0:
+            return False
+        if self._direct_layout():
+            return True
+        world = painter.worldTransform()
+        # A box rotation is applied by Qt outside the text transform stack.
+        # The device cache can also represent a rotated uniform scale.
+        return (
+            world.isAffine() and world.isInvertible()
+            and world.m11() == world.m22() and world.m12() == -world.m21()
+        )
+
+    def _face_paint_rect(self) -> QRectF:
+        """Match the plain item's bounds, including ink outside a fixed bubble."""
+        geometry = self.geometry_controller
+        return geometry.unpad_rect(geometry.source_paint_rect())
+
+    def _device_face(self, painter: QPainter) -> Optional[Tuple[QRectF, QPixmap]]:
+        """Match the plain item's device-coordinate cache, including fractional zoom.
+
+        >>> callable(TextEffectRenderer._device_face)
+        True
+        """
+        world = painter.worldTransform()
+        # Qt's normal item cache has a one-pixel border. Keep the same origin
+        # and scale for the face, independent of effect padding and zoom tiers.
+        mapped = world.mapRect(self._face_paint_rect())
+        # Cancel roundoff from mapping the padded origin at half-pixel ties.
+        mapped.moveTo(round(mapped.x(), 9), round(mapped.y(), 9))
+        bounds = mapped.toRect().adjusted(-1, -1, 1, 1)
+        # Match QGraphicsItem's QPaintDevice call. Qt 5 uses an integer
+        # ratio here even on an image whose devicePixelRatioF is fractional.
+        ratio = QPaintDevice.devicePixelRatio(painter.device())
+        # Preserve the full rotation in the cache and paint directly into
+        # the mapped bounds. The diagonal scale component is zero at 90°.
+        transform = world * QTransform.fromTranslate(-bounds.x(), -bounds.y())
+        try:
+            face, _ = self._cached_effect_source(
+                QRectF(0, 0, bounds.width(), bounds.height()), ratio,
+                needs_alpha=False, device_transform=transform,
+            )
+        except EFFECT_RASTER_FAILURES:
+            # Oversized items can still use the native vector pass.
+            return None
+        return QRectF(bounds.x(), bounds.y(), face.width() / ratio, face.height() / ratio), face
 
     def _renders_completed_foreground(
         self,
         nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
     ) -> bool:
+        """Whether native text alone would expose hidden or replaced ink."""
         retained = (
             self._ordered_surface_nodes(strict_assets=False)
             if nodes is None
@@ -1629,7 +1864,7 @@ class TextEffectRenderer:
         return (
             self._hollow_enabled()
             or bool(self._retained_phase_effects('interior', retained))
-            or self._mask_requires_surface()
+            or self._active_text_alpha_mask() is not None
             or self._has_inside_strokes(retained)
             or bool(self._active_text_fills())
             or any(
@@ -1650,8 +1885,10 @@ class TextEffectRenderer:
         self,
         painter: QPainter,
         option: QStyleOptionGraphicsItem,
-        widget: QWidget,
-        base_paint,
+        widget: Optional[QWidget],
+        base_paint: _BasePaint,
+        *,
+        replay_preedit: bool = False,
     ) -> None:
         """Paint only selection/caret feedback over a completed foreground.
 
@@ -1681,7 +1918,7 @@ class TextEffectRenderer:
                 previous_observer(context)
             # A caret is painted separately. Avoid a second full layout pass
             # unless Qt supplied selection feedback or active IME preedit ink.
-            if context.selections or self.pre_editing:
+            if context.selections or replay_preedit:
                 captured_context = self._editing_feedback_context(context)
 
         layout.defer_cursor_paint = True
@@ -1690,13 +1927,16 @@ class TextEffectRenderer:
             painter.save()
             try:
                 painter.setOpacity(0.0)
-                base_paint(painter, option, widget)
+                base_paint(painter, QStyleOptionGraphicsItem(option), widget)
                 deferred_cursor_position = layout.deferred_cursor_position
             finally:
                 painter.restore()
             layout.paint_context_observer = None
             if captured_context is not None:
-                self._paint_live_layout(painter, captured_context)
+                if replay_preedit:
+                    self._paint_preedit(painter, captured_context)
+                else:
+                    self._paint_live_layout(painter, captured_context)
         finally:
             layout.deferred_cursor_position = deferred_cursor_position
             layout.defer_cursor_paint = previous_defer_cursor
@@ -1705,6 +1945,132 @@ class TextEffectRenderer:
             self.geometry_controller.paint_deferred_cursor(
                 painter, None, export_render=False
             )
+
+    def _paint_preedit(
+        self, painter: QPainter, context: QAbstractTextDocumentLayout.PaintContext,
+    ) -> None:
+        """Replay the preedit and any Qt selection over the completed effect surface.
+
+        >>> callable(TextEffectRenderer._paint_preedit)
+        True
+        """
+        block = self.item.textCursor().block()
+        layout = block.layout()
+        start = layout.preeditAreaPosition()
+        length = _utf16_length(layout.preeditAreaText())
+        if start < 0 or not length:
+            return
+        # PySide borrows formats from their Selection. Retain the owning list
+        # while replaying both parts of selections that cross the insertion.
+        selections = context.selections
+        muted = selections[0].format
+        for selection in selections[1:]:
+            cursor = selection.cursor
+            lo, hi = cursor.selectionStart(), cursor.selectionEnd()
+            selected = self.document().findBlock(lo)
+            while selected.isValid() and selected.position() < hi:
+                pos = selected.position()
+                first, last = max(0, lo - pos), min(selected.length() - 1, hi - pos)
+                # Document selections exclude the temporary UTF-16 units.
+                spans = ((first, last),)
+                if selected == block and last > start:
+                    spans = ((first, start), (max(first, start) + length, last + length))
+                for left, right in spans:
+                    if left < right:
+                        self._paint_ime_range(
+                            painter, context, selected, left, right, muted, selection.format,
+                        )
+                selected = selected.next()
+        self._paint_ime_range(painter, context, block, start, start + length, muted)
+
+    def _paint_ime_range(
+        self, painter: QPainter, context: QAbstractTextDocumentLayout.PaintContext,
+        block: QTextBlock, start: int, end: int, muted: QTextCharFormat,
+        highlight: Optional[QTextCharFormat] = None,
+    ) -> None:
+        """Replay a visible interval in QTextLayout's display coordinates.
+
+        >>> callable(TextEffectRenderer._paint_ime_range)
+        True
+        """
+        layout = block.layout()
+        doc_layout = self.layout
+        vertical = isinstance(doc_layout, VerticalTextDocumentLayout)
+        delegate = doc_layout.render_delegate
+        if not vertical and doc_layout._ruby_metrics[block.blockNumber()]:
+            # QTextLayout.draw omits the extra width reserved for readings.
+            draw_line = doc_layout.draw_ruby_base_line
+        elif delegate is not None:
+            draw_line = delegate.draw_vertical_line if vertical else delegate.draw_horizontal_line
+        else:
+            draw_line = None
+
+        def draw_range(lo: int, hi: int, offset: QPointF) -> None:
+            total = block.length() - 1 + _utf16_length(layout.preeditAreaText())
+            formats = []
+            for position, count, fmt in (
+                (0, lo, muted), (hi, total - hi, muted), (lo, hi - lo, highlight),
+            ):
+                if count and fmt is not None:
+                    span = QTextLayout.FormatRange()
+                    span.start, span.length, span.format = position, count, fmt
+                    formats.append(span)
+            layout.draw(painter, offset, formats, context.clip)
+
+        painter.save()
+        try:
+            painter.setPen(context.palette.color(QPalette.ColorRole.Text))
+            if draw_line is not None:
+                feedback = QTextLayout.FormatRange()
+                feedback.start, feedback.length = start, end - start
+                if highlight is not None:
+                    feedback.format = highlight
+                if context.clip.isValid():
+                    painter.setClipRect(context.clip, Qt.ClipOperation.IntersectClip)
+                feedback_context = self._effect_paint_context()
+            elif not vertical:
+                draw_range(start, end, QPointF())
+                return
+            for index in range(layout.lineCount()):
+                line = layout.lineAt(index)
+                first = line.textStart()
+                if first >= end:
+                    break
+                last = first + line.textLength()
+                if last <= start:
+                    continue
+                if draw_line is not None:
+                    draw_line(painter, block, index, feedback_context, ime_range=feedback)
+                    continue
+                placement = doc_layout.vertical_line_placement(block, index)
+                if placement is None:
+                    continue
+                line, offset, transform = placement
+                lo, hi = max(start, first), min(end, last)
+                painter.save()
+                try:
+                    if highlight is not None:
+                        # Qt 6 cannot draw a selection on QTextLine. Use its
+                        # shaped runs to avoid redrawing the block per cell.
+                        cell = logical_span_rect(line, lo, hi - lo, offset, transform)
+                        painter.setClipRect(cell, Qt.ClipOperation.IntersectClip)
+                        painter.fillRect(cell, highlight.background())
+                        painter.setPen(QPen(highlight.foreground(), 1.0))
+                        painter.setTransform(transform, True)
+                        for run in line.glyphRuns(lo, hi - lo):
+                            painter.drawGlyphRun(offset, run)
+                    else:
+                        painter.setTransform(transform, True)
+                        if lo == first and hi == last:
+                            line.draw(painter, offset)
+                        else:
+                            # A vertical cell can share punctuation or spaces
+                            # with committed ink. Mute it to preserve overhangs.
+                            draw_range(lo, hi, offset)
+                finally:
+                    painter.restore()
+        finally:
+            painter.restore()
 
     def _editing_feedback_context(
         self,
@@ -1759,11 +2125,12 @@ class TextEffectRenderer:
             state.tile_cache.clear()
             state.force_tiles = False
             state.direct_stroke = False
+            state.native_face = None
             state.cache_dirty = True
             state.cache_rendered_generation = -1
         self.clear_cached_surface()
         self.item.update()
-        if not any(self._effect_flags()):
+        if not self.has_generated_effect_layers():
             self._drop_active_raster_state()
 
     def _effect_paint_context(self):
@@ -1778,41 +2145,73 @@ class TextEffectRenderer:
             context = self._effect_paint_context()
         layout.draw(painter, context)
 
-    def _synthetic_bold_uniform_context(
-        self, offset_ratio: float
-    ) -> QAbstractTextDocumentLayout.PaintContext:
-        """Build per-fragment outlines that preserve rich foreground paint."""
-        context = self._effect_paint_context()
-        doc = self.document()
-        # Use the same item-wide radius as unequal-axis and Stroke expansion.
-        width = self.layout.max_font_size(to_px=True) * offset_ratio * 2.0
-        selections = []
+    @staticmethod
+    def _outline_fragments(
+        doc: QTextDocument,
+    ) -> Iterator[Tuple[int, int, QTextCharFormat]]:
+        """Include a composing paragraph before it has a committed fragment."""
         block = doc.firstBlock()
         while block.isValid():
             it = block.begin()
+            if it.atEnd() and block.layout().preeditAreaText():
+                yield block.position(), 0, block.charFormat()
             while not it.atEnd():
                 fragment = it.fragment()
-                char_format = fragment.charFormat()
-                pen = QPen(
-                    char_format.foreground(),
-                    width,
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                    Qt.PenJoinStyle.RoundJoin,
-                )
-                effect_format = QTextCharFormat()
-                effect_format.setTextOutline(pen)
-                selection = QAbstractTextDocumentLayout.Selection()
-                selection.cursor = QTextCursor(doc)
-                selection.cursor.setPosition(fragment.position())
-                selection.cursor.setPosition(
-                    fragment.position() + fragment.length(),
-                    QTextCursor.MoveMode.KeepAnchor,
-                )
-                selection.format = effect_format
-                selections.append(selection)
+                yield fragment.position(), fragment.length(), fragment.charFormat()
                 it += 1
             block = block.next()
+
+    @staticmethod
+    def _stroke_font_size(doc: QTextDocument, fmt: QTextCharFormat) -> float:
+        # Imported rich text may inherit its size from the document.
+        size = fmt.fontPointSize()
+        if size <= 0:
+            size = font_point_size(fmt.font())
+        return size if size > 0 else font_point_size(doc.defaultFont())
+
+    def _stroke_paint_context(
+        self, doc: Optional[QTextDocument] = None, *, bold_width: Optional[float] = None,
+    ) -> QAbstractTextDocumentLayout.PaintContext:
+        """Build outline selections without changing the editable document.
+
+        A Stroke scales with each fragment. Synthetic bold uses one width for
+        the entire item, preserving the original foreground of each run.
+
+        >>> callable(TextEffectRenderer._stroke_paint_context)
+        True
+        """
+        if doc is None:
+            doc = self.document()
+        context = self._effect_paint_context()
+        selections = []
+        pen = QPen(Qt.PenStyle.SolidLine)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        outline = QTextCharFormat()
+        if bold_width is None:
+            stroke_width = self._stroke_width()
+            pen.setColor(self.stroke_qcolor)
+            outline.setProperty(GLYPH_STROKE_FORMAT_PROPERTY, True)
+            # Some bindings suppress the outline on transparent foreground.
+            foreground = QColor(self.stroke_qcolor)
+            if self._outline_only_stroke:
+                foreground.setAlpha(1)
+            outline.setForeground(foreground)
+        else:
+            pen.setWidthF(bold_width)
+        for position, length, fmt in self._outline_fragments(doc):
+            if bold_width is None:
+                pen.setWidthF(pt2px(self._stroke_font_size(doc, fmt)) * stroke_width)
+            else:
+                pen.setBrush(fmt.foreground())
+            outline.setTextOutline(pen)
+            selection = QAbstractTextDocumentLayout.Selection()
+            cursor = QTextCursor(doc)
+            cursor.setPosition(position)
+            cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+            selection.cursor = cursor
+            selection.format = outline
+            selections.append(selection)
         context.selections = selections
         return context
 
@@ -1869,7 +2268,17 @@ class TextEffectRenderer:
             self.effective_text_effects().synthetic_bold.shape == 'ellipse'
             and math.isclose(x_ratio, y_ratio, abs_tol=1e-12)
         ):
-            context = self._synthetic_bold_uniform_context(x_ratio)
+            # Native selection cells clip wide outlines. Build their fragment
+            # ranges on the same document that will include the IME text.
+            clone = None
+            if not self._has_layout_distortion() and (
+                isinstance(self.layout, HorizontalTextDocumentLayout)
+                or (self.pre_editing and not self.export_render)
+            ):
+                clone = self._clone_outline_document()
+            context = self._stroke_paint_context(
+                clone, bold_width=self.layout.max_font_size(to_px=True) * x_ratio * 2.0
+            )
             if self.capturing_surface and any(
                 selection.format.textOutline().color().alpha() < 255
                 for selection in context.selections
@@ -1879,33 +2288,11 @@ class TextEffectRenderer:
                 painter.setCompositionMode(
                     QPainter.CompositionMode.CompositionMode_Source
                 )
-            if (
-                isinstance(self.layout, HorizontalTextDocumentLayout)
-                and not self._has_layout_distortion()
-            ):
-                # QTextLayout selections clip large outlines to the selection
-                # cell. A native clone carries the same formats without that
-                # clip, while leaving the editable document and undo untouched.
-                doc = self.document().clone()
-                doc.setUndoRedoEnabled(False)
-                doc.setDocumentMargin(self.layout.effectPadding())
-                cursor = QTextCursor(doc)
+            if clone is not None:
                 for selection in context.selections:
-                    cursor.setPosition(selection.cursor.selectionStart())
-                    cursor.setPosition(
-                        selection.cursor.selectionEnd(),
-                        QTextCursor.MoveMode.KeepAnchor,
-                    )
-                    cursor.mergeCharFormat(selection.format)
-                layout = HorizontalTextDocumentLayout(doc, self.fontformat)
-                layout.flow_profile = self.layout.flow_profile
-                layout._draw_offset = self.layout._draw_offset
-                layout.setMaxSize(
-                    self.layout.max_width, self.layout.max_height, False
-                )
-                doc.setDocumentLayout(layout)
-                layout.relayout_on_changed = False
-                doc.drawContents(painter)
+                    selection.cursor.mergeCharFormat(selection.format)
+                self._prepare_outline_layout(clone, stroke=False)
+                clone.drawContents(painter)
             else:
                 self._paint_live_layout(painter, context)
             return True
@@ -1914,12 +2301,23 @@ class TextEffectRenderer:
     def _draw_cached_synthetic_bold(self, painter: QPainter) -> bool:
         """Draw a tight cached glyph surface without rasterizing its text box."""
         ink_bounds = self.geometry_controller.layout_ink_bounds()
-        if ink_bounds.isEmpty():
-            ink_bounds = self._native_text_line_bounds()
+        # Vertical overflow bounds only track selected lines (for example
+        # Hangul and rotated glyphs). Upright neighbours still need a surface.
+        if ink_bounds.isEmpty() or (
+            isinstance(self.layout, VerticalTextDocumentLayout)
+            and not self._has_layout_distortion()
+        ):
+            ink_bounds = ink_bounds.united(self._native_text_line_bounds())
+        ink_bounds = ink_bounds.united(self.layout.annotation_ink_bounds())
         if ink_bounds.isEmpty():
             return False
         outset = self._synthetic_bold_outset() + EFFECT_RASTER_GUARD
         surface_rect = ink_bounds.adjusted(-outset, -outset, outset, outset)
+        # Match the full effect surface grid without allocating the whole box.
+        origin = self.logical_unpadded_rect().topLeft()
+        surface_rect = QRectF(
+            surface_rect.translated(-origin).toAlignedRect()
+        ).translated(origin)
         requested_scale = self._paint_device_scale(painter)
         plan = plan_effect_raster(
             surface_rect.width(),
@@ -1933,9 +2331,14 @@ class TextEffectRenderer:
             pixmap, _alpha = self._cached_effect_source(
                 surface_rect, plan.tier, needs_alpha=False
             )
-            self._draw_surface_pixmap(
-                painter, surface_rect, pixmap, plan.tier
-            )
+            painter.save()
+            try:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                self._draw_surface_pixmap(
+                    painter, surface_rect, pixmap, plan.tier
+                )
+            finally:
+                painter.restore()
         except EFFECT_RASTER_FAILURES as error:
             if self._raise_or_defer_export_effect_error(error):
                 return False
@@ -1951,67 +2354,25 @@ class TextEffectRenderer:
             layout = block.layout()
             layout_position = layout.position()
             for index in range(layout.lineCount()):
-                line_bounds = layout.lineAt(index).naturalTextRect()
-                line_bounds.translate(layout_position)
+                if isinstance(self.layout, VerticalTextDocumentLayout):
+                    placement = self.layout.vertical_line_placement(block, index)
+                    if placement is None:
+                        continue
+                    line, offset, orientation = placement
+                    line_bounds = orientation.mapRect(
+                        line.naturalTextRect().translated(offset)
+                    )
+                else:
+                    line_bounds = layout.lineAt(index).naturalTextRect()
+                    line_bounds.translate(layout_position)
                 bounds = (
                     line_bounds
                     if bounds.isEmpty()
                     else bounds.united(line_bounds)
                 )
             block = block.next()
-        if not bounds.isEmpty():
-            bounds.translate(self.logical_unpadded_rect().topLeft())
+        # The line positions already include the effect padding.
         return bounds
-
-    def _stroke_paint_context(self):
-        context = self._effect_paint_context()
-        doc = self.document()
-        selections = []
-        block = doc.firstBlock()
-        while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                char_format = fragment.charFormat()
-                point_size = char_format.fontPointSize()
-                if point_size <= 0:
-                    point_size = char_format.font().pointSizeF()
-                if point_size <= 0:
-                    point_size = doc.defaultFont().pointSizeF()
-
-                pen = QPen(
-                    self.stroke_qcolor,
-                    pt2px(point_size) * self._stroke_width(),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                    Qt.PenJoinStyle.RoundJoin,
-                )
-                effect_format = QTextCharFormat()
-                effect_format.setProperty(
-                    GLYPH_STROKE_FORMAT_PROPERTY, True
-                )
-                # The later normal fill restores glyph interiors. Keeping this
-                # pass opaque also avoids bindings that suppress textOutline
-                # when the selection foreground itself is transparent.
-                foreground = QColor(self.stroke_qcolor)
-                if self._outline_only_stroke:
-                    foreground.setAlpha(1)
-                effect_format.setForeground(foreground)
-                effect_format.setTextOutline(pen)
-
-                selection = QAbstractTextDocumentLayout.Selection()
-                selection.cursor = QTextCursor(doc)
-                selection.cursor.setPosition(fragment.position())
-                selection.cursor.setPosition(
-                    fragment.position() + fragment.length(),
-                    QTextCursor.MoveMode.KeepAnchor,
-                )
-                selection.format = effect_format
-                selections.append(selection)
-                it += 1
-            block = block.next()
-        context.selections = selections
-        return context
 
     def _stroke_outset(
         self,
@@ -2053,7 +2414,7 @@ class TextEffectRenderer:
         self,
         nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
     ) -> None:
-        """Keep fill and stroke on Qt's same native glyph raster path."""
+        """Align only stacks that require Qt's outline rasterizer."""
         if self.layout is None:
             self._native_stroke_alignment = False
             return
@@ -2062,7 +2423,14 @@ class TextEffectRenderer:
             if nodes is None
             else nodes
         )
-        enabled = bool(self._stroke_sources_for_nodes(retained))
+        strokes = self._stroke_sources_for_nodes(retained)
+        # A transparent outline switches the entire block to path rendering.
+        # A normal exterior must leave the original fill on its device grid,
+        # even alongside other blends or combined vertical text (TCY).
+        enabled = bool(strokes) and (
+            any(s.position == 'inside' for s in strokes)
+            or all(s.blend_mode != 'normal' for s in strokes)
+        )
         self._native_stroke_alignment = enabled
         changed = False
         alignment_format = None
@@ -2103,12 +2471,8 @@ class TextEffectRenderer:
             # content or geometry; rebuild once after all blocks are updated.
             self.layout.reLayout()
 
-    def _new_effect_pixmap(
-        self,
-        render_scale: float = 1.0,
-        surface_rect: QRectF = None,
-    ) -> QPixmap:
-        rect = self.boundingRect() if surface_rect is None else surface_rect
+    @staticmethod
+    def _effect_surface_size(rect: QRectF, render_scale: float) -> Tuple[int, int]:
         pixel_width = max(1, math.ceil(rect.width() * render_scale))
         pixel_height = max(1, math.ceil(rect.height() * render_scale))
         if (
@@ -2120,6 +2484,15 @@ class TextEffectRenderer:
             raise EffectRasterAllocationError(
                 f'effect surface {pixel_width}x{pixel_height} exceeds policy'
             )
+        return pixel_width, pixel_height
+
+    def _new_effect_pixmap(
+        self,
+        render_scale: float = 1.0,
+        surface_rect: QRectF = None,
+    ) -> QPixmap:
+        rect = self.boundingRect() if surface_rect is None else surface_rect
+        pixel_width, pixel_height = self._effect_surface_size(rect, render_scale)
         try:
             pixmap = QPixmap(pixel_width, pixel_height)
         except RASTER_BOUNDARY_FAILURES as error:
@@ -2218,59 +2591,31 @@ class TextEffectRenderer:
         else:
             painter.drawPixmap(destination.topLeft(), pixmap)
 
-    def _paint_cloned_document_stroke(self, painter: QPainter) -> None:
-        """Paint stroke through the BASE cloned-document path."""
+    def _clone_outline_document(self) -> QTextDocument:
+        """Copy the current text, including any uncommitted IME characters."""
         # Qt's native clone preserves UserProperty values and avoids a full
         # HTML serialization/parse cycle on every effect refresh.
         doc = self.document().clone()
         doc.setUndoRedoEnabled(False)
         doc.setDocumentMargin(self.layout.effectPadding())
-        cursor = QTextCursor(doc)
-        fragments: list[tuple[int, int, QTextCharFormat]] = []
-        block = doc.firstBlock()
-        while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                fragments.append((
-                    fragment.position(),
-                    fragment.length(),
-                    fragment.charFormat(),
-                ))
-                it += 1
-            block = block.next()
+        if self.pre_editing and not self.export_render:
+            # QTextDocument.clone() does not copy QTextLayout's transient text.
+            # Mirror it only in the disposable outline document so the suffix
+            # advances with the live face without creating an undo step.
+            block = self.item.textCursor().block()
+            native = block.layout()
+            text = native.preeditAreaText()
+            if text:
+                cursor = QTextCursor(doc)
+                cursor.setPosition(block.position() + native.preeditAreaPosition())
+                if ruby_values(cursor.charFormat())[0]:
+                    prepare_ruby_insertion(cursor, text)
+                cursor.insertText(text)
+        return doc
 
-        stroke_pen = QPen(
-            self.stroke_qcolor,
-            0,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        # Applying a format invalidates QTextBlock iterators. Snapshot every
-        # fragment before editing so native Qt never advances a stale iterator.
-        for position, length, char_format in fragments:
-            stroke_pen.setWidthF(
-                pt2px(char_format.fontPointSize())
-                * self._stroke_width()
-            )
-            cursor.setPosition(position)
-            cursor.setPosition(
-                position + length,
-                QTextCursor.MoveMode.KeepAnchor,
-            )
-            char_format.setTextOutline(stroke_pen)
-            if self._outline_only_stroke:
-                foreground = QColor(self.stroke_qcolor)
-                foreground.setAlpha(1)
-                char_format.setForeground(foreground)
-            # Path-painted glyph extensions consume this flag. Ruby and
-            # emphasis derive half-width native outlines in temporary docs.
-            char_format.setProperty(
-                GLYPH_DILATED_STROKE_FORMAT_PROPERTY, True
-            )
-            cursor.mergeCharFormat(char_format)
-
+    def _prepare_outline_layout(
+        self, doc: QTextDocument, *, stroke: bool,
+    ) -> Union[HorizontalTextDocumentLayout, VerticalTextDocumentLayout]:
         layout = (
             VerticalTextDocumentLayout(doc, self.fontformat)
             if self.fontformat.vertical
@@ -2278,13 +2623,88 @@ class TextEffectRenderer:
         )
         # Share the live profile's raster, including uncommitted anchor edits.
         layout.flow_profile = self.layout.flow_profile
-        layout._draw_offset = self.layout._draw_offset
-        layout._is_painting_stroke = True
+        # The clone shapes preedit as committed text. A fallback font can
+        # change the ascent of the next vertical cell, so the clone must
+        # compute its own offsets without clearing the live column list.
+        if not self.fontformat.vertical or (stroke and not self.pre_editing):
+            layout._draw_offset = self.layout._draw_offset
+        layout._is_painting_stroke = stroke
         layout.setMaxSize(self.layout.max_width, self.layout.max_height, False)
+        # Installing the layout starts shaping immediately. Match the live
+        # document's DPI on the first pass, including on non-screen devices.
+        layout.setPaintDevice(self.layout.paintDevice())
         doc.setDocumentLayout(layout)
         layout.relayout_on_changed = False
-        doc.drawContents(painter)
+        if (QT6 and layout.flow_profile is not None) or (
+            stroke and self.item.rotation() != 0.0
+        ):
+            # A rotated native draw or a Qt 6 bubble reflow can shift the
+            # next FreeType outline by 1/64 px. Settle all resolved fonts at
+            # the default origin before drawing, including fallback fonts.
+            fonts = set()
+            block = doc.firstBlock()
+            while block.isValid():
+                for run in block.layout().glyphRuns(0, block.length() - 1):
+                    fonts.add(run.rawFont())
+                block = block.next()
+            for font in fonts:
+                if font.isValid():
+                    space = font.glyphIndexesForString(' ')
+                    if space and space[0]:
+                        font.alphaMapForGlyph(space[0])
+        return layout
 
+    def _paint_cloned_document_stroke(
+        self, painter: QPainter, *, incremental: bool = False,
+        previous: Optional[OutlineSignature] = None,
+    ) -> tuple[Optional[OutlineSignature], Optional[QRect]]:
+        """Shape the disposable document once, even if a path probe falls back.
+
+        >>> callable(TextEffectRenderer._paint_cloned_document_stroke)
+        True
+        """
+        doc = self._clone_outline_document()
+        cursor = QTextCursor(doc)
+        width = self._stroke_width()
+        stroke_pen = QPen(
+            self.stroke_qcolor,
+            0,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        foreground = QColor(self.stroke_qcolor)
+        foreground.setAlpha(1)
+        # Format changes invalidate native fragment iterators. Snapshot first.
+        for position, length, char_format in list(self._outline_fragments(doc)):
+            if incremental and emphasis_values(char_format)[0] != 'none':
+                # Emphasis marks can emit primitives other than paths.
+                incremental = False
+            stroke_pen.setWidthF(pt2px(self._stroke_font_size(doc, char_format)) * width)
+            cursor.setPosition(position)
+            cursor.setPosition(
+                position + length,
+                QTextCursor.MoveMode.KeepAnchor,
+            )
+            char_format.setTextOutline(stroke_pen)
+            if self._outline_only_stroke:
+                char_format.setForeground(foreground)
+            # Vertical layout marks only TCY runs for dilation, keeping the
+            # fractional pen width on neighboring glyphs.
+            if not self.fontformat.vertical:
+                char_format.setProperty(GLYPH_DILATED_STROKE_FORMAT_PROPERTY, True)
+            cursor.mergeCharFormat(char_format)
+
+        layout = self._prepare_outline_layout(doc, stroke=True)
+        # The strip rasterizer needs a real device. Check the final wrapped
+        # lines, including any preedit text inserted into this clone.
+        if incremental and not (
+            isinstance(layout, HorizontalTextDocumentLayout) and layout.long_line_blocks
+        ):
+            result = draw_edit_outline(painter, doc.drawContents, previous)
+        else:
+            doc.drawContents(painter)
+            result = None, None
         if isinstance(self.layout, HorizontalTextDocumentLayout):
             live = self.document().firstBlock()
             copied = doc.firstBlock()
@@ -2300,6 +2720,7 @@ class TextEffectRenderer:
                     break
                 live = live.next()
                 copied = copied.next()
+        return result
 
     def _paint_vertical_stroke(
         self,
@@ -2309,7 +2730,6 @@ class TextEffectRenderer:
     ):
         """Stroke vertical glyphs per rich-text fragment on every binding."""
         stroke_alpha = None
-        rgba = None
         stroke_context = self._stroke_paint_context()
         selections_by_radius = {}
         for selection in stroke_context.selections:
@@ -2359,12 +2779,20 @@ class TextEffectRenderer:
             else:
                 np.maximum(stroke_alpha, alpha, out=stroke_alpha)
 
-        if stroke_alpha is None or rgba is None:
+        if stroke_alpha is None:
             return
-        stroke = np.empty_like(rgba)
-        stroke[..., 0] = self.stroke_qcolor.red()
-        stroke[..., 1] = self.stroke_qcolor.green()
-        stroke[..., 2] = self.stroke_qcolor.blue()
+        self._draw_vertical_stroke_mask(painter, rect, render_scale, stroke_alpha)
+        # Half-font annotations own native outlines, not the base mask's
+        # full-font morphology radius.
+        self.geometry_controller.draw_layout_annotations(
+            painter, stroke_context
+        )
+
+    def _draw_vertical_stroke_mask(
+        self, painter: QPainter, rect: QRectF, render_scale: float, stroke_alpha: np.ndarray,
+    ) -> None:
+        stroke = np.empty((*stroke_alpha.shape, 4), dtype=np.uint8)
+        stroke[..., :3] = self.stroke_qcolor.getRgb()[:3]
         stroke[..., 3] = stroke_alpha
         try:
             stroke_pixmap = ndarray2pixmap(stroke)
@@ -2381,11 +2809,25 @@ class TextEffectRenderer:
         self._draw_surface_pixmap(
             painter, rect, stroke_pixmap, render_scale
         )
-        # Half-font annotations own native outlines, not the base mask's
-        # full-font morphology radius.
-        self.geometry_controller.draw_layout_annotations(
-            painter, stroke_context
+
+    def _uses_vertical_bitmap(self) -> bool:
+        # Qt 5 can draw a hinted bitmap for a fallback glyph whose vector
+        # outline differs in both placement and shape. Keep the native ink.
+        return (
+            not QT6 and isinstance(self.layout, VerticalTextDocumentLayout)
+            and not self._has_layout_distortion()
+            and self.layout.annotation_ink_bounds().isEmpty()
         )
+
+    def _bitmap_stroke_radius(self, render_scale: float) -> Optional[float]:
+        # Low-resolution previews need the continuous outline. One extra
+        # mask pixel there can move the edge by several display pixels.
+        if render_scale < 1.0 or not self._uses_vertical_bitmap():
+            return None
+        stroke = self._current_stroke()
+        if stroke is None or stroke.position != 'outside' or self.item.isMultiFontSize():
+            return None
+        return self.layout.max_font_size(to_px=True) * stroke.width * render_scale / 2
 
     def paint_stroke(
         self,
@@ -2393,6 +2835,23 @@ class TextEffectRenderer:
         render_scale: float = 1.0,
         surface_rect: Optional[QRectF] = None,
     ) -> None:
+        radius = self._bitmap_stroke_radius(render_scale)
+        if radius is not None:
+            rect = self.boundingRect() if surface_rect is None else surface_rect
+            if self.has_synthetic_bold():
+                # Stroke coverage receives the bold expansion after this pass.
+                alpha = self._pixmap_alpha(self._capture_plain_effect_source(rect, render_scale))
+            else:
+                _, alpha = self._cached_effect_source(rect, render_scale, needs_alpha=True)
+            lower = math.floor(radius)
+            stroke_alpha = dilate_alpha_disc(alpha, lower)
+            if radius > lower:
+                fraction = radius - lower
+                stroke_alpha = cv2.addWeighted(
+                    stroke_alpha, 1 - fraction, dilate_alpha_disc(alpha, lower + 1), fraction, 0,
+                )
+            self._draw_vertical_stroke_mask(painter, rect, render_scale, stroke_alpha)
+            return
         if self._text_transform_is_neutral():
             self._paint_cloned_document_stroke(painter)
             return
@@ -2675,34 +3134,14 @@ class TextEffectRenderer:
             else nodes
         )
         strokes = self._retained_strokes(retained)
-        exterior = self._retained_phase_effects('exterior', retained)
-        interior = self._retained_phase_effects('interior', retained)
-        images = any(
-            isinstance(effect, ImageEffect)
-            for _index, effect in retained
+        # Only a stack of vector-compatible Strokes can bypass composition.
+        # All other retained nodes already represent visible surface layers.
+        composite = (
+            len(strokes) != len(retained)
+            or not self._all_strokes_vector_compatible(strokes)
+            or self._face_requires_surface()
         )
-        filters = any(
-            isinstance(effect, FilterEffect)
-            for _index, effect in retained
-        )
-        return (
-            bool(strokes),
-            bool(exterior)
-            or bool(interior)
-            or self._mask_requires_surface()
-            or (
-                not self._hollow_enabled()
-                and bool(self._active_text_fills())
-            )
-            or images
-            or filters
-            or any(
-                stroke.position != 'center'
-                or stroke.blend_mode != 'normal'
-                or isinstance(stroke.paint, LinearGradientPaint)
-                for stroke in strokes
-            ),
-        )
+        return bool(strokes), composite
 
     def _effect_tile_overlap(
         self,
@@ -2845,6 +3284,8 @@ class TextEffectRenderer:
                 continue
             try:
                 runtime = get_filter_registry().resolve(effect)
+                if runtime.is_identity():
+                    continue
                 raw_halo = runtime.tile_halo(runtime.params, render_scale)
                 if (
                     isinstance(raw_halo, bool)
@@ -2869,16 +3310,8 @@ class TextEffectRenderer:
         source: QPixmap,
         surface_rect: QRectF,
         render_scale: float,
-        skipped_filters: frozenset[int],
-        filter_plan: Optional[_FilterExecutionPlan] = None,
+        plan: _FilterExecutionPlan,
     ) -> QPixmap:
-        plan = (
-            self._filter_execution_plan(render_scale, skipped_filters)
-            if filter_plan is None
-            else filter_plan
-        )
-        if not plan:
-            return source
         try:
             rgba = pixmap2ndarray(source, keep_alpha=True)
         except RASTER_BOUNDARY_FAILURES as error:
@@ -2970,8 +3403,11 @@ class TextEffectRenderer:
         image_rasters: Optional[
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
+        native: Optional[bool] = None,
     ) -> QPixmap:
         """Render or reuse the ordered stack, then apply the final block mask.
+
+        With native=None, return a complete surface without changing cached face ownership.
 
         >>> hasattr(TextEffectRenderer, '_render_effect_surface')
         True
@@ -2991,6 +3427,7 @@ class TextEffectRenderer:
                     filter_plan=filter_plan,
                     nodes=nodes,
                     image_rasters=image_rasters,
+                    split=True,
                 )
             if not self._native_stroke_metrics_changed or attempt:
                 state.pre_mask_cache[pre_mask_key] = target_map
@@ -3007,7 +3444,16 @@ class TextEffectRenderer:
                 self.repainting = was_repainting
 
         alpha_mask = self._active_text_alpha_mask()
-        if alpha_mask is None:
+        separate = isinstance(target_map, _ExteriorLayer)
+        if separate:
+            target_map = target_map.exterior
+        # A cached unmasked outline can serve opacity and mask previews too.
+        # A nonopaque painter must apply opacity once to the whole group.
+        if native is not None:
+            state.native_face = (
+                native if separate and alpha_mask is None else None
+            )
+        if alpha_mask is None and (not separate or native):
             return target_map
 
         masked_map = self._new_effect_pixmap(render_scale, surface_rect)
@@ -3025,6 +3471,11 @@ class TextEffectRenderer:
             self._draw_surface_pixmap(
                 painter, local_rect, target_map, render_scale
             )
+            if separate:
+                face = self._render_effect_base(surface_rect, render_scale)
+                self._draw_surface_pixmap(painter, local_rect, face, render_scale)
+            if alpha_mask is None:
+                return masked_map
             painter.translate(-surface_rect.topLeft())
             self._apply_text_alpha_mask(
                 painter,
@@ -3048,6 +3499,24 @@ class TextEffectRenderer:
                 ) from error
         return masked_map
 
+    @staticmethod
+    def _without_empty_images(
+        nodes: Tuple[Tuple[int, TextEffect], ...],
+        rasters: Dict[RasterAssetRef, Optional[np.ndarray]],
+    ) -> Tuple[Tuple[int, TextEffect], ...]:
+        # Check whole assets once per rebuild. A fully transparent image
+        # must not change glyph rendering on any tile.
+        if not rasters:
+            return nodes
+        empty = {
+            asset for asset, pixels in rasters.items()
+            if pixels is not None and not pixels[..., 3].any()
+        }
+        return tuple(
+            node for node in nodes
+            if not isinstance(node[1], ImageEffect) or node[1].asset not in empty
+        ) if empty else nodes
+
     def _render_pre_mask_effect_surface(
         self,
         surface_rect: QRectF,
@@ -3059,7 +3528,8 @@ class TextEffectRenderer:
         image_rasters: Optional[
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
-    ) -> QPixmap:
+        split: bool = False,
+    ) -> Union[QPixmap, _ExteriorLayer]:
         """Compose ordered generated-layer batches and Filter chains.
 
         >>> hasattr(TextEffectRenderer, '_render_pre_mask_effect_surface')
@@ -3070,21 +3540,27 @@ class TextEffectRenderer:
             nodes = self._ordered_surface_nodes(
                 image_rasters=image_rasters,
             )
-        first_filter = next(
-            (
-                position
-                for position, (_index, effect) in enumerate(nodes)
-                if isinstance(effect, FilterEffect)
-            ),
-            None,
-        )
-        if first_filter is None:
+        # An inactive filter cannot split an exterior group. Resolve the plan
+        # before choosing the cache boundary and reuse the tile planner's work.
+        if filter_plan is None:
+            nodes = self._without_empty_images(nodes, image_rasters)
+            included = self._retained_filter_indices(nodes)
+            filter_plan = (
+                self._filter_execution_plan(render_scale, skipped_filters, included)
+                if included else ()
+            )
+            skipped_filters = included.difference(entry[0] for entry in filter_plan)
+        if skipped_filters:
+            nodes = tuple(node for node in nodes if node[0] not in skipped_filters)
+        if not filter_plan:
             return self._render_pre_filter_effect_surface(
                 surface_rect,
                 render_scale,
                 nodes=nodes,
                 image_rasters=image_rasters,
+                split=split,
             )
+        first_filter = nodes.index(filter_plan[0][:2])
         state = self._raster_state()
         key = self._pre_filter_cache_key(
             surface_rect, render_scale, nodes
@@ -3094,7 +3570,7 @@ class TextEffectRenderer:
             upstream = self._render_pre_filter_effect_surface(
                 surface_rect,
                 render_scale,
-                nodes=nodes,
+                nodes=nodes[:first_filter],
                 image_rasters=image_rasters,
             )
             state.pre_filter_cache[key] = upstream
@@ -3105,7 +3581,7 @@ class TextEffectRenderer:
             nodes[first_filter:],
             surface_rect,
             render_scale,
-            skipped_filters=skipped_filters,
+            face_only=first_filter == 0,
             filter_plan=filter_plan,
             image_rasters=image_rasters,
         )
@@ -3115,104 +3591,60 @@ class TextEffectRenderer:
         surface_rect: QRectF,
         render_scale: float,
         *,
-        nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
-        image_rasters: Optional[
-            Dict[RasterAssetRef, Optional[np.ndarray]]
-        ] = None,
-    ) -> QPixmap:
-        """Render the fixed base and layers below the bottom active Filter.
-
-        >>> hasattr(TextEffectRenderer, '_render_pre_filter_effect_surface')
-        True
-        """
-        if nodes is None:
-            image_rasters = {} if image_rasters is None else image_rasters
-            nodes = self._ordered_surface_nodes(
-                image_rasters=image_rasters,
-            )
-        first_filter = next(
-            (
-                position
-                for position, (_index, effect) in enumerate(nodes)
-                if isinstance(effect, FilterEffect)
-            ),
-            len(nodes),
+        nodes: Tuple[Tuple[int, TextEffect], ...],
+        image_rasters: Dict[RasterAssetRef, Optional[np.ndarray]],
+        split: bool = False,
+    ) -> Union[QPixmap, _ExteriorLayer]:
+        """Render the fixed base and layers below the bottom active Filter."""
+        # Apply Image cards to both the fill and the exterior before clipping.
+        # This keeps the image visible through transparent gradient stops
+        # without attenuating the glyph edge under an unrelated Stroke.
+        fill_images = (
+            any(isinstance(effect, ImageEffect) for _, effect in nodes)
+            and not self._hollow_enabled() and bool(self._active_text_fills())
+            and self._can_group_exteriors(nodes, allow_inner=True, allow_images=True)
         )
-        target = self._render_effect_base(surface_rect, render_scale)
-        return self._composite_generated_layer_batch(
+        # A throwaway untransformed face can change Qt 5's first projected
+        # glyph raster. Defer the face until a mask or opacity needs it.
+        separate = split and self._can_separate_face(nodes)
+        target = None if separate else self._render_effect_base(
+            surface_rect, render_scale, clip_fill=not fill_images
+        )
+        result = self._composite_generated_layer_batch(
             target,
-            nodes[:first_filter],
+            nodes,
             surface_rect,
             render_scale,
             _source_is_fresh_base=True,
             image_rasters=image_rasters,
+            fill_images=fill_images,
         )
+        return _ExteriorLayer(result) if separate else result
 
     def _render_effect_base(
         self,
         surface_rect: QRectF,
         render_scale: float,
+        *,
+        clip_fill: bool = True,
     ) -> QPixmap:
         """Render the structural canonical Text Fill base.
 
         >>> hasattr(TextEffectRenderer, '_render_effect_base')
         True
         """
-        target = self._new_effect_pixmap(render_scale, surface_rect)
-        hollow = self._hollow_enabled()
-        canonical = None
-        if not hollow:
-            canonical, _canonical_alpha = self._cached_effect_source(
-                surface_rect, render_scale, needs_alpha=False
-            )
-
-        painter = QPainter(target)
-        if not painter.isActive():
-            raise EffectRasterAllocationError(
-                'unable to begin effect base painter'
-            )
-        previous_capture = self.capturing_surface
-        previous_raster_error = self.surface_raster_error
-        self.capturing_surface = True
-        self.surface_raster_error = None
-        try:
-            painter.setRenderHints(_VECTOR_EFFECT_RENDER_HINTS)
-            self._prepare_effect_surface_painter(painter, render_scale)
-            painter.translate(-surface_rect.topLeft())
-            if canonical is not None:
-                text_fill_group = self._text_fill_group_pixmap(
-                    canonical,
-                    surface_rect,
-                    render_scale,
-                    self._active_text_fills(),
-                )
-                self._draw_surface_pixmap(
-                    painter,
-                    surface_rect,
-                    canonical if text_fill_group is None else text_fill_group,
-                    render_scale,
-                )
-            if self.surface_raster_error is not None:
-                raise self.surface_raster_error
-        except RASTER_BOUNDARY_FAILURES as error:
-            if isinstance(error, EffectRasterAllocationError):
-                raise
-            raise EffectRasterAllocationError(
-                'unable to render effect base surface'
-            ) from error
-        finally:
-            end_error = None
-            try:
-                painter.end()
-            except RASTER_BOUNDARY_FAILURES as error:
-                end_error = error
-            self.capturing_surface = previous_capture
-            self.surface_raster_error = previous_raster_error
-            if end_error is not None:
-                raise EffectRasterAllocationError(
-                    'unable to finish effect base painter'
-                ) from end_error
-        return target
+        if self._hollow_enabled():
+            return self._new_effect_pixmap(render_scale, surface_rect)
+        canonical, _ = self._cached_effect_source(
+            surface_rect, render_scale, needs_alpha=False
+        )
+        group = self._text_fill_group_pixmap(
+            canonical, surface_rect, render_scale, self._active_text_fills(),
+            clip_fill=clip_fill,
+        )
+        # QPixmap detaches on write. Keep the cached glyphs immutable without
+        # drawing a full-size copy when the face will be painted over a group.
+        return QPixmap(canonical) if group is None else group
 
     def _compose_ordered_surface_nodes(
         self,
@@ -3221,8 +3653,8 @@ class TextEffectRenderer:
         surface_rect: QRectF,
         render_scale: float,
         *,
-        skipped_filters: frozenset[int],
-        filter_plan: Optional[_FilterExecutionPlan],
+        face_only: bool,
+        filter_plan: _FilterExecutionPlan,
         image_rasters: Optional[
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
@@ -3232,19 +3664,7 @@ class TextEffectRenderer:
         >>> hasattr(TextEffectRenderer, '_compose_ordered_surface_nodes')
         True
         """
-        included_filters = frozenset(
-            index
-            for index, effect in nodes
-            if isinstance(effect, FilterEffect)
-        )
-        plan = (
-            self._filter_execution_plan(
-                render_scale, skipped_filters, included_filters
-            )
-            if filter_plan is None
-            else filter_plan
-        )
-        plan_by_index = {entry[0]: entry for entry in plan}
+        plan_by_index = {entry[0]: entry for entry in filter_plan}
         target = source
         position = 0
         while position < len(nodes):
@@ -3260,13 +3680,17 @@ class TextEffectRenderer:
                 segment_plan = tuple(
                     plan_by_index[index]
                     for index, _effect in segment
-                    if index in plan_by_index
+                )
+                # A filter that only changes or erodes the face leaves no
+                # exterior paint for the next outline to cover.
+                face_only = face_only and not any(
+                    getattr(runtime.spec, 'expands_alpha', False)
+                    for _, _, runtime, _ in segment_plan
                 )
                 target = self._apply_filter_chain(
                     target,
                     surface_rect,
                     render_scale,
-                    skipped_filters,
                     segment_plan,
                 )
             else:
@@ -3275,45 +3699,118 @@ class TextEffectRenderer:
                     segment,
                     surface_rect,
                     render_scale,
+                    face_only=face_only,
                     image_rasters=image_rasters,
                 )
+                face_only = False
             position = end
         return target
 
+    def _can_separate_face(self, nodes: Tuple[Tuple[int, TextEffect], ...]) -> bool:
+        """An unchanged face can paint last when all outer layers can group."""
+        return (
+            not self._native_stroke_alignment
+            and self._can_group_exteriors(nodes)
+            and not self.geometry_controller.uses_surface_warp()
+            and not self._hollow_enabled()
+            and not self._active_text_fills()
+            and not self.has_synthetic_bold()
+        )
+
+    @staticmethod
+    def _can_group_exteriors(
+        nodes: Tuple[Tuple[int, TextEffect], ...],
+        *,
+        allow_inner: bool = False,
+        original_face: bool = False,
+        allow_images: bool = False,
+    ) -> bool:
+        # An outer blend operates on the underlying exterior paint. Its
+        # presence must not flatten a normal Stroke onto the glyph edge.
+        outline = any(
+            isinstance(effect, StrokeEffect) and effect.position != 'inside'
+            and effect.blend_mode == 'normal' for _, effect in nodes
+        )
+        for _index, effect in nodes:
+            phase = effect_phase(effect)
+            if phase == 'image' and (original_face or allow_images) and outline:
+                continue
+            if phase == 'interior' and allow_inner:
+                if original_face or effect.blend_mode == 'normal':
+                    continue
+            if (
+                allow_inner and original_face and outline
+                and isinstance(effect, StrokeEffect)
+                and effect.position == 'inside' and effect.blend_mode == 'normal'
+            ):
+                continue
+            if phase != 'exterior' and not (
+                isinstance(effect, StrokeEffect) and effect.position != 'inside'
+            ):
+                return False
+            if effect.blend_mode != 'normal' and not outline:
+                return False
+        return True
+
     def _composite_generated_layer_batch(
         self,
-        source: QPixmap,
+        source: Optional[QPixmap],
         nodes: Tuple[Tuple[int, TextEffect], ...],
         surface_rect: QRectF,
         render_scale: float,
         *,
         _source_is_fresh_base: bool = False,
+        face_only: bool = False,
+        fill_images: bool = False,
         image_rasters: Optional[
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
     ) -> QPixmap:
-        """Source-over one contiguous canonical generated-layer batch.
+        """Composite a contiguous generated-layer batch in card order.
 
         >>> hasattr(TextEffectRenderer, '_composite_generated_layer_batch')
         True
         """
         if not nodes:
+            if source is None:
+                return self._new_effect_pixmap(render_scale, surface_rect)
             return source
-        generated_nodes = tuple(
-            (index, effect)
-            for index, effect in nodes
-            if isinstance(effect, (StrokeEffect, ShadowEffect, GlowEffect))
+        hollow = self._hollow_enabled()
+        # Non-projected text needs the native glyphs resolved before Qt
+        # draws its first outline, including runs with inherited font sizes.
+        need_face = (
+            not self._direct_layout() if source is None
+            else any(not isinstance(effect, ImageEffect) for _, effect in nodes)
         )
-        needs_canonical_alpha = bool(generated_nodes)
-        if generated_nodes:
+        needs_alpha = any(
+            isinstance(effect, (ShadowEffect, GlowEffect))
+            or (isinstance(effect, StrokeEffect) and (
+                effect.position == 'inside' or (hollow and effect.position == 'outside')
+            ))
+            for _index, effect in nodes
+        )
+        if need_face or needs_alpha:
             canonical, canonical_alpha = self._cached_effect_source(
-                surface_rect,
-                render_scale,
-                needs_alpha=needs_canonical_alpha,
+                surface_rect, render_scale, needs_alpha=needs_alpha
             )
         else:
-            canonical = None
-            canonical_alpha = None
+            canonical = canonical_alpha = None
+        # Apply coverage once to the entire exterior. Clipping each layer
+        # before painting it over the face attenuates antialiased edges twice.
+        original_face = (
+            source is not None and canonical is not None
+            and source.cacheKey() == canonical.cacheKey()
+        )
+        # An unavailable Texture may have fallen back to the original face.
+        fill_images = fill_images and not original_face
+        exterior_group = source is None or fill_images or (
+            (_source_is_fresh_base or face_only)
+            and not hollow and self._can_group_exteriors(
+                nodes, allow_inner=True, original_face=original_face
+            )
+            and any(effect_phase(e) != 'interior' for _, e in nodes)
+        )
+        interior: Optional[QPixmap] = None
         positioned_stroke_bands: Dict[StrokeEffect, QPixmap] = {}
         try:
             exterior_alphas = (
@@ -3335,9 +3832,20 @@ class TextEffectRenderer:
                 'unable to render ordered Stroke source silhouette'
             ) from error
 
-        # The prefix owner just allocated this base and no cache observes it
-        # yet. Upper batches may receive cached/filter output and must detach.
-        target = source if _source_is_fresh_base else QPixmap(source)
+        erase = QPainter.CompositionMode.CompositionMode_DestinationOut
+
+        def draw(
+            destination: QPainter, layer: QPixmap,
+            mode: QPainter.CompositionMode = _BLEND_COMPOSITION_MODES['normal'],
+        ) -> None:
+            destination.setCompositionMode(mode)
+            self._draw_surface_pixmap(destination, surface_rect, layer, render_scale)
+
+        if exterior_group:
+            target = self._new_effect_pixmap(render_scale, surface_rect)
+        else:
+            # A filter prefix can be shared with another preview. Never mutate it.
+            target = source if _source_is_fresh_base else QPixmap(source)
         painter: Optional[QPainter] = None
         previous_capture = self.capturing_surface
         previous_raster_error = self.surface_raster_error
@@ -3351,16 +3859,24 @@ class TextEffectRenderer:
                 if isinstance(effect, ImageEffect):
                     rgba = self._image_raster(effect, image_rasters)
                     if rgba is not None:
+                        # A foreground image updates the face and underlay together.
+                        if (
+                            exterior_group and original_face
+                            and effect.mode == 'foreground' and interior is None
+                        ):
+                            interior = QPixmap(source)
                         self._paint_image_effect(
                             painter,
                             effect,
                             rgba,
                             surface_rect,
                             render_scale,
+                            face=interior,
+                            fill=source if fill_images else None,
                         )
                     continue
                 if isinstance(effect, StrokeEffect):
-                    assert canonical is not None
+                    inner_layer = effect.position == 'inside'
                     layer = self._stroke_layer_pixmap(
                         effect,
                         surface_rect,
@@ -3368,21 +3884,44 @@ class TextEffectRenderer:
                         canonical_alpha,
                         positioned_stroke_bands,
                     )
+                    if not exterior_group and not hollow and not inner_layer:
+                        # Clip a copy when the current stack requires a separate band.
+                        layer = QPixmap(layer)
+                        with self._begin_effect_layer_painter(
+                            layer, surface_rect, render_scale
+                        ) as clip:
+                            assert canonical is not None
+                            draw(clip, canonical, erase)
                 else:
                     assert canonical is not None
-                    source_alpha = (
-                        exterior_alphas[index]
-                        if effect_phase(effect) == 'exterior'
-                        else canonical_alpha
-                    )
+                    inner_layer = effect_phase(effect) == 'interior'
+                    source_alpha = canonical_alpha if inner_layer else exterior_alphas[index]
                     assert source_alpha is not None
                     layer = self._generated_effect_pixmap(
                         source_alpha,
                         effect,
                         surface_rect,
                         render_scale,
-                        canonical_alpha,
+                        None if exterior_group else canonical_alpha,
                     )
+                if exterior_group and inner_layer:
+                    # Inner effects belong to the face. Keep their card
+                    # order without clipping an outer Stroke over them.
+                    if interior is None:
+                        if not original_face:
+                            interior = layer
+                            continue
+                        interior = QPixmap(source)
+                    if effect.blend_mode in CUSTOM_BLEND_MODES:
+                        interior = self._custom_blend_surface_pixmaps(
+                            interior, layer, effect.blend_mode, render_scale
+                        )
+                    else:
+                        with self._begin_effect_layer_painter(
+                            interior, surface_rect, render_scale
+                        ) as inner:
+                            draw(inner, layer, _BLEND_COMPOSITION_MODES[effect.blend_mode])
+                    continue
                 if effect.blend_mode in CUSTOM_BLEND_MODES:
                     painter.end()
                     target = self._custom_blend_surface_pixmaps(
@@ -3392,12 +3931,26 @@ class TextEffectRenderer:
                         target, surface_rect, render_scale
                     )
                 else:
-                    painter.setCompositionMode(
-                        _BLEND_COMPOSITION_MODES[effect.blend_mode]
-                    )
-                    self._draw_surface_pixmap(
-                        painter, surface_rect, layer, render_scale
-                    )
+                    draw(painter, layer, _BLEND_COMPOSITION_MODES[effect.blend_mode])
+            if exterior_group and source is not None:
+                if original_face:
+                    draw(painter, interior if interior is not None else source)
+                else:
+                    # Fills and erosion may reduce face alpha. Reserve the
+                    # entire canonical silhouette before adding the new face.
+                    assert canonical is not None
+                    if fill_images:
+                        with self._begin_effect_layer_painter(
+                            source, surface_rect, render_scale
+                        ) as fill:
+                            draw(
+                                fill, canonical,
+                                QPainter.CompositionMode.CompositionMode_DestinationIn,
+                            )
+                    draw(painter, canonical, erase)
+                    draw(painter, source, QPainter.CompositionMode.CompositionMode_Plus)
+                    if interior is not None:
+                        draw(painter, interior)
             if self.surface_raster_error is not None:
                 raise self.surface_raster_error
         except RASTER_BOUNDARY_FAILURES as error:
@@ -3434,21 +3987,13 @@ class TextEffectRenderer:
         >>> hasattr(TextEffectRenderer, '_stroke_layer_pixmap')
         True
         """
-        previous = self._render_stroke
-        self._render_stroke = stroke
-        try:
-            band = positioned_stroke_bands.get(stroke)
-            if band is None:
-                band = self._positioned_stroke_band(
-                    surface_rect,
-                    render_scale,
-                    stroke,
-                    canonical_alpha,
-                )
-                positioned_stroke_bands[stroke] = band
-            return band
-        finally:
-            self._render_stroke = previous
+        band = positioned_stroke_bands.get(stroke)
+        if band is None:
+            band = self._positioned_stroke_band(
+                surface_rect, render_scale, stroke, canonical_alpha
+            )
+            positioned_stroke_bands[stroke] = band
+        return band
 
     def _apply_text_alpha_mask(
         self,
@@ -3512,6 +4057,17 @@ class TextEffectRenderer:
         """
         return source_key, float(stroke.width), stroke.position
 
+    @staticmethod
+    def _outline_alpha(layer: QPixmap) -> np.ndarray:
+        rgba = pixmap2ndarray(layer, keep_alpha=True)
+        if rgba is None:
+            raise EffectRasterAllocationError('unable to access positioned Stroke pixels')
+        # Alpha 1 keeps Qt from suppressing textOutline. It is a capture
+        # sentinel, not visible foreground in the persistent band.
+        alpha = rgba[..., 3]
+        alpha[alpha <= 1] = 0
+        return alpha
+
     def _positioned_stroke_coverage(
         self,
         surface_rect: QRectF,
@@ -3524,76 +4080,93 @@ class TextEffectRenderer:
         >>> hasattr(TextEffectRenderer, '_positioned_stroke_coverage')
         True
         """
-        state = self._raster_state()
+        cache = self._raster_state().positioned_stroke_coverage_cache
         key = self._positioned_stroke_coverage_cache_key(
             self._effect_source_cache_key(surface_rect, render_scale),
             stroke,
         )
-        cached = state.positioned_stroke_coverage_cache.get(key)
+        cached = cache.get(key)
         if cached is not None:
-            return cached
+            return cached.alpha
 
+        editing = self.item.isEditing() and not self.export_render
+        # Keep the first two widths of this surface. Cycling a third width
+        # through both slots would evict every reusable mask on the next edit.
+        retain = not editing or len(cache) < 2 or any(
+            source != key[0] for source, _, _ in cache
+        )
         previous = self._render_stroke
         previous_outline_only = self._outline_only_stroke
         self._render_stroke = stroke
         self._outline_only_stroke = True
         try:
             layer = self._new_effect_pixmap(render_scale, surface_rect)
-            layer_painter = QPainter(layer)
-            if not layer_painter.isActive():
-                raise EffectRasterAllocationError(
-                    'unable to begin positioned Stroke painter'
-                )
-            try:
-                layer_painter.setRenderHints(_VECTOR_EFFECT_RENDER_HINTS)
-                self._prepare_effect_surface_painter(
-                    layer_painter, render_scale
-                )
-                layer_painter.translate(-surface_rect.topLeft())
-                layer_painter.save()
-                try:
-                    self.paint_stroke(
-                        layer_painter, render_scale, surface_rect
+            prior = None
+            outline = dirty = None
+            with self._begin_effect_layer_painter(
+                layer, surface_rect, render_scale
+            ) as painter:
+                # Short runs are cheaper to draw than to record and compare.
+                # Inside clipping and synthetic bold also depend on other ink.
+                if (
+                    editing and retain
+                    and stroke.position == 'outside'
+                    and not self._uses_vertical_bitmap()
+                    and not self._has_layout_distortion()
+                    and not self.has_synthetic_bold()
+                    and self.document().characterCount() >= 10
+                    and not any(self.layout._ruby_metrics)
+                    and not (
+                        isinstance(self.layout, VerticalTextDocumentLayout)
+                        and any(self.layout.text_combine_ranges)
                     )
-                finally:
-                    layer_painter.restore()
-            finally:
-                layer_painter.end()
+                ):
+                    # Different widths can share a surface, but their pen
+                    # paths never match. The source key ends in raster scale.
+                    prior = next((
+                        entry for (source, width, position), entry in reversed(cache.items())
+                        if width == stroke.width and position == stroke.position
+                        and source[-1] == render_scale and entry.outline is not None
+                        and entry.alpha.shape == (layer.height(), layer.width())
+                    ), None)
+                    outline, dirty = self._paint_cloned_document_stroke(
+                        painter, incremental=True,
+                        previous=prior.outline if prior is not None else None,
+                    )
+                else:
+                    self.paint_stroke(painter, render_scale, surface_rect)
 
-            rgba = pixmap2ndarray(layer, keep_alpha=True)
-            if rgba is None:
-                raise EffectRasterAllocationError(
-                    'unable to access positioned Stroke pixels'
+            if dirty is None or prior is None:
+                alpha = self._outline_alpha(layer)
+            elif dirty.isEmpty():
+                alpha = prior.alpha
+            else:
+                # The old mask may still be used by a preview. Include the
+                # previous outline's bounds so a shrinking glyph leaves no tail.
+                alpha = prior.alpha.copy()
+                x, y, width, height = dirty.getRect()
+                alpha[y:y + height, x:x + width] = self._outline_alpha(
+                    layer.copy(dirty)
                 )
-            # Alpha 1 keeps Qt from suppressing textOutline. It is a capture
-            # sentinel, not visible foreground in the persistent band.
-            alpha = rgba[..., 3]
-            alpha[alpha <= 1] = 0
             # Stroke geometry is already rasterized. Expanding its coverage
             # here replaces the quadratic grid of translated pixmap draws.
             alpha = self._dilate_synthetic_bold_alpha(alpha, render_scale)
-            if stroke.position != 'center':
+            if stroke.position == 'inside':
                 if canonical_alpha is None:
                     raise EffectRasterAllocationError(
                         'positioned Stroke requires canonical glyph alpha'
                     )
-                coverage = (
-                    canonical_alpha
-                    if stroke.position == 'inside'
-                    else 255 - canonical_alpha
-                )
                 product = alpha.astype(np.uint16)
-                product *= coverage.astype(np.uint16)
+                product *= canonical_alpha
                 product += 127
                 product //= 255
                 alpha = product.astype(np.uint8)
             alpha = np.ascontiguousarray(alpha)
             alpha.setflags(write=False)
-            state.positioned_stroke_coverage_cache[key] = alpha
-            while len(state.positioned_stroke_coverage_cache) > 2:
-                state.positioned_stroke_coverage_cache.pop(
-                    next(iter(state.positioned_stroke_coverage_cache))
-                )
+            if retain:
+                cache[key] = _StrokeCoverage(alpha, outline)
+                if len(cache) > 2:
+                    cache.pop(next(iter(cache)))
             return alpha
         except RASTER_BOUNDARY_FAILURES as error:
             if isinstance(error, EffectRasterAllocationError):
@@ -3624,10 +4197,10 @@ class TextEffectRenderer:
                 stroke,
                 canonical_alpha,
             )
-            if stroke.position == 'center' and not self._hollow_enabled():
+            if stroke.position == 'outside' and self._hollow_enabled():
                 if canonical_alpha is None:
                     raise EffectRasterAllocationError(
-                        'Center Stroke requires canonical glyph alpha'
+                        'Outside Stroke requires canonical glyph alpha'
                     )
                 product = alpha.astype(np.uint16)
                 product *= (255 - canonical_alpha).astype(np.uint16)
@@ -3664,57 +4237,6 @@ class TextEffectRenderer:
                 'unable to render positioned Stroke band'
             ) from error
 
-    def _paint_positioned_strokes(
-        self,
-        painter: QPainter,
-        surface_rect: QRectF,
-        render_scale: float,
-        canonical_alpha: Optional[np.ndarray],
-        positions: Tuple[str, ...],
-        positioned_stroke_bands: Optional[
-            Dict[StrokeEffect, QPixmap]
-        ] = None,
-        strokes: Optional[Tuple[StrokeEffect, ...]] = None,
-    ) -> None:
-        """Paint selected Stroke positions back-to-front.
-
-        >>> hasattr(TextEffectRenderer, '_paint_positioned_strokes')
-        True
-        """
-        previous = self._render_stroke
-        try:
-            paint_order = (
-                tuple(reversed(self._active_strokes()))
-                if strokes is None
-                else strokes
-            )
-            for stroke in paint_order:
-                if stroke.position not in positions:
-                    continue
-                self._render_stroke = stroke
-                band = (
-                    None
-                    if positioned_stroke_bands is None
-                    else positioned_stroke_bands.get(stroke)
-                )
-                if band is None:
-                    band = self._positioned_stroke_band(
-                        surface_rect,
-                        render_scale,
-                        stroke,
-                        canonical_alpha,
-                    )
-                    if positioned_stroke_bands is not None:
-                        positioned_stroke_bands[stroke] = band
-                self._draw_surface_pixmap(
-                    painter,
-                    surface_rect,
-                    band,
-                    render_scale,
-                )
-        finally:
-            self._render_stroke = previous
-
     def _paint_stroke_silhouette(
         self,
         silhouette: QPixmap,
@@ -3727,24 +4249,16 @@ class TextEffectRenderer:
         """Extend a canonical silhouette with Strokes in application order."""
         if not strokes:
             return
-        painter = QPainter(silhouette)
-        if not painter.isActive():
-            raise EffectRasterAllocationError(
-                'unable to begin Stroke silhouette painter'
-            )
+        painter = self._begin_effect_layer_painter(
+            silhouette, surface_rect, render_scale
+        )
         try:
-            painter.setRenderHints(_VECTOR_EFFECT_RENDER_HINTS)
-            self._prepare_effect_surface_painter(painter, render_scale)
-            painter.translate(-surface_rect.topLeft())
-            self._paint_positioned_strokes(
-                painter,
-                surface_rect,
-                render_scale,
-                canonical_alpha,
-                ('center', 'inside', 'outside'),
-                positioned_stroke_bands,
-                strokes,
-            )
+            for stroke in strokes:
+                band = self._stroke_layer_pixmap(
+                    stroke, surface_rect, render_scale, canonical_alpha,
+                    positioned_stroke_bands,
+                )
+                self._draw_surface_pixmap(painter, surface_rect, band, render_scale)
         finally:
             painter.end()
 
@@ -3765,14 +4279,15 @@ class TextEffectRenderer:
         self.surface_raster_error = None
         try:
             x_ratio, y_ratio = self._synthetic_bold_ratios()
-            anisotropic = (
+            expand_pixels = (
                 (x_ratio > 0.0 or y_ratio > 0.0)
                 and (
                     self.effective_text_effects().synthetic_bold.shape == 'rect'
                     or not math.isclose(x_ratio, y_ratio, abs_tol=1e-12)
+                    or self._uses_vertical_bitmap()
                 )
             )
-            if anisotropic:
+            if expand_pixels:
                 source = self._capture_expanded_effect_source(
                     surface_rect, render_scale
                 )
@@ -3784,6 +4299,11 @@ class TextEffectRenderer:
                 # The outlined layout already includes its fill. Repainting
                 # the face compounds coverage along the antialiased edge.
                 if not self._paint_uniform_synthetic_bold(painter):
+                    if self.geometry_controller.uses_surface_warp() and self.padding():
+                        painter.setClipRect(
+                            self._face_paint_rect(),
+                            Qt.ClipOperation.IntersectClip,
+                        )
                     self._paint_live_layout(painter, self._effect_paint_context())
             if self.surface_raster_error is not None:
                 raise self.surface_raster_error
@@ -3912,12 +4432,31 @@ class TextEffectRenderer:
             )
         return rgba
 
+    def _capture_device_face(
+        self, rect: QRectF, scale: float, transform: QTransform,
+    ) -> QPixmap:
+        """Rasterize the plain face on the device grid without Qt 5 DPR rounding."""
+        pixmap = self._new_effect_pixmap(scale, rect)
+        pixmap.setDevicePixelRatio(1.0)
+        with QPainter(pixmap) as painter:
+            if not painter.isActive():
+                raise EffectRasterAllocationError('unable to paint native text')
+            painter.setRenderHints(_VECTOR_EFFECT_RENDER_HINTS)
+            painter.scale(scale, scale)
+            painter.setWorldTransform(transform, True)
+            context = self._effect_paint_context()
+            context.clip = self._face_paint_rect().adjusted(-1, -1, 1, 1)
+            painter.setClipRect(context.clip, Qt.ClipOperation.IntersectClip)
+            self._paint_live_layout(painter, context)
+        return pixmap
+
     def _cached_effect_source(
         self,
         surface_rect: QRectF,
         render_scale: float,
         *,
         needs_alpha: bool,
+        device_transform: Optional[QTransform] = None,
     ) -> Tuple[QPixmap, Optional[np.ndarray]]:
         """Reuse paint-independent canonical glyph pixels and alpha.
 
@@ -3925,11 +4464,15 @@ class TextEffectRenderer:
         True
         """
         state = self._raster_state()
-        key = self._effect_source_cache_key(surface_rect, render_scale)
+        key = self._effect_source_cache_key(surface_rect, render_scale) + (
+            device_transform,
+        )
         cached = state.effect_source_cache.get(key)
         if cached is None:
-            canonical = self._capture_effect_source(
-                surface_rect, render_scale
+            canonical = (
+                self._capture_device_face(surface_rect, render_scale, device_transform)
+                if device_transform is not None
+                else self._capture_effect_source(surface_rect, render_scale)
             )
             canonical_alpha = (
                 self._pixmap_alpha(canonical) if needs_alpha else None
@@ -4025,6 +4568,9 @@ class TextEffectRenderer:
         rgba: np.ndarray,
         surface_rect: QRectF,
         render_scale: float,
+        *,
+        face: Optional[QPixmap] = None,
+        fill: Optional[QPixmap] = None,
     ) -> None:
         """Map one RGBA8 asset with tile-stable bilinear coordinates."""
         assert effect.asset is not None
@@ -4081,25 +4627,35 @@ class TextEffectRenderer:
             )
         if render_scale >= 1.0:
             image.setDevicePixelRatio(render_scale)
+
+        def draw(destination: QPainter) -> None:
+            destination.setClipRect(logical_rect)
+            if render_scale < 1.0:
+                destination.drawImage(mapped_rect, image, QRectF(image.rect()))
+            else:
+                destination.drawImage(mapped_rect.topLeft(), image)
+
+        mode = (
+            QPainter.CompositionMode.CompositionMode_SourceOver
+            if effect.mode == 'foreground' else
+            QPainter.CompositionMode.CompositionMode_DestinationOver
+        )
         painter.save()
         try:
-            painter.setCompositionMode(
-                {
-                    'foreground': (
-                        QPainter.CompositionMode.CompositionMode_SourceOver
-                    ),
-                    'background': (
-                        QPainter.CompositionMode.CompositionMode_DestinationOver
-                    ),
-                }[effect.mode]
-            )
-            painter.setClipRect(logical_rect)
-            if render_scale < 1.0:
-                painter.drawImage(mapped_rect, image, QRectF(image.rect()))
-            else:
-                painter.drawImage(mapped_rect.topLeft(), image)
+            painter.setCompositionMode(mode)
+            draw(painter)
         finally:
             painter.restore()
+        if fill is not None:
+            with self._begin_effect_layer_painter(fill, surface_rect, render_scale) as inner:
+                inner.setCompositionMode(mode)
+                draw(inner)
+        if face is not None and effect.mode == 'foreground':
+            # Reuse the mapped image, preserving the face's coverage. Together
+            # with its underlay this is source-over on the complete result.
+            with self._begin_effect_layer_painter(face, surface_rect, render_scale) as inner:
+                inner.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+                draw(inner)
 
     def _text_fill_group_pixmap(
         self,
@@ -4107,6 +4663,8 @@ class TextEffectRenderer:
         surface_rect: QRectF,
         render_scale: float,
         text_fills: Tuple[TextFillEffect, ...],
+        *,
+        clip_fill: bool = True,
     ) -> Optional[QPixmap]:
         """Compose renderable Text Fills over a transparent face surface.
 
@@ -4207,7 +4765,7 @@ class TextEffectRenderer:
                     self._draw_surface_pixmap(
                         painter, surface_rect, layer, render_scale
                     )
-            if target is not None:
+            if target is not None and clip_fill:
                 painter.setCompositionMode(
                     QPainter.CompositionMode.CompositionMode_DestinationIn
                 )
@@ -4302,7 +4860,7 @@ class TextEffectRenderer:
         shadow: ShadowEffect,
         surface_rect: QRectF,
         render_scale: float,
-        canonical_alpha: Optional[np.ndarray] = None,
+        canonical_alpha: Optional[np.ndarray],
     ) -> QPixmap:
         """Render Shadow alpha while protecting only the canonical face.
 
@@ -4310,8 +4868,6 @@ class TextEffectRenderer:
         True
         """
         blur, spread, xoffset, yoffset = self._shadow_metrics(shadow)
-        if canonical_alpha is None:
-            canonical_alpha = source_alpha
         try:
             alpha = render_shadow_alpha(
                 source_alpha,
@@ -4431,15 +4987,16 @@ class TextEffectRenderer:
             Dict[RasterAssetRef, Optional[np.ndarray]]
         ] = None,
         geometry_prepared: bool = False,
+        include_preedit: bool = False,
+        native: bool = True,
     ) -> None:
         if (
             self.repainting
             or (self.layout is not None and not self.layout.relayout_on_changed)
             or (self.reshaping and not self._export_active)
-            or (self.pre_editing and not self._export_active)
+            or (self.pre_editing and not self._export_active and not include_preedit)
         ):
-            # Avoid reshape/reentrant work. During IME, reuse the preedit-free
-            # cache because PaintContext cannot exclude active preedit glyphs.
+            # Let scene paint build the current IME surface at device scale.
             # Formatting callers rebuild and repaint after resuming layout.
             # Until then, both foreground and stroke-clone placement are stale.
             return
@@ -4457,7 +5014,7 @@ class TextEffectRenderer:
         )
         if planned_here:
             self.item.refresh_cache_policy(retained)
-        empty = self.document().isEmpty()
+        empty = self.document().isEmpty() and not include_preedit
 
         # Immediate transitions already prepared this exact immutable plan.
         if not geometry_prepared:
@@ -4507,6 +5064,7 @@ class TextEffectRenderer:
                 # exposed/clip rectangle is available.
                 return
             render_kwargs = {
+                'native': native,
                 'nodes': retained,
                 'image_rasters': image_rasters,
             }
@@ -4530,6 +5088,8 @@ class TextEffectRenderer:
                 else:
                     target_map = None
                 if target_map is None:
+                    # A previous frame may have used a different device transform.
+                    self._raster_state().native_face = None
                     self.background_pixmap = None
                     self.background_pixmap_scale = None
                     self.cache_dirty = True
@@ -4561,29 +5121,15 @@ class TextEffectRenderer:
             )
         finally:
             self.repainting = False
-        self.item.update()
+        # Updating during paint would keep retrying a failed high-resolution allocation.
+        if not self.in_graphics_paint:
+            self.item.update()
 
 
     def _mark_effect_cache_dirty(self) -> None:
         state = self._raster_state()
-        state.cache_generation += 1
-        state.cache_dirty = True
-        state.cache_input_key = None
-        state.tile_cache.clear()
+        state.invalidate_output()
         state.pre_mask_cache.clear()
-        # Completed effect pixels contain the previous paint parameters.
-        self.background_pixmap = None
-        self.background_pixmap_scale = None
-
-    def _mark_mask_cache_dirty(self) -> None:
-        """Invalidate final alpha while retaining matching upstream pixels."""
-        state = self._raster_state()
-        state.cache_generation += 1
-        state.cache_dirty = True
-        state.cache_input_key = None
-        state.tile_cache.clear()
-        self.background_pixmap = None
-        self.background_pixmap_scale = None
 
     def _visible_effect_rect(
         self, painter: QPainter, exposed_rect: QRectF = None
@@ -4609,6 +5155,8 @@ class TextEffectRenderer:
         ] = None,
     ) -> None:
         br = self.boundingRect()
+        # Only paint_item can supply a separate native face after this pass.
+        native = self._allows_native_face(painter) if self.in_graphics_paint else None
         visible = self._visible_effect_rect(painter, exposed_rect)
         if visible.isEmpty():
             return
@@ -4629,7 +5177,6 @@ class TextEffectRenderer:
         vector_stroke_direct = (
             paint_stroke
             and not paint_non_stroke
-            and self._all_strokes_vector_compatible(retained_strokes)
             and not self.has_synthetic_bold()
             # The vector fallback cannot apply the block-wide alpha mask.
             and self._active_text_alpha_mask() is None
@@ -4637,6 +5184,7 @@ class TextEffectRenderer:
             >= plan.tile_edge
         )
         if vector_stroke_direct:
+            self._raster_state().native_face = None
             self.tile_cache.clear()
             self.direct_stroke = True
             self.cache_dirty = False
@@ -4676,6 +5224,8 @@ class TextEffectRenderer:
         surface_overlap = overlap_px / plan.tier
         core_edge_px = plan.tile_edge - 2 * overlap_px
         if core_edge_px < 1:
+            self._raster_state().native_face = None
+            self.cache_dirty = True
             error = EffectRasterAllocationError(
                 'effect overlap exceeds bounded tile surface'
             )
@@ -4752,6 +5302,11 @@ class TextEffectRenderer:
             tile_painter.setRenderHint(
                 QPainter.RenderHint.SmoothPixmapTransform
             )
+            # Round shared edges on device pixels so Qt 5 cannot blend a seam twice.
+            device = tile_painter.deviceTransform()
+            inverse, invertible = device.inverted()
+            snap_edges = invertible and not device.isIdentity() and not device.isRotating()
+            check_images = bool(image_rasters)
             for tile_y in range(first_y, last_y + 1):
                 for tile_x in range(first_x, last_x + 1):
                     core = QRectF(
@@ -4770,6 +5325,7 @@ class TextEffectRenderer:
                     ).intersected(br)
                     key = (
                         self.cache_generation,
+                        native,
                         plan.tier,
                         tile_x,
                         tile_y,
@@ -4782,11 +5338,15 @@ class TextEffectRenderer:
                     active_keys.add(key)
                     cached = self.tile_cache.get(key)
                     if cached is None:
+                        if check_images:
+                            nodes = self._without_empty_images(nodes, image_rasters)
+                            check_images = False
                         pixmap = self._render_effect_surface(
                             surface,
                             plan.tier,
                             skipped_filters=skipped_filters,
                             filter_plan=filter_plan,
+                            native=native,
                             nodes=nodes,
                             image_rasters=image_rasters,
                         )
@@ -4822,6 +5382,12 @@ class TextEffectRenderer:
                             cached_bytes -= old_pixmap.width() * old_pixmap.height() * 4
                     tile_painter.save()
                     try:
+                        if snap_edges:
+                            projected = device.mapRect(core)
+                            core = inverse.mapRect(QRectF(
+                                QPointF(projected.topLeft().toPoint()),
+                                QPointF(projected.bottomRight().toPoint()),
+                            ))
                         tile_painter.setClipRect(
                             core, Qt.ClipOperation.IntersectClip
                         )
@@ -4853,9 +5419,11 @@ class TextEffectRenderer:
                         raster_failure.__cause__ = error
 
         if raster_failure is not None:
+            self._raster_state().native_face = None
             self.tile_cache.clear()
             self.direct_stroke = (
                 paint_stroke
+                and not self.export_render
                 and self._all_strokes_vector_compatible(retained_strokes)
             )
             self.cache_dirty = True
@@ -4894,7 +5462,7 @@ class TextEffectRenderer:
         # The custom glyph renderer still consumes outline selections, while a
         # native box transform keeps the unclipped cloned-document stroke.
         previous = self._outline_only_stroke
-        self._outline_only_stroke = self._hollow_enabled()
+        self._outline_only_stroke = True
         try:
             self._paint_strokes(
                 painter, lambda: self._paint_source_local_stroke(painter)
@@ -4905,35 +5473,19 @@ class TextEffectRenderer:
     def _draw_effects(
         self,
         painter: QPainter,
-        exposed_rect: QRectF = None,
+        exposed_rect: QRectF,
         *,
-        nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
-        image_rasters: Optional[
-            Dict[RasterAssetRef, Optional[np.ndarray]]
-        ] = None,
-        flags: Optional[Tuple[bool, bool]] = None,
+        nodes: Tuple[Tuple[int, TextEffect], ...],
+        image_rasters: Dict[RasterAssetRef, Optional[np.ndarray]],
+        include_preedit: bool,
     ) -> None:
+        """Paint the resolved stack with a single full-to-tiles fallback.
+
+        >>> callable(TextEffectRenderer._draw_effects)
+        True
+        """
         painter.save()
         try:
-            if image_rasters is None:
-                image_rasters = {}
-            retained = (
-                self._ordered_surface_nodes(
-                    image_rasters=image_rasters,
-                    strict_assets=self.export_render,
-                )
-                if nodes is None
-                else nodes
-            )
-            paint_stroke, paint_non_stroke = (
-                self._effect_flags(retained) if flags is None else flags
-            )
-            if not paint_stroke and not paint_non_stroke:
-                return
-            # A preview can park committed pixels while content or another
-            # effect changes. Validate semantics at the final reuse boundary
-            # so cancellation cannot revive that stale surface.
-            self._invalidate_stale_active_raster_state()
             br = self.boundingRect()
             requested_scale = self._paint_device_scale(painter)
             plan = plan_effect_raster(
@@ -4941,73 +5493,52 @@ class TextEffectRenderer:
                 br.height(),
                 self._raster_request(requested_scale),
             )
-            if self.force_tiles:
-                plan = EffectRasterPlan(
-                    'tiles', min(1.0, plan.tier), 0, 0,
-                    EFFECT_TILE_MAX_EDGE,
-                )
-            stale = (
-                self.cache_rendered_generation
-                != self.cache_generation
-            )
-            if plan.mode == 'full':
+            state = self._raster_state()
+            if plan.mode == 'full' and not state.force_tiles:
+                native = self._allows_native_face(painter)
                 if (
-                    (not self.pre_editing or self._export_active)
-                    and (
-                        self.background_pixmap is None
-                        or self.background_pixmap_scale != plan.tier
-                        or self.cache_dirty
-                        or stale
-                    )
+                    state.background_pixmap is None
+                    or state.background_pixmap_scale != plan.tier
+                    or (state.native_face is not None and state.native_face != native)
+                    or state.cache_dirty
+                    or state.cache_rendered_generation != state.cache_generation
                 ):
                     self.repaint_background(
-                        requested_scale,
-                        nodes=retained,
-                        image_rasters=image_rasters,
+                        requested_scale, nodes=nodes, image_rasters=image_rasters,
+                        geometry_prepared=include_preedit, include_preedit=include_preedit,
+                        native=native,
                     )
-                if self.force_tiles:
-                    tile_plan = EffectRasterPlan(
-                        'tiles', min(1.0, plan.tier), 0, 0,
-                        EFFECT_TILE_MAX_EDGE,
-                    )
-                    self._draw_tiled_effects(
-                        painter,
-                        tile_plan,
-                        exposed_rect,
-                        nodes=retained,
-                        image_rasters=image_rasters,
-                    )
-                    if self.direct_stroke:
-                        self._draw_direct_stroke(painter)
+                    state = self._raster_state()
+            # A failed full allocation may have requested a bounded retry.
+            if state.force_tiles:
+                plan = EffectRasterPlan(
+                    'tiles', min(1.0, plan.tier), 0, 0, EFFECT_TILE_MAX_EDGE,
+                )
+            if plan.mode == 'tiles':
+                state.background_pixmap = None
+                state.background_pixmap_scale = None
+                self._draw_tiled_effects(
+                    painter, plan, exposed_rect, nodes=nodes, image_rasters=image_rasters,
+                )
+            else:
+                # A retry may have succeeded at a lower scale.
+                pixmap, scale = state.background_pixmap, state.background_pixmap_scale
+                if (
+                    pixmap is not None and scale is not None
+                    and self._completed_foreground_ready()
+                ):
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                    self._draw_surface_pixmap(painter, br, pixmap, scale)
                     return
                 if (
-                    self.background_pixmap is not None
-                    and self.background_pixmap_scale == plan.tier
-                    and self.cache_rendered_generation
-                    == self.cache_generation
+                    not self.direct_stroke and self.export_render
+                    and not self.document().isEmpty()
                 ):
-                    painter.setRenderHint(
-                        QPainter.RenderHint.SmoothPixmapTransform
-                    )
-                    self._draw_surface_pixmap(
-                        painter, br, self.background_pixmap, plan.tier
-                    )
-                elif self.direct_stroke:
-                    self._draw_direct_stroke(painter)
-            else:
-                # A previous ordinary-size fast cache must never be stretched
-                # over a new huge local surface.
-                self.background_pixmap = None
-                self.background_pixmap_scale = None
-                self._draw_tiled_effects(
-                    painter,
-                    plan,
-                    exposed_rect,
-                    nodes=retained,
-                    image_rasters=image_rasters,
-                )
-                if self.direct_stroke:
-                    self._draw_direct_stroke(painter)
+                    self._raise_or_defer_export_effect_error(EffectRasterAllocationError(
+                        'text effect surface unavailable during export'
+                    ))
+            if self.direct_stroke:
+                self._draw_direct_stroke(painter)
         finally:
             painter.restore()
 

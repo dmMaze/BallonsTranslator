@@ -20,6 +20,7 @@ from ballontranslator.utils.fontformat import (
     GridTextTransform,
     ProjectiveTextTransform,
     SineTextTransform,
+    TEXT_TRANSFORM_PROJECTIVE_PERSPECTIVE_MAX,
     TextTransformStack,
 )
 from .bend import BendMapper
@@ -140,12 +141,14 @@ def compensated_native_transform_matrix(
 def projective_transform_matrix(
     transform: ProjectiveTextTransform,
     rect: QRectF,
+    *,
+    paint_bounds: Optional[QRectF] = None,
 ) -> QTransform:
     """Compile affine controls and planar 3D projection into one matrix.
 
-    The depth coefficient is normalized over the four input corners. This
-    keeps every homogeneous denominator at least ``1 - perspective`` without
-    retaining or applying component matrices during painting.
+    The logical corners keep a minimum denominator of ``1 - perspective``.
+    Wider paint bounds only limit depth when an overhang or effect would
+    exceed the supported perspective range.
 
     >>> matrix = projective_transform_matrix(
     ...     ProjectiveTextTransform(rotation_y=30, perspective=0.5),
@@ -214,6 +217,17 @@ def projective_transform_matrix(
         if maximum_depth > 1e-12
         else 0.0
     )
+    if paint_bounds is not None and depth_scale > 0.0:
+        # Clamp depth continuously before the padded plane approaches its
+        # horizon. Never move the logical pivot to the center of the padding.
+        dx, dy = depth_coefficients
+        near_x = paint_bounds.left() if dx >= 0 else paint_bounds.right()
+        near_y = paint_bounds.top() if dy >= 0 else paint_bounds.bottom()
+        near_depth = dx * (center.x() - near_x) + dy * (center.y() - near_y)
+        if near_depth > 0.0:
+            depth_scale = min(
+                depth_scale, TEXT_TRANSFORM_PROJECTIVE_PERSPECTIVE_MAX / near_depth
+            )
     denominator_x = depth_scale * depth_coefficients[0]
     denominator_y = depth_scale * depth_coefficients[1]
 
@@ -296,7 +310,9 @@ def projective_transform_stage(
     context: TransformStageContext,
 ) -> QTransform:
     """Build one precompiled native projective stack stage."""
-    return projective_transform_matrix(transform, context.source_bounds)
+    return projective_transform_matrix(
+        transform, context.logical_bounds, paint_bounds=context.source_bounds
+    )
 
 
 def bend_transform_stage(
@@ -509,6 +525,22 @@ class CompositeTextTransformMapper:
             )
         return visual_x, visual_y
 
+    def for_resize(self) -> CompositeTextTransformMapper:
+        """Continue the logical bend past a handle without compressing the drag."""
+        # Use the same extension in both directions. Each previous drag sample
+        # travels forward through the stack to choose the next inverse branch.
+        stages = tuple(
+            BendMapper(stage.logical_rect, stage.logical_rect, stage.vertical, stage.bend)
+            if isinstance(stage, BendMapper) and stage.source_rect != stage.logical_rect
+            else stage
+            for stage in self.stages
+        )
+        if stages == self.stages:
+            return self
+        return CompositeTextTransformMapper(
+            stages, self.logical_rect, self.source_rect, self.vertical
+        )
+
     def _previous_stage_sources(
         self, previous_source: Optional[QPointF]
     ) -> Optional[list[QPointF]]:
@@ -544,6 +576,7 @@ class CompositeTextTransformMapper:
         visual_y: np.ndarray,
         *,
         return_valid: bool = False,
+        sampling: bool = False,
     ) -> Union[
         Tuple[np.ndarray, np.ndarray],
         Tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -551,7 +584,10 @@ class CompositeTextTransformMapper:
         source_x, source_y = visual_x, visual_y
         valid = np.ones_like(visual_x, dtype=bool)
         for stage in reversed(self.stages):
-            source_x, source_y, stage_valid = stage.inverse_arrays(
+            inverse = stage.inverse_arrays
+            if sampling:
+                inverse = getattr(stage, 'inverse_samples', inverse)
+            source_x, source_y, stage_valid = inverse(
                 source_x,
                 source_y,
                 return_valid=True,

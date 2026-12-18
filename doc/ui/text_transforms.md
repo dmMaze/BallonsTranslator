@@ -145,8 +145,10 @@ geometry_key
 `previous_source` preserves branch continuity near folds. Extrapolation is only
 for reshape beyond the visible mapped surface; ordinary hit testing stays
 bounded. Array inversion supplies a validity mask for raster and dense overlay
-work. Bounds must include interior extrema, and `geometry_key` must contain
-every input that changes the mapping.
+work. A bounded stage may provide `inverse_samples` to include the interpolation
+footprint outside the source for raster sampling alone. Bounds must include
+interior extrema, and `geometry_key` must contain every input that changes the
+mapping.
 
 Forward stages run in order and inverse stages in reverse. Painting, outlines,
 handles, hit testing, cursor/IME geometry, and resize must all cross the same
@@ -161,12 +163,13 @@ The effective render paths are:
 | Glyph Slant, no nonlinear stage | Custom glyph layout | Identity or matrix | No |
 | Any active nonlinear stage | Native or custom glyph layout | Composite mapper | Once |
 
-For nonlinear output, capture the completed typed-effect/Gradient
-Overlay/Hollow output and its block-owned alpha mask into one padded source
-surface, inverse-map it once,
-and draw editing UI over the mapped destination where necessary. Matrix-only
-stacks stay on Qt's native path. Effect padding changes the source rectangle,
-not the persistent logical text rectangle.
+For nonlinear output, capture the completed effects and block-owned alpha mask
+into one padded surface, inverse-map it once, and draw editing UI over the
+mapped destination where necessary. Anchor both sampling grids to the logical
+origin. Effect padding can grow the paint bounds without changing the logical
+bend, text placement or hit area. Matrix-only stacks stay on Qt's native path.
+Use the logical pivot for perspective and keep the full painted area clear
+of the projection horizon.
 
 Typed Stroke/Shadow/Hollow output uses the same bounded, device-scale-aware
 effect raster policy for neutral, Glyph Slant, matrix, and nonlinear paths.

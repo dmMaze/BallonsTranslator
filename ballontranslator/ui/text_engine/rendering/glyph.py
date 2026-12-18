@@ -47,6 +47,7 @@ from qtpy.QtGui import (
 )
 
 from ballontranslator.ui.misc import ndarray2pixmap, pixmap2ndarray
+from .indexing import _utf16_length
 from .morphology import dilate_alpha_disc
 
 
@@ -323,6 +324,22 @@ def _format_at(block: QTextBlock, local_position: int) -> QTextCharFormat:
     return QTextCharFormat(block.charFormat())
 
 
+def _range_with_preedit(
+    start: int, end: int, insertion: int, length: int,
+) -> Tuple[int, int]:
+    """Map a UTF-16 run to the visible line, including preedit in its owner.
+
+    At a format boundary Qt inherits the preceding run, or the first
+    run for an insertion at the start of the paragraph.
+
+    >>> _range_with_preedit(0, 1, 1, 2), _range_with_preedit(1, 2, 1, 2)
+    ((0, 3), (3, 4))
+    """
+    if start > 0 and start >= insertion:
+        return start + length, end + length
+    return start, end + length if end >= insertion else end
+
+
 def _selection_range(
     block: QTextBlock,
     selection: QAbstractTextDocumentLayout.Selection,
@@ -330,6 +347,15 @@ def _selection_range(
 ) -> Optional[Tuple[int, int]]:
     start = selection.cursor.selectionStart() - block.position()
     end = selection.cursor.selectionEnd() - block.position()
+    # Only effect outlines follow temporary text. Ordinary user selections
+    # remain in document coordinates, including their empty-cursor behavior.
+    if 0 <= start <= end < block.length():
+        native = block.layout()
+        preedit = native.preeditAreaText()
+        if preedit and selection.format.textOutline().style() != Qt.PenStyle.NoPen:
+            return _range_with_preedit(
+                start, end, native.preeditAreaPosition(), _utf16_length(preedit)
+            )
     if end <= start:
         if (
             line is None
@@ -376,10 +402,25 @@ def resolve_paint_spans(
 
     layout = block.document().documentLayout()
     indexed_ranges = getattr(layout, 'fragment_format_ranges', None)
-    fragment_ranges = (
-        indexed_ranges(block.blockNumber(), line_start, line_end)
-        if indexed_ranges is not None else ()
-    )
+    fragment_ranges = ()
+    if indexed_ranges is not None:
+        native = block.layout()
+        preedit = native.preeditAreaText()
+        if preedit:
+            # Query the committed runs covering this line, including the
+            # insertion's owner when the line contains only temporary text.
+            at = native.preeditAreaPosition()
+            size = _utf16_length(preedit)
+            first = line_start if line_start < at else max(0, at - 1, line_start - size)
+            last = line_end if line_end <= at else max(1, at, line_end - size)
+            visible = []
+            for lo, hi, fmt in indexed_ranges(block.blockNumber(), first, last):
+                lo, hi = _range_with_preedit(lo, hi, at, size)
+                if lo < line_end and hi > line_start:
+                    visible.append((max(lo, line_start), min(hi, line_end), fmt))
+            fragment_ranges = visible
+        else:
+            fragment_ranges = indexed_ranges(block.blockNumber(), line_start, line_end)
     if fragment_ranges:
         for start, end, _char_format in fragment_ranges:
             boundaries.update((start, end))
@@ -1255,10 +1296,15 @@ def draw_slanted_line(
     cache_namespace: Optional[Hashable] = None,
     background_overlays: Sequence[Tuple[QRectF, QBrush]] = (),
     horizontal_shifts: Sequence[Tuple[int, int, float]] = (),
+    *,
+    ime_range: Optional[QTextLayout.FormatRange] = None,
 ) -> None:
     """Paint one already-laid-out line without changing logical geometry."""
     layout = block.layout()
     additional_formats = tuple(layout.formats())
+    if ime_range is not None:
+        # Even an unstyled range splits the shaped run at both IME boundaries.
+        additional_formats += (ime_range,)
     shift_boundaries = tuple(
         sorted({
             boundary
@@ -1364,6 +1410,11 @@ def draw_slanted_line(
         )
     )
     normal_spans = () if feedback_only else paint_spans()
+    if ime_range is not None:
+        end = ime_range.start + ime_range.length
+        normal_spans = tuple(
+            span for span in normal_spans if ime_range.start <= span.start < end
+        )
 
     if not feedback_only:
         for span in normal_spans:

@@ -85,8 +85,7 @@ project decode cache and premultiplied-alpha sampling path.
 
 ## Rendering and geometry
 
-The renderer captures canonical glyph pixels once and compiles the effective
-stack:
+The renderer reuses canonical glyph coverage when composing the effective stack.
 
 1. Build canonical rich foreground or the Gradient/Texture group unless Hollow
    suppresses it.
@@ -97,6 +96,11 @@ stack:
 4. Apply the TextBlock alpha mask and overall Opacity.
 5. Hand one padded source surface to the global transform path described in
    [Composable text transforms](text_transforms.md).
+
+Normal exterior paint goes behind the original glyphs. Use the same device
+grid as plain text, including when Qt draws a scaled or slanted layout directly.
+Keep inner shadows and glows with the face. Apply masks and partial opacity to
+the whole group so a stroke cannot double the opacity along an antialiased edge.
 
 The persistent text rectangle never includes effect padding or transformed
 overflow. Padding is derived from visible effect reach; it is paint geometry,
@@ -227,8 +231,9 @@ Caches are bounded derived state and never serialized:
 Requested-quality previews render on the next scene paint and may promote on
 commit. Faster Preview uses a non-promotable reduced-resolution scratch surface;
 commit and export always use requested quality. Reshape temporarily
-omits effects and rebuilds once geometry settles. Overall Opacity is native
-group state and does not rebuild effect pixels.
+omits effects and rebuilds once geometry settles. Overall Opacity applies to
+the whole group. Crossing full opacity can recombine cached layers without
+regenerating the outline.
 
 Gradient acceleration is optional and byte-identical to the NumPy path. Numba
 warms after main-window construction outside the Qt thread; painting must never
