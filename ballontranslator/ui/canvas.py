@@ -1634,6 +1634,18 @@ class Canvas(QGraphicsScene):
         self.setProjSaveState(False)
         self.updateLayers()
 
+        if not self.imgtrans_proj.img_valid:
+            # No page to show, as after a project is closed: clear the last
+            # page instead of leaving it on screen.
+            self.base_pixmap = None
+            self.inpaintLayer.setPixmap(QPixmap())
+            self.textLayer.setPixmap(QPixmap())
+            self.baseLayer.setRect(QRectF())
+            self.setSceneRect(QRectF())
+            self.setDrawingLayer()
+            self.image_layers_updated.emit()
+            return
+
         if self.base_pixmap is not None:
             pixmap = self.base_pixmap.copy()
             pixmap.fill(Qt.GlobalColor.transparent)
