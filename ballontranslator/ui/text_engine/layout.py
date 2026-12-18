@@ -273,6 +273,8 @@ class DocumentFontSizes:
 
 class SceneTextLayout(QAbstractTextDocumentLayout):
     size_enlarged = Signal()
+    ink_bounds_about_to_change = Signal()
+
     def __init__(self, doc: QTextDocument, fontformat: FontFormat) -> None:
         super().__init__(doc)
         self.max_height = 0

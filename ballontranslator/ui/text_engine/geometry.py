@@ -26,6 +26,7 @@ from ballontranslator.utils.fontformat import (
     TextTransformStack,
 )
 from ballontranslator.utils.textblock import TextAlignment
+from .horizontal_layout import HorizontalTextDocumentLayout
 from .rendering.surface import NonlinearTextSurfaceRenderer
 from .rendering.glyph_slant import GlyphSlantLayoutRenderer
 from .rendering.raster import (
@@ -229,32 +230,38 @@ class TextItemGeometryController:
         """Return the unwarped local paint surface, including effect padding."""
         return QRectF(QPointF(), self.display_rect.size())
 
-    def _source_ink_bounds(self) -> QRectF:
-        """Return the one layout-owned source-ink union."""
-        bounds = self.layout_ink_bounds()
+    def _source_ink_bounds(self, *, include_annotations: bool) -> tuple[QRectF, bool]:
+        """Select the ink and its native raster guard with one transform check."""
         layout = getattr(self.item, 'layout', None)
-        if layout is None:
-            return bounds
-        annotation_bounds = layout.annotation_ink_bounds()
-        if annotation_bounds.isEmpty():
-            return bounds
-        return (
-            QRectF(annotation_bounds)
-            if bounds.isEmpty()
-            else bounds.united(annotation_bounds)
-        )
+        renderer = self.layout_renderer
+        if renderer is not None:
+            bounds, native = renderer.ink_bounds(), False
+        elif layout is None:
+            return QRectF(), False
+        else:
+            native = self._can_extend_native_ink()
+            bounds = layout.native_ink_bounds() if native else layout.base_ink_bounds()
+        if include_annotations and layout is not None:
+            annotations = layout.annotation_ink_bounds()
+            if not annotations.isEmpty():
+                bounds = bounds.united(annotations)
+        return bounds, native
 
     def source_paint_rect(self) -> QRectF:
         """Include derived ink overhang without changing logical geometry."""
         rect = self.source_rect()
-        ink_bounds = self._source_ink_bounds()
+        ink_bounds, native = self._source_ink_bounds(include_annotations=True)
         if not ink_bounds.isEmpty():
-            padding = self.item.padding()
-            rect = rect.united(
-                ink_bounds.adjusted(
-                    -padding, -padding, padding, padding
-                )
-            )
+            ink_bounds = self.pad_rect(ink_bounds)
+            if native:
+                # Canvas zoom can come from a parent. Keep a pixel of clearance
+                # for the face even after the renderer removes effect padding.
+                ink_bounds.adjust(-1., -1., 1., 1.)
+                # A fractional surface origin would resample cached gradients.
+                # Round outwards without moving the logical frame or the ink.
+                ink_bounds.setLeft(math.floor(ink_bounds.left()))
+                ink_bounds.setTop(math.floor(ink_bounds.top()))
+            rect = rect.united(ink_bounds)
         return rect
 
     def logical_rect(self) -> QRectF:
@@ -269,8 +276,29 @@ class TextItemGeometryController:
         padding = self.item.padding()
         return rect.adjusted(padding, padding, -padding, -padding)
 
+    def _can_extend_native_ink(self) -> bool:
+        # Perspective and nonlinear warps have bounded source domains.
+        if self.visual_mapper is not None or not self.item.transform().isAffine():
+            return False
+        # During compilation Qt still has the previous matrix, including for previews.
+        return not any(
+            isinstance(stage, ProjectiveTextTransform)
+            and stage.perspective and (stage.rotation_x or stage.rotation_y)
+            for stage in self.effective()
+        )
+
     def shape(self) -> QPainterPath:
-        ink_bounds = self._source_ink_bounds()
+        layout = getattr(self.item, 'layout', None)
+        if (
+            self.layout_renderer is None
+            and isinstance(layout, HorizontalTextDocumentLayout)
+            and self._can_extend_native_ink()
+        ):
+            path = layout.base_ink_path()
+            path.addRect(self.logical_rect())
+            path.addRect(layout.annotation_ink_bounds())
+            return path
+        ink_bounds, _ = self._source_ink_bounds(include_annotations=True)
         if self.visual_mapper is not None:
             path = self.visual_mapper.map_rect_path(self.logical_rect())
             if not ink_bounds.isEmpty():
@@ -1247,11 +1275,7 @@ class TextItemGeometryController:
         return True
 
     def layout_ink_bounds(self) -> QRectF:
-        renderer = self.layout_renderer
-        if renderer is not None:
-            return renderer.ink_bounds()
-        layout = getattr(self.item, 'layout', None)
-        return QRectF() if layout is None else layout.base_ink_bounds()
+        return self._source_ink_bounds(include_annotations=False)[0]
 
     def has_layout_distortion(self) -> bool:
         """Return whether glyph painting is delegated to a transform renderer."""

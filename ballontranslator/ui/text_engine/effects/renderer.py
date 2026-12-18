@@ -917,13 +917,11 @@ class TextEffectRenderer:
             for stroke in active
         )
 
-    def _has_inside_strokes(
-        self,
-        nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
-    ) -> bool:
+    @staticmethod
+    def _has_inside_strokes(nodes: Tuple[Tuple[int, TextEffect], ...]) -> bool:
         return any(
-            stroke.position == 'inside'
-            for stroke in self._retained_strokes(nodes)
+            isinstance(effect, StrokeEffect) and effect.position == 'inside'
+            for _, effect in nodes
         )
 
     def _paint_strokes(
@@ -2051,15 +2049,19 @@ class TextEffectRenderer:
 
     def _sync_native_stroke_alignment(
         self,
-        nodes: Optional[Tuple[Tuple[int, TextEffect], ...]] = None,
+        nodes: Tuple[Tuple[int, TextEffect], ...],
     ) -> None:
-        """Keep fill and stroke on Qt's same native glyph raster path."""
+        """Align only stacks that require Qt's outline rasterizer."""
         if self.layout is None:
             self._native_stroke_alignment = False
             return
+        # Even a transparent textOutline makes Qt rasterize the face as a
+        # path. On GDI this can add a row above the unoutlined glyph. Inside
+        # strokes use the face alpha as their clip, so keep the original
+        # rasterizer for the whole stack. An empty plan also removes any
+        # alignment formats left by an earlier stroke.
         retained = (
-            self._ordered_surface_nodes(strict_assets=False)
-            if nodes is None
+            () if self._has_inside_strokes(nodes)
             else nodes
         )
         enabled = bool(self._stroke_sources_for_nodes(retained))

@@ -5,6 +5,7 @@ from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QFont,
     QPainter,
+    QPainterPath,
     QPalette,
     QTextBlock,
     QTextDocument,
@@ -29,6 +30,7 @@ from .rendering.emphasis import (
     emphasis_ink_bounds,
     emphasis_margins,
 )
+from .rendering.native_document import line_ink_bounds
 from .rendering.indexing import (
     _grapheme_ranges,
     _utf16_length,
@@ -56,6 +58,7 @@ class _PlainLineLayout(NamedTuple):
     dy: float
     advance: float
     width: float
+    local_ink: Optional[QRectF] = None
 
 
 class HorizontalTextDocumentLayout(SceneTextLayout):
@@ -72,6 +75,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
         self._annotation_ink_bounds = QRectF()
+        self._base_ink: Optional[QPainterPath] = None
         self._plain_line_cache: dict[int, _PlainLineLayout] = {}
         self._plain_line_context: Optional[tuple] = None
 
@@ -740,6 +744,40 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
     def annotation_ink_bounds(self) -> QRectF:
         return QRectF(self._annotation_ink_bounds)
 
+    def base_ink_path(self) -> QPainterPath:
+        """Keep separate line rectangles for hit testing, measured only after fitting."""
+        if self._base_ink is not None:
+            return QPainterPath(self._base_ink)
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        block = self.document().firstBlock()
+        while block.isValid():
+            number, layout = block.blockNumber(), block.layout()
+            cached = self._plain_line_cache.get(number)
+            for i in range(layout.lineCount()):
+                line = layout.lineAt(i)
+                if cached is not None and cached.local_ink is not None:
+                    path.addRect(cached.local_ink.translated(line.position()))
+                elif number < len(self._ruby_metrics) and self._ruby_metrics[number]:
+                    for start, end, dx, _ in self._ruby_line_segments(block, line):
+                        path.addRect(line_ink_bounds(line, start, end - start).translated(dx, 0.))
+                else:
+                    ink = line_ink_bounds(line)
+                    path.addRect(ink)
+                    if cached is not None:
+                        # An edit above a reused line can move its origin.
+                        self._plain_line_cache[number] = cached._replace(
+                            local_ink=ink.translated(-line.position())
+                        )
+            block = block.next()
+        self._base_ink = path
+        return QPainterPath(path)
+
+    def native_ink_bounds(self) -> QRectF:
+        # Only hit testing needs a writable copy of the path.
+        path = self._base_ink if self._base_ink is not None else self.base_ink_path()
+        return path.boundingRect()
+
     def _refresh_annotation_ink_bounds(self) -> None:
         if not any(self._ruby_metrics):
             self._annotation_ink_bounds = QRectF()
@@ -888,6 +926,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         painter.fillRect(cell_rect, brush)
 
     def reLayout(self) -> None:
+        if self._base_ink is not None:
+            # Qt needs the previous paint bounds when invalidating the scene.
+            self.ink_bounds_about_to_change.emit()
         self._begin_layout_generation()
         doc = self.document()
         option = doc.defaultTextOption()
@@ -942,6 +983,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         elif doc.defaultTextOption().alignment() == Qt.AlignmentFlag.AlignCenter:
             self._translate_rows(0., (self.max_height - new_height) / 2 - doc_margin)
 
+        self._base_ink = None
         self._refresh_annotation_ink_bounds()
 
         self.documentSizeChanged.emit(QSizeF(self.max_width, self.max_height))
