@@ -2,8 +2,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -22,7 +24,7 @@ from ballontranslator.utils.bubble_shape import (
     BubbleShape, _cover_text_region, _text_mask_path, bubble_path, load_bubble_shape, partition_bubble, trace_bubble,
 )
 from ballontranslator.utils import shared
-from ballontranslator.utils.config import pcfg
+from ballontranslator.utils.config import ProgramConfig, json_dump_program_config, pcfg
 from ballontranslator.utils.fontformat import FontFormat, VerticalAlignment, LOGGER as FONT_LOGGER
 from ballontranslator.utils.proj_imgtrans import TextBlkEncoder
 from ballontranslator.utils.textblock import TextBlock
@@ -1381,6 +1383,120 @@ class BubbleLayoutTests(unittest.TestCase):
             allowed = cv2.dilate(allowed, np.ones((3, 3), np.uint8))
             self.assertTrue(ink.any())
             self.assertFalse(np.any(ink & (allowed == 0)))
+
+    def test_koharu_font_sizing_skips_page_median_but_runs_shared_bubbles(self) -> None:
+        class Fit:
+            def __init__(self, fitted: float, group: str | None = None,
+                         margins: dict[float, float] | None = None,
+                         nodes: int = 4) -> None:
+                self.fitted = fitted
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(
+                    shape=SimpleNamespace(nodes=tuple(range(nodes))),
+                )
+                self._margins = margins or {}
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=group,
+                    _detected_font_size=24.,
+                ))
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+                self.fitted = self._margins.get(margin, self.fitted)
+
+            def limit(self, cap: float) -> None:
+                self.fitted = min(self.fitted, cap)
+
+        group = 'a' * 32
+        with patch.object(pcfg, 'koharu_font_sizing_flag', False):
+            fits = [Fit(30., group), Fit(80., group), Fit(132.), Fit(45.), Fit(35.)]
+            limit_dialogue_sizes(fits)
+            self.assertEqual([fit.fitted for fit in fits], [30., 30., 45., 45., 35.])
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            fits = [
+                Fit(100., margins={1.0: 100., 0.875: 110., 0.75: 120.}),
+                Fit(49., margins={1.0: 49., 0.875: 55., 0.75: 60.}),
+                Fit(40., margins={1.0: 40., 0.875: 47., 0.75: 52.}),
+                Fit(37., margins={1.0: 37., 0.875: 40., 0.75: 44.}),
+                Fit(32., margins={1.0: 32., 0.875: 35., 0.75: 38.}),
+                Fit(30., margins={1.0: 30., 0.875: 33., 0.75: 36.}),
+            ]
+            limit_dialogue_sizes(fits)
+            self.assertEqual([fit.fitted for fit in fits], [100., 49., 40., 40., 38., 36.])
+            self.assertEqual([fit.margin_ratio for fit in fits],
+                             [1.0, 1.0, 1.0, 0.875, 0.75, 0.75])
+            self.assertTrue(all(fit.persist_margin for fit in fits))
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            fits = [
+                Fit(120., group, {1.0: 120., 0.875: 130., 0.75: 140.}),
+                Fit(60., group, {1.0: 60., 0.875: 70., 0.75: 80.}),
+            ]
+            limit_dialogue_sizes(fits)
+            self.assertEqual([fit.fitted for fit in fits], [70., 70.])
+            self.assertEqual([fit.margin_ratio for fit in fits], [1.0, 0.875])
+
+    def test_koharu_complex_outline_caps_growth_at_roomy_threshold(self) -> None:
+        class Fit:
+            def __init__(self, fitted: float, nodes: int) -> None:
+                self.fitted = fitted
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(
+                    shape=SimpleNamespace(nodes=tuple(range(nodes))),
+                )
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=None,
+                    _detected_font_size=24.,
+                ))
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+
+            def limit(self, cap: float) -> None:
+                self.fitted = min(self.fitted, cap)
+
+        fits = [Fit(100., 5), Fit(60., 4), Fit(40., 4)]
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            limit_dialogue_sizes(fits)
+        threshold = 60. * 0.92 * 1.15
+        self.assertAlmostEqual(fits[0].fitted, threshold, places=4)
+        self.assertEqual(fits[0].margin_ratio, 1.0)
+        self.assertEqual(fits[1].fitted, 60.)
+
+    def test_adaptive_bubble_margin_persists_and_reloads(self) -> None:
+        item = self.item('测试文字', vertical=True)
+        fit = TextFit(item, auto_size=True, use_bubble_frame=True,
+                      margin_ratio=1.0, persist_margin=True)
+        fit.apply()
+        self.assertEqual(item.blk.bubble_margin, 1.0)
+        self.assertEqual(item.layout.flow_margin, 1.0)
+        restored = TextBlock(**json.loads(json.dumps(item.blk, cls=TextBlkEncoder)))
+        loaded = TextBlkItem(restored, 0)
+        self.addCleanup(loaded.deleteLater)
+        self.assertEqual(restored.bubble_margin, 1.0)
+        self.assertEqual(loaded.layout.flow_margin, 1.0)
+        with patch('ballontranslator.utils.textblock.LOGGER.warning') as warning:
+            invalid = TextBlock(bubble_shape=self.shape(), bubble_layout=True,
+                                bubble_margin=2.0)
+        self.assertIsNone(invalid.bubble_margin)
+        self.assertTrue(warning.called)
+
+    def test_koharu_font_sizing_config_round_trip_and_validation(self) -> None:
+        self.assertFalse(ProgramConfig().koharu_font_sizing_flag)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'config.json')
+            with open(path, 'w', encoding='utf8') as stream:
+                json.dump({'koharu_font_sizing_flag': True}, stream)
+            loaded = ProgramConfig.load(path)
+            self.assertTrue(loaded.koharu_font_sizing_flag)
+            self.assertTrue(json.loads(json_dump_program_config(loaded))['koharu_font_sizing_flag'])
+            with open(path, 'w', encoding='utf8') as stream:
+                json.dump({'koharu_font_sizing_flag': 'yes'}, stream)
+            with patch('ballontranslator.utils.config.LOGGER.warning') as warning:
+                loaded = ProgramConfig.load(path)
+            self.assertFalse(loaded.koharu_font_sizing_flag)
+            self.assertTrue(warning.called)
 
 
 if __name__ == '__main__':

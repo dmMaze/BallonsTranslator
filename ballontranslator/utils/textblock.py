@@ -128,6 +128,7 @@ class TextBlock:
     bubble_shape: Optional[BubbleShape] = None
     bubble_layout: bool = False
     bubble_group: Optional[str] = None
+    bubble_margin: Optional[float] = None
 
     region_mask: np.ndarray = None
     region_inpaint_dict: Dict = None
@@ -297,6 +298,15 @@ class TextBlock:
         if not self._valid_bubble_group():
             LOGGER.warning('Ignoring invalid shared bubble group %r', self.bubble_group)
             self.bubble_group = None
+        margin = self.bubble_margin
+        if margin is not None and (
+            isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0 <= margin <= 1
+        ):
+            LOGGER.warning('Ignoring invalid bubble margin %r', margin)
+            self.bubble_margin = None
+        elif margin is not None:
+            self.bubble_margin = float(margin)
         if self.xyxy is not None:
             self.xyxy = [int(num) for num in self.xyxy]
         if self.distance is not None:
@@ -579,6 +589,12 @@ class TextBlock:
             raise ValueError('bubble_layout requires a boolean and an attached shape when enabled')
         if not self._valid_bubble_group():
             raise ValueError('bubble_group requires a UUID hex string and an attached shape')
+        margin = self.bubble_margin
+        if margin is not None and (
+            isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0 <= margin <= 1
+        ):
+            raise ValueError('bubble_margin must be between 0 and 1')
         blk_dict = vars(self)
         if deep_copy:
             blk_dict = copy.deepcopy(blk_dict)

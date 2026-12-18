@@ -919,6 +919,16 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation>自動調整字級時，較大的對白字級會縮小至目前頁面或選取範圍內對白字級的中位數。同一氣泡內原文字級相近的各段對白，會統一使用能容納所有段落的字級。</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu font sizing</source>
+        <translation>沿用 Koharu 字號邏輯</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1136"/>
+        <source>Use Koharu-style adaptive bubble margins (1.0, 0.875, then 0.75 em). Start at the widest margin and narrow it only until text reaches 1.15 times the page median of bubbles fitted at the widest margin. Similar text in a shared bubble still uses one size that fits all its parts.</source>
+        <translation>採用 Koharu 風格的自適應氣泡邊距（依序為 1.0、0.875、0.75 em）。從最大邊距開始，只有當文字小於最寬邊距下整頁氣泡字號中位數的 1.15 倍時，才逐步收窄邊距。同一氣泡內原文字級相近的各段對白仍統一使用能容納所有段落的字號。</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1156"/>
         <source>Vertical Text Layout</source>
         <translation>豎排特性</translation>

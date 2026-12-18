@@ -280,6 +280,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.available_width = 0
         self.available_height = 0
         self.flow_profile = None
+        self.flow_margin: Optional[float] = None
         self.flow_slots: List[QRectF] = []
         self.flow_line = 0
         self.flow_overflow = False

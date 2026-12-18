@@ -7,7 +7,7 @@ from itertools import accumulate
 import math
 from numbers import Real
 import re
-from statistics import median, median_high
+from statistics import median, median_high, median_low
 from typing import Optional, Sequence, TYPE_CHECKING
 import unicodedata
 
@@ -331,8 +331,28 @@ class FlowPlan:
     cost: float
 
 
-def _bubble_inset(extent: float) -> float:
-    return max(4., extent * pcfg.bubble_margin_ratio)
+KOHARU_MARGINS = (1.0, 0.875, 0.75)
+KOHARU_ROOMY = 1.15
+# BT's contour bands can follow a bulge farther than Koharu's anchored path
+# fit, so its widest-margin median runs about 8% high on irregular bubbles.
+KOHARU_PAGE_BIAS = 0.92
+
+
+def _bubble_inset(extent: float, margin_ratio: Optional[float] = None) -> float:
+    if margin_ratio is None:
+        margin_ratio = pcfg.bubble_margin_ratio
+    return max(4., extent * margin_ratio)
+
+
+def _flow_inset(layout: 'SceneTextLayout', extent: float) -> float:
+    # Koharu measures its path inset in ems of the font being drawn, while
+    # legacy BT flow uses the tighter glyph ink extent. Adaptive margins
+    # opt into the em-based measurement without changing legacy layout.
+    if layout.flow_margin is not None:
+        em = layout.max_font_size(to_px=True)
+        if em > 0:
+            extent = em
+    return _bubble_inset(extent, layout.flow_margin)
 
 
 class BubbleFlow:
@@ -347,7 +367,7 @@ class BubbleFlow:
         self.vertical = layout.flow_vertical
         self.extent = extent
         self.step = layout.flow_step
-        self.inset = _bubble_inset(extent)
+        self.inset = _flow_inset(layout, extent)
         bounds = self.profile.bounds
         if self.vertical:
             self.across, self.inline = layout.available_width, layout.available_height
@@ -461,7 +481,10 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
     frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
     if layout.flow_profile is not None:
         slot = layout.flow_slots[0]
-        inset = _bubble_inset(slot.width() if layout.fontformat.vertical else slot.height())
+        inset = _flow_inset(
+            layout,
+            slot.width() if layout.fontformat.vertical else slot.height(),
+        )
     # Native shaping can split a word anywhere to keep it editable. In
     # vertical text a QTextLine can be one glyph, so check column ends.
     native_ends = (layout.flow_actual_ends if layout.flow_profile is not None
@@ -515,7 +538,8 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
 
 
 def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
-                  profile: Optional[BubbleProfile], cap: Optional[float] = None) -> tuple[float, float]:
+                  profile: Optional[BubbleProfile], cap: Optional[float] = None,
+                  margin_ratio: Optional[float] = None) -> tuple[float, float]:
     """Return the target and its fitted Qt size, zero for an overset fallback.
 
     >>> callable(_maximum_size)
@@ -534,6 +558,7 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         doc.setDocumentMargin(padding)
         layout = type(source)(doc, item.fontformat)
         layout.relayout_on_changed = False
+        layout.flow_margin = margin_ratio
         device = source.paintDevice()
         layout.setPaintDevice(device)
         doc.setDocumentLayout(layout)
@@ -644,32 +669,68 @@ class TextFit:
     """
 
     def __init__(self, item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame: bool = False,
-                 bounding_rect: Optional[QRectF] = None) -> None:
-        from .layout import DocumentFontSizes
-
+                 bounding_rect: Optional[QRectF] = None,
+                 margin_ratio: Optional[float] = None,
+                 persist_margin: Optional[bool] = None) -> None:
         self.item = item
         block = item.blk
+        self.auto_size = auto_size
         self.rect = QRectF(*block.bubble_shape.frame) if use_bubble_frame and block.bubble_layout else (
             QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
         )
-        self.original = self.target = item.layout.max_font_size(to_px=True)
+        self.original = item.layout.max_font_size(to_px=True)
+        self.target = self.original
         self.fitted = 0.
         self.sizes = None
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
-        if auto_size and self.original > 0:
-            self.sizes = DocumentFontSizes(item.document())
-            self.target, self.fitted = _maximum_size(item, self.rect, self.sizes, self.profile)
+        if margin_ratio is None:
+            if (not auto_size and block.bubble_layout
+                    and block.bubble_margin is not None):
+                margin_ratio = block.bubble_margin
+            else:
+                margin_ratio = pcfg.bubble_margin_ratio
+        self.margin_ratio = float(margin_ratio)
+        self.persist_margin = persist_margin
+        self._measure()
+
+    def _measure(self) -> None:
+        from .layout import DocumentFontSizes
+
+        self.target = self.original
+        self.fitted = 0.
+        self.sizes = None
+        if self.auto_size and self.original > 0:
+            self.sizes = DocumentFontSizes(self.item.document())
+            self.target, self.fitted = _maximum_size(
+                self.item, self.rect, self.sizes, self.profile,
+                margin_ratio=self.margin_ratio,
+            )
+
+    def set_margin(self, margin_ratio: float) -> None:
+        margin_ratio = float(margin_ratio)
+        if margin_ratio == self.margin_ratio:
+            return
+        self.margin_ratio = margin_ratio
+        self._measure()
 
     def limit(self, cap: float) -> None:
         # A smaller size can move a row into a notch. Keep the individual
         # fit if there is no valid size at or below the requested cap.
         if self.fitted > cap:
-            target, fitted = _maximum_size(self.item, self.rect, self.sizes, self.profile, cap)
+            target, fitted = _maximum_size(
+                self.item, self.rect, self.sizes, self.profile, cap,
+                margin_ratio=self.margin_ratio,
+            )
             if fitted:
                 self.target, self.fitted = target, fitted
 
     def apply(self) -> FitResult:
         item = self.item
+        if item.blk.bubble_layout and self.persist_margin is not None:
+            item.blk.bubble_margin = self.margin_ratio if self.persist_margin else None
+        item.layout.flow_margin = (
+            item.blk.bubble_margin if item.blk.bubble_layout else None
+        )
         item.layout.flow_profile = self.profile
         was_repainting = item.repaint_on_changed
         item.repaint_on_changed = False
@@ -691,22 +752,67 @@ class TextFit:
         return result
 
 
+def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
+    """Choose each bubble's first margin that reaches 1.15x the page median.
+
+    Mirrors Koharu's page-size pass over the widest margin, followed by its
+    adaptive margins. Shared-bubble grouping still runs afterwards.
+    """
+    bubbles = [
+        fit for fit in fits
+        if fit.fitted and fit.item.blk.bubble_layout and fit.profile is not None
+    ]
+    if not bubbles:
+        return
+    for fit in bubbles:
+        if fit.margin_ratio != KOHARU_MARGINS[0]:
+            fit.set_margin(KOHARU_MARGINS[0])
+        fit.persist_margin = True
+    page_size = median_low(fit.fitted for fit in bubbles) * KOHARU_PAGE_BIAS
+    threshold = page_size * KOHARU_ROOMY
+    for fit in bubbles:
+        if fit.fitted >= threshold - 1e-6:
+            continue
+        for margin in KOHARU_MARGINS[1:]:
+            fit.set_margin(margin)
+            if fit.fitted >= threshold - 1e-6:
+                break
+    # Koharu's best-fit growth also stops when an irregular outline drifts
+    # away from its anchor. BT's contour allows wider side bands, so cap
+    # curved/complex paths at the same roomy threshold; rectangles and
+    # ellipses retain their full grow-to-fill result.
+    for fit in bubbles:
+        nodes = len(fit.profile.shape.nodes)
+        if nodes > 4 and fit.fitted > threshold:
+            fit.limit(threshold)
+
+
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
     """Cap successful measured dialogue on one page or in one selection.
+
+    By default larger dialogue is capped to the page median. Koharu font
+    sizing instead picks each bubble's adaptive margin (1.0, 0.875, then
+    0.75 em) at the first width that reaches 1.15x the page median of the
+    widest-margin fits; texts sharing one bubble still keep their shared size.
 
     >>> limit_dialogue_sizes([])
     """
     dialogue = [fit for fit in fits if fit.fitted and fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
     bubbles = [fit for fit in dialogue if fit.item.blk.bubble_layout]
     dialogue = bubbles or dialogue
-    if len(dialogue) < 2:
-        return
-    page_size = median_high(fit.fitted for fit in dialogue)
+    if pcfg.koharu_font_sizing_flag:
+        adapt_koharu_fits(dialogue)
+        page_size = None
+    else:
+        if len(dialogue) < 2:
+            return
+        page_size = median_high(fit.fitted for fit in dialogue)
     groups: dict[str, list[tuple[float, TextFit]]] = {}
     for fit in dialogue:
         block = fit.item.blk
         if not block.bubble_layout or block.bubble_group is None:
-            fit.limit(page_size)
+            if page_size is not None:
+                fit.limit(page_size)
             continue
         # A Koharu crop has no measured source font. Keep unknowns together,
         # independent of the translated sizes saved by a previous fitting.
@@ -723,7 +829,9 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
             while last < len(members) and members[last][0] >= .85 * members[first][0]:
                 last += 1
             alike = [fit for _, fit in members[first:last]]
-            cap = min(page_size, min(fit.fitted for fit in alike))
+            cap = min(fit.fitted for fit in alike)
+            if page_size is not None:
+                cap = min(page_size, cap)
             # A gap in one member's valid sizes can lower the common target.
             # Each retry strictly decreases a measured, rounded font size.
             while True:
@@ -743,5 +851,13 @@ def fit_text_in_shape(item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame:
     >>> FitResult(8, False, True).below_readability_floor
     True
     """
-    return TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
-                   bounding_rect=bounding_rect).apply()
+    koharu = pcfg.koharu_font_sizing_flag and item.blk.bubble_layout and auto_size
+    fit = TextFit(
+        item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
+        bounding_rect=bounding_rect,
+        margin_ratio=KOHARU_MARGINS[0] if koharu else None,
+        persist_margin=(bool(koharu) if auto_size else None),
+    )
+    if koharu:
+        adapt_koharu_fits([fit])
+    return fit.apply()

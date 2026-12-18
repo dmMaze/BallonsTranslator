@@ -478,6 +478,7 @@ class ProgramConfig(Config):
     let_family_flag: int = 0
     let_autolayout_flag: bool = True
     bubble_margin_ratio: float = 0.75
+    koharu_font_sizing_flag: bool = False
     let_letter_case: str = OCRTextPostprocess.NONE
     let_show_only_custom_fonts_flag: bool = False
     let_textstyle_indep_flag: bool = False
@@ -519,6 +520,12 @@ class ProgramConfig(Config):
         if not self._valid_bubble_margin():
             LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', self.bubble_margin_ratio)
             self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
+        if type(self.koharu_font_sizing_flag) is not bool:
+            LOGGER.warning(
+                'Discard invalid koharu_font_sizing_flag config: %r.',
+                self.koharu_font_sizing_flag,
+            )
+            self.koharu_font_sizing_flag = ProgramConfig.koharu_font_sizing_flag
 
     def _valid_bubble_margin(self) -> bool:
         ratio = self.bubble_margin_ratio
@@ -527,6 +534,8 @@ class ProgramConfig(Config):
     def to_serializable_dict(self) -> Dict[str, object]:
         if not self._valid_bubble_margin():
             raise ValueError('bubble_margin_ratio must be between 0 and 1')
+        if type(self.koharu_font_sizing_flag) is not bool:
+            raise ValueError('koharu_font_sizing_flag must be a bool')
         return vars(self)
 
     @staticmethod
