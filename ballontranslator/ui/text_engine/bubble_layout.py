@@ -753,30 +753,37 @@ def measure_document_segments(document, vertical: bool,
                         trailing=advance,
                         after=_segment_after(block_number, last_block, last, total),
                         size=size_at(first, last),
+                        cross=float(cfmt.tbr.width()),
                     ))
                     index += 1
                     continue
                 if _rotates_in_vertical(char):
-                    stop_index = index
-                    stop = last
-                    while stop_index + 1 < len(ranges):
-                        next_first, next_last = ranges[stop_index + 1]
-                        next_char = _utf16_char_at(text, next_first)
-                        if not next_char or next_char.isspace() or not _rotates_in_vertical(next_char):
-                            break
-                        stop_index += 1
-                        stop = next_last
-                    advance = max(_line_advance(line, first, stop), 1.0)
-                    last_char = _utf16_char_at(text, stop - 1)
+                    # BT lays rotated characters out one grapheme cell at a
+                    # time and adds the semantic letter spacing to each
+                    # vertical advance. Grouping a run such as "??" by its
+                    # horizontal shaped width under-measured the column and
+                    # made the live vertical layout split it into an extra
+                    # column.
+                    spacing_advance = float(cfmt.tbr.height()) * (float(cfmt.letter_spacing) - 1.0)
+                    name = unicodedata.name(char, '')
+                    if (char.isalpha() and unicodedata.east_asian_width(char) not in ('F', 'W')
+                            and name.startswith(('LATIN ', 'ROMAN NUMERAL '))):
+                        br = cfmt.punc_rect(char)[1]
+                        cw2 = cfmt.punc_rect(char + char)[1].width()
+                        cell = br.width() - (br.width() * 2.0 - cw2)
+                    else:
+                        cell = _line_advance(line, first, last)
+                    advance = max(cell + spacing_advance, 0.5)
                     segments.append(Segment(
-                        end=block.position() + stop,
+                        end=block.position() + last,
                         advance=advance,
                         trailing=0.0,
-                        after=_segment_after(block_number, last_block, stop, total),
-                        punctuation=unicodedata.category(last_char).startswith('P'),
-                        size=size_at(first, stop),
+                        after=_segment_after(block_number, last_block, last, total),
+                        punctuation=unicodedata.category(char).startswith('P'),
+                        size=size_at(first, last),
+                        cross=float(cfmt.tbr.width()),
                     ))
-                    index = stop_index + 1
+                    index += 1
                     continue
                 height = float(cfmt.tbr.height())
                 advance = max(height * float(cfmt.letter_spacing), 1.0)
@@ -787,6 +794,7 @@ def measure_document_segments(document, vertical: bool,
                     after=_segment_after(block_number, last_block, last, total),
                     punctuation=unicodedata.category(char).startswith('P'),
                     size=size_at(first, last),
+                    cross=float(cfmt.tbr.width()),
                 ))
                 index += 1
         block = block.next()

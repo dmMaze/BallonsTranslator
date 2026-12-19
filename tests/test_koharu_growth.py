@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from qtpy.QtGui import QPainterPath
 
 from ballontranslator.ui.text_engine.koharu_growth import (
-    Align, Anchor, Break, Outline, Segment, axis,
+    Align, Anchor, Break, Outline, Placed, PlacedLine, Segment, axis, flow_slots,
 )
 
 
@@ -62,6 +62,22 @@ class RoomTests(unittest.TestCase):
             self.assertAlmostEqual((start + end) / 2.0, value, delta=1e-9)
         start, _ = reach(bands[4], value)
         self.assertGreater(start, 10.0)
+
+    def test_vertical_slots_center_the_column_box_in_its_pitch_band(self):
+        # A 12 em pitch band holds a 9 em tight column box. Koharu centres
+        # the glyph column in the band, while BT draws from slot.left.
+        from qtpy.QtCore import QRectF
+        placed = Placed(
+            1.0,
+            [PlacedLine((0, 1), 0.0, 20.0, 0.0, 12.0, 0.0, 0.0, True, 1)],
+            QRectF(), False,
+        )
+        segments = [Segment(end=1, advance=10.0, size=10.0, cross=9.0)]
+        slot = flow_slots(placed, segments, True, Align.START)[0]
+        # Physical band x runs from -(top+pitch) = -12 to -top = 0.
+        self.assertAlmostEqual(slot.x(), -10.5)
+        self.assertAlmostEqual(slot.x() + 9.0 / 2.0, -6.0)
+        self.assertGreaterEqual(slot.width(), 9.0)
 
     def test_padded_keeps_air_from_every_side(self):
         outline = rect_outline(100.0, 100.0)

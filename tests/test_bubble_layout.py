@@ -1585,6 +1585,26 @@ class BubbleLayoutTests(unittest.TestCase):
             self.assertEqual([fit.fitted for fit in alike], [40., 40.])
 
     @patch.object(pcfg, 'koharu_font_sizing_flag', True)
+    def test_koharu_regrows_tiny_saved_vertical_text_with_rotated_punctuation(self) -> None:
+        frame = (0, 0, 210, 326)
+        item = self.item('这是什么??', vertical=True, shape=False)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        original = item.layout.max_font_size(to_px=True)
+        item.setRelFontSize(9.0 / original)
+        item.layout.reLayoutEverything()
+        fit = TextFit(item, auto_size=True, use_bubble_frame=True,
+                      margin_ratio=1.0, persist_margin=True)
+        # '??' stays two rotated vertical cells; no missing column or tiny
+        # 9 px fallback should survive.
+        self.assertIsNotNone(fit.plan)
+        result = fit.apply()
+        self.assertFalse(result.overflow)
+        self.assertGreater(result.font_size, 20.)
+        self.assertAlmostEqual(item.blk.fontformat.font_size, result.font_size, delta=.1)
+        restored = TextBlock(**json.loads(json.dumps(item.blk, cls=TextBlkEncoder)))
+        self.assertEqual(restored.fontformat.font_size, item.blk.fontformat.font_size)
+
+    @patch.object(pcfg, 'koharu_font_sizing_flag', True)
     def test_koharu_real_plan_fits_reflows_and_reloads(self) -> None:
         for vertical, text in (
             (False, 'Hello world this is a test of Koharu sizing'),

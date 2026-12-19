@@ -1375,15 +1375,21 @@ class TextBlkItem(QGraphicsTextItem):
     def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        min_font_size = font_point_size(self.textCursor().charFormat().font())
+        # Read the document's fragments, not the insertion cursor: after
+        # setRelFontSize() grows a saved block the cursor's char format can
+        # keep its old smaller point size, which then overwrote the saved
+        # font size in TextFit.apply() and made reloaded text tiny again.
+        min_font_size = None
         while block.isValid():
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
                 font_size = font_point_size(fragment.charFormat().font())
-                min_font_size = min(min_font_size, font_size)
+                min_font_size = font_size if min_font_size is None else min(min_font_size, font_size)
                 it += 1
             block = block.next()
+        if min_font_size is None:
+            min_font_size = font_point_size(self.textCursor().charFormat().font())
         if to_px:
             min_font_size = pt2px(min_font_size)
         return min_font_size

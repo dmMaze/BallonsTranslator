@@ -98,6 +98,9 @@ class Segment:
     sink: float = 0.0
     hyphen: float = 0.0
     tab: Optional[tuple[float, float]] = None
+    # Vertical columns use BT's tight column box width to centre the glyph
+    # column inside Koharu's wider line-pitch band; horizontal text ignores it.
+    cross: float = 0.0
 
 
 @dataclass
@@ -1060,5 +1063,19 @@ def flow_slots(placed: Placed, segments: Sequence[Segment], vertical: bool,
             offset = 0.0
         top = line.start + offset
         height = max(line.room - offset, used + 0.5, 1.0)
-        slots.append(QRectF(-(line.top + line.pitch), top, line.pitch, height))
+        band_left = -(line.top + line.pitch)
+        first, last = line.segments
+        box = max((float(getattr(segment, 'cross', 0.0))
+                   for segment in segments[first:last]), default=0.0) * placed.scale
+        if box > 0.0:
+            # BT draws a vertical column from slot.left with the tight
+            # column box (tbr.width); Koharu centres that em box in its
+            # line-pitch band. Without this offset every column sat on the
+            # band's left edge, shifting the whole group left.
+            left = band_left + (line.pitch - box) * 0.5
+            width = max(box + 0.5, 1.0)
+        else:
+            left = band_left
+            width = line.pitch
+        slots.append(QRectF(left, top, width, height))
     return slots
