@@ -1388,32 +1388,25 @@ class BubbleLayoutTests(unittest.TestCase):
         class Fit:
             def __init__(self, fitted: float, group: str | None = None,
                          margins: dict[float, float] | None = None,
-                         nodes: int = 4) -> None:
+                         well: bool = True) -> None:
                 self.fitted = fitted
-                self.broad_fitted = fitted
-                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(
-                    shape=SimpleNamespace(nodes=tuple(range(nodes))),
-                )
+                    shape=SimpleNamespace(nodes=(0, 1, 2, 3)),
+                ) if well else None
                 self._margins = margins or {}
                 self.item = SimpleNamespace(blk=SimpleNamespace(
                     label='text', bubble_layout=True, bubble_group=group,
-                    _detected_font_size=24.,
+                    _source_font_size=24.,
                 ))
 
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
                 self.fitted = self._margins.get(margin, self.fitted)
-                self.broad_fitted = self.flow_fitted = self.fitted
 
             def limit(self, cap: float) -> None:
                 self.fitted = min(self.fitted, cap)
-                self.broad_fitted = self.flow_fitted = self.fitted
-
-            def prefer_flow_fit(self, use_flow: bool) -> None:
-                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         group = 'a' * 32
         with patch.object(pcfg, 'koharu_font_sizing_flag', False):
@@ -1422,7 +1415,7 @@ class BubbleLayoutTests(unittest.TestCase):
             self.assertEqual([fit.fitted for fit in fits], [30., 30., 45., 45., 35.])
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             fits = [
-                Fit(100., margins={1.0: 100., 0.875: 110., 0.75: 120.}, nodes=5),
+                Fit(100., margins={1.0: 100., 0.875: 110., 0.75: 120.}),
                 Fit(49., margins={1.0: 49., 0.875: 55., 0.75: 60.}),
                 Fit(40., margins={1.0: 40., 0.875: 47., 0.75: 52.}),
                 Fit(37., margins={1.0: 37., 0.875: 40., 0.75: 44.}),
@@ -1447,8 +1440,6 @@ class BubbleLayoutTests(unittest.TestCase):
         class Fit:
             def __init__(self, fitted: float, nodes: int) -> None:
                 self.fitted = fitted
-                self.broad_fitted = fitted
-                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(
@@ -1456,19 +1447,14 @@ class BubbleLayoutTests(unittest.TestCase):
                 )
                 self.item = SimpleNamespace(blk=SimpleNamespace(
                     label='text', bubble_layout=True, bubble_group=None,
-                    _detected_font_size=24.,
+                    _source_font_size=24.,
                 ))
 
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
-                self.broad_fitted = self.flow_fitted = self.fitted
 
             def limit(self, cap: float) -> None:
                 self.fitted = min(self.fitted, cap)
-                self.broad_fitted = self.flow_fitted = self.fitted
-
-            def prefer_flow_fit(self, use_flow: bool) -> None:
-                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         fits = [Fit(100., 5), Fit(60., 4), Fit(40., 4)]
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
@@ -1481,24 +1467,18 @@ class BubbleLayoutTests(unittest.TestCase):
         class Fit:
             def __init__(self, fitted: float, margins: dict[float, float]) -> None:
                 self.fitted = fitted
-                self.broad_fitted = fitted
-                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
                 self.item = SimpleNamespace(blk=SimpleNamespace(
                     label='text', bubble_layout=True, bubble_group=None,
-                    _detected_font_size=24.,
+                    _source_font_size=24.,
                 ))
                 self._margins = margins
 
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
                 self.fitted = self._margins.get(margin, self.fitted)
-                self.broad_fitted = self.flow_fitted = self.fitted
-
-            def prefer_flow_fit(self, use_flow: bool) -> None:
-                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         fits = [
             Fit(100., {1.0: 100., 0.875: 110., 0.75: 120.}),
@@ -1511,53 +1491,100 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertEqual([fit.fitted for fit in fits], [120., 80.])
         self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
 
-    def test_koharu_flow_fit_caps_growth_blends_and_keeps_cramped_fallback(self) -> None:
+    def test_koharu_roomier_stops_at_threshold_or_narrowest_margin(self) -> None:
         class Fit:
-            def __init__(self, broad: float, flow: float, margins: dict[float, tuple[float, float]]) -> None:
-                self.fitted = self.broad_fitted = broad
-                self.flow_fitted = flow
+            def __init__(self, fitted: float, margins: dict[float, float]) -> None:
+                self.fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
                 self.item = SimpleNamespace(blk=SimpleNamespace(
                     label='text', bubble_layout=True, bubble_group=None,
-                    _detected_font_size=24.,
+                    _source_font_size=24.,
                 ))
                 self._margins = margins
 
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
-                self.broad_fitted, self.flow_fitted = self._margins.get(
-                    margin, (self.broad_fitted, self.flow_fitted))
-                self.fitted = self.broad_fitted
+                self.fitted = self._margins.get(margin, self.fitted)
 
-            def prefer_flow_fit(self, use_flow: bool) -> None:
-                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
-
-            def limit(self, cap: float) -> None:
-                self.fitted = min(self.fitted, cap)
-                self.broad_fitted = self.flow_fitted = self.fitted
-
-        # The widest margin's flow fits are 34, 32 and 20, so the page
-        # baseline is 32. The first two bubbles stop at 0.75 em with their
-        # single-column fits; their multi-line fits add over 60% capacity, so
-        # they blend halfway toward it. The third would be squeezed below 90%
-        # of the page, so it falls back to its wider multi-line fit instead.
+        # Baseline upper median is 60, so the roomy threshold is 69. The first
+        # bubble already reaches it at 1.0 em; the second stops at 0.75 em
+        # when it first reaches it; the third never does and stays narrowest.
         fits = [
-            Fit(65., 34., {
-                1.0: (65., 34.), 0.875: (68., 36.), 0.75: (70., 38.),
-            }),
-            Fit(58., 32., {
-                1.0: (58., 32.), 0.875: (60., 33.), 0.75: (62., 34.),
-            }),
-            Fit(30., 20., {
-                1.0: (25., 20.), 0.875: (27., 22.), 0.75: (30., 25.),
-            }),
+            Fit(100., {1.0: 100., 0.875: 112., 0.75: 120.}),
+            Fit(60., {1.0: 60., 0.875: 68., 0.75: 80.}),
+            Fit(30., {1.0: 30., 0.875: 33., 0.75: 38.}),
         ]
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             limit_dialogue_sizes(fits)
-        self.assertEqual([fit.fitted for fit in fits], [54., 48., 30.])
-        self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75, 0.75])
+        self.assertEqual([fit.fitted for fit in fits], [100., 80., 38.])
+        self.assertEqual([fit.margin_ratio for fit in fits], [1.0, 0.75, 0.75])
+
+    def test_koharu_shared_bubble_groups_by_measured_source_size(self) -> None:
+        class Fit:
+            def __init__(self, fitted: float, source: float, group: str) -> None:
+                self.fitted = fitted
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=group,
+                    _source_font_size=source,
+                ))
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+
+            def limit(self, cap: float) -> None:
+                self.fitted = min(self.fitted, cap)
+
+        group = 'b' * 32
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            apart = [Fit(80., 24., group), Fit(40., 19., group)]
+            limit_dialogue_sizes(apart)
+            # 19 is under 0.85 of 24: a remark lettered smaller keeps its size.
+            self.assertEqual([fit.fitted for fit in apart], [80., 40.])
+            alike = [Fit(80., 24., group), Fit(40., 22., group)]
+            limit_dialogue_sizes(alike)
+            # Sources within 15% share one size fitted to their balloon.
+            self.assertEqual([fit.fitted for fit in alike], [40., 40.])
+
+    @patch.object(pcfg, 'koharu_font_sizing_flag', True)
+    def test_koharu_real_plan_fits_reflows_and_reloads(self) -> None:
+        for vertical, text in (
+            (False, 'Hello world this is a test of Koharu sizing'),
+            (True, 'これはテストです。新しい形の吹き出しに文章を配置します。'),
+        ):
+            with self.subTest(vertical=vertical):
+                frame = (0, 0, 200, 300) if vertical else (0, 0, 300, 200)
+                item = self.item(text, vertical=vertical, shape=False)
+                item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+                fit = TextFit(item, auto_size=True, use_bubble_frame=True,
+                              margin_ratio=1.0, persist_margin=True)
+                self.assertIsNotNone(fit.plan)
+                result = fit.apply()
+                self.assertFalse(result.overflow)
+                self.assertEqual(item.blk.bubble_margin, 1.0)
+                self.assertIsNotNone(item.layout.koharu_plan)
+                plan = item.layout.koharu_plan
+                self.assertGreaterEqual(len(plan.slots), 1)
+                self.assertEqual(plan.breaks, sorted(plan.breaks))
+                # Re-running auto layout on the settled size is idempotent.
+                again = TextFit(item, auto_size=True, use_bubble_frame=True,
+                                margin_ratio=1.0, persist_margin=True)
+                again.apply()
+                self.assertAlmostEqual(again.fitted, fit.fitted, delta=.01)
+                self.assertEqual(item.layout.koharu_plan.breaks, plan.breaks)
+                # Rendering after save/reload rebuilds the same Koharu flow
+                # from the persisted margin without a stored plan.
+                restored = TextBlock(**json.loads(json.dumps(item.blk, cls=TextBlkEncoder)))
+                loaded = TextBlkItem(restored, 0)
+                self.addCleanup(loaded.deleteLater)
+                self.assertEqual(restored.bubble_margin, 1.0)
+                self.assertIsNotNone(loaded.layout.koharu_plan)
+                self.assertEqual(loaded.layout.koharu_plan.breaks, plan.breaks)
+                self.assertFalse(loaded.layout.flow_overflow)
 
     def test_adaptive_bubble_margin_persists_and_reloads(self) -> None:
         item = self.item('测试文字', vertical=True)

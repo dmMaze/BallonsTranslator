@@ -166,19 +166,27 @@ of the largest in their group use a common size. Unmeasured sources form a
 separate group. The fitter checks smaller sizes against each contour and
 lowers the shared target again if needed. Opening a page keeps the saved sizes.
 
-With **Use Koharu font sizing** enabled, page and multi-selection fitting replaces
-that page-wide median cap with Koharu-style adaptive bubble margins. The widest
-1.0 em margin is measured first using the actual em font size rather than tight
-ink extent; the page baseline is the upper median of those fits. Each bubble
-narrows to 0.875 or 0.75 em only until its text reaches 1.15 times that baseline.
-That threshold only stops margin narrowing. Growth also preserves the number of
-flow rows or columns used at the configured reference font size, approximating
-Koharu's drift and sunk-line limits so a roomy bubble cannot gain columns just
-to grow larger. When the wider multi-line fit adds at least 60% capacity, its
-size is blended halfway with the capped fit; below 90% of the page baseline the
-wider fit is kept to avoid squeezing long or tiny text. The chosen margin is
-saved per block so rendering, save, and reload keep the same wrap; similar text
-sharing one bubble still uses one common size.
+With **Use Koharu font sizing** enabled, page and multi-selection fitting uses
+[`koharu_growth.py`](../../ballontranslator/ui/text_engine/koharu_growth.py), a
+port of Koharu 0.126.0's `room.rs`, `lines.rs` and `fit.rs`. Each bubble's
+outline is flattened, sampled into padded bands and solved with Koharu's InPath
+line-count search: lines sharing an edge track its sunk distance and columns'
+drift from their middle, and a Best-fit text grows by doubling and halving
+until a line-count or word-break, sunk or drift limit is reached. Overflowing
+text follows Koharu's shrink order: whole words down to half the set size,
+a halved inset at that floor, then further shrinking for Best-fit text; a path
+whose room still cannot hold its lines overflows inside its widest band.
+
+Placement follows `size.rs`: the page baseline is the upper median of the real
+Best-fit draws at the widest 1.0 em margin, and each bubble narrows through
+0.875 to 0.75 em only until its fit reaches 1.15 times that baseline. The
+chosen margin is saved per block and the settled breaks are rebuilt from the
+document on rendering, save and reload, so the same Koharu wrap is restored.
+Koharu detector blocks estimate their source em from glyph ink; texts sharing
+one bubble whose source sizes stay within 15% share one fitted size. Ruby,
+emphasis marks, Tate-chu-yoko, bidi text and unavailable fonts keep BT's native
+flow planner as a safe fallback. Hyphenation dictionaries are not ported yet,
+so English words break between words rather than gaining automatic hyphens.
 
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.

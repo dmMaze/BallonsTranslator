@@ -13,12 +13,14 @@ import unicodedata
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, QTextBoundaryFinder
-from qtpy.QtGui import QFontMetricsF, QImage, QPainter, QTextCursor, QTransform
+from qtpy.QtGui import QFontMetricsF, QImage, QPainter, QTextCursor, QTextLayout, QTextOption, QTransform
 
 from ballontranslator.utils.bubble_shape import BubbleShape, bubble_path
 from ballontranslator.utils.config import pcfg
-from ballontranslator.utils.fontformat import TextAlignment
+from ballontranslator.utils.fontformat import TextAlignment, pt2px
 from ballontranslator.utils.logger import logger as LOGGER
+from . import koharu_growth as kg
+from .koharu_growth import Anchor, Align, Break, Segment
 from .rendering.glyph import glyph_geometry
 from .rendering.indexing import _grapheme_ranges, _utf16_slice
 
@@ -331,14 +333,11 @@ class FlowPlan:
     cost: float
 
 
-KOHARU_MARGINS = (1.0, 0.875, 0.75)
-KOHARU_ROOMY = 1.15
-# A room holding under this share of the page size may wrap into more lines
-# or columns instead of being squeezed below the page's readable size.
-KOHARU_NEAR = 0.9
-# When multi-line flow adds at least this much capacity, blend its fit with the
-# flow-preserving one instead of jumping all the way to the unconstrained fill.
-KOHARU_MULTI_GAIN = 1.6
+# Upstream placement/size.rs and fit.rs constants shared with koharu_growth.
+KOHARU_MARGINS = kg.MARGINS
+KOHARU_ROOMY = kg.ROOMY
+KOHARU_NEAR = kg.NEAR
+KOHARU_ALIKE = kg.ALIKE
 
 
 def _bubble_inset(extent: float, margin_ratio: Optional[float] = None) -> float:
@@ -540,10 +539,438 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
     return annotations.isEmpty() or frame.contains(annotations)
 
 
+def _koharu_alignment(fontformat, vertical: bool) -> Align:
+    value = fontformat.vertical_alignment if vertical else fontformat.alignment
+    if value == TextAlignment.Center:
+        return Align.CENTER
+    if value == TextAlignment.Right:
+        return Align.END
+    return Align.START
+
+
+def _koharu_eligible(layout: 'SceneTextLayout') -> bool:
+    """Whether Koharu's geometry layer can faithfully lay this layout out.
+
+    Ruby, emphasis marks, Tate-chu-yoko and bidi already have native BT layout
+    paths with their own pitch and direction rules; keep them on the legacy
+    flow planner instead of approximating them here.
+    """
+    from .annotations import AnnotationProperty, emphasis_values
+
+    if layout.flow_profile is None:
+        return False
+    document = layout.document()
+    text = document.toPlainText()
+    if not text.strip():
+        return False
+    if any(unicodedata.bidirectional(ch) in ('R', 'AL', 'AN') for ch in text):
+        return False
+    formats = [fmt for block in layout.block_qcharfmt_lst for fmt in block]
+    if any(fmt.hasProperty(AnnotationProperty.RUBY_TEXT) for fmt in formats):
+        return False
+    if any(emphasis_values(fmt)[0] != 'none' for fmt in formats):
+        return False
+    if any(fmt.property(AnnotationProperty.TEXT_COMBINE_UPRIGHT) == 'all' for fmt in formats):
+        return False
+    return True
+
+
+def _block_fragments(block) -> list[tuple[int, int, object]]:
+    fragments = []
+    it = block.begin()
+    while not it.atEnd():
+        fragment = it.fragment()
+        start = fragment.position() - block.position()
+        fragments.append((start, start + fragment.length(), fragment.charFormat()))
+        it += 1
+    return fragments
+
+
+def _format_at(fragments, position: int, default):
+    for start, end, fmt in fragments:
+        if start <= position < end:
+            return fmt
+    return fragments[-1][2] if fragments else default
+
+
+def _format_px(fmt) -> float:
+    from .layout import font_point_size
+
+    return float(pt2px(font_point_size(fmt.font())))
+
+
+def _shape_block_line(block):
+    """Shape one block without wrapping so cursor positions measure its pieces."""
+    text = block.text()
+    shaped = QTextLayout(text, block.charFormat().font())
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.NoWrap)
+    shaped.setTextOption(option)
+    ranges = []
+    it = block.begin()
+    while not it.atEnd():
+        fragment = it.fragment()
+        item = QTextLayout.FormatRange()
+        item.start = fragment.position() - block.position()
+        item.length = fragment.length()
+        item.format = fragment.charFormat()
+        ranges.append(item)
+        it += 1
+    if ranges:
+        shaped.setFormats(ranges)
+    shaped.beginLayout()
+    line = shaped.createLine()
+    if line.isValid():
+        line.setLineWidth(1e9)
+    shaped.endLayout()
+    return shaped, line
+
+
+def _line_x(line, position: int) -> float:
+    if line is None or not line.isValid():
+        return 0.0
+    position = max(0, min(int(position), line.textLength()))
+    value = line.cursorToX(position)
+    if isinstance(value, (tuple, list)):
+        value = value[0]
+    return float(value)
+
+
+def _line_advance(line, start: int, end: int) -> float:
+    if end <= start:
+        return 0.0
+    return abs(_line_x(line, end) - _line_x(line, start))
+
+
+def _rotates_in_vertical(char: str) -> bool:
+    if not char or char.isspace():
+        return False
+    if unicodedata.east_asian_width(char) in ('F', 'W'):
+        return False
+    name = unicodedata.name(char, '')
+    return char.isascii() or name.startswith(('LATIN ', 'ROMAN NUMERAL ', 'DIGIT '))
+
+
+def _segment_after(block_number: int, last_block: int, end: int, total: int) -> Break:
+    if end < total:
+        return Break.NORMAL
+    return Break.END if block_number == last_block else Break.MANDATORY
+
+
+def measure_document_segments(document, vertical: bool,
+                              letter_spacing: float = 1.0) -> list[Segment]:
+    """Measure a QTextDocument as Koharu segments at its current font sizes.
+
+    Horizontal text uses Qt's line-break opportunities and shaped advances;
+    spaces stay attached to the preceding segment as hanging trailing width.
+    Vertical text uses one upright cell per grapheme and groups rotated Latin
+    runs into a word, matching BT's vertical shaping closely enough for fit.
+    """
+    from .layout import CharFontFormat
+    from .rendering.indexing import _grapheme_ranges, _utf16_char_at, _utf16_length
+
+    segments: list[Segment] = []
+    last_block = document.blockCount() - 1
+    block = document.firstBlock()
+    while block.isValid():
+        text = block.text()
+        fragments = _block_fragments(block)
+        total = _utf16_length(text)
+        block_number = block.blockNumber()
+        default_fmt = block.charFormat()
+
+        def size_at(first: int, last: int) -> float:
+            sizes = [_format_px(fmt) for start, end, fmt in fragments
+                     if start < last and end > first]
+            return max(sizes) if sizes else _format_px(default_fmt)
+
+        if total == 0:
+            segments.append(Segment(
+                end=block.position(), advance=0.0, trailing=0.0,
+                after=Break.END if block_number == last_block else Break.MANDATORY,
+                size=size_at(0, 0),
+            ))
+            block = block.next()
+            continue
+
+        shaped, line = _shape_block_line(block)
+        if not vertical:
+            finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Line, text)
+            boundaries = {0, total}
+            while True:
+                boundary = finder.toNextBoundary()
+                if boundary < 0:
+                    break
+                if 0 < boundary < total:
+                    boundaries.add(boundary)
+            ordered = sorted(boundaries)
+            for first, last in zip(ordered, ordered[1:]):
+                if last <= first:
+                    continue
+                advance = _line_advance(line, first, last)
+                piece = _utf16_slice(text, first, last - first)
+                stripped = piece.rstrip()
+                visible_length = _utf16_length(stripped)
+                visible_end = first + visible_length
+                trailing_advance = (_line_advance(line, first, visible_end)
+                                    if visible_end > first else 0.0)
+                trailing = max(advance - trailing_advance, 0.0)
+                last_char = (_utf16_char_at(text, visible_end - 1)
+                             if visible_end > first else '')
+                segments.append(Segment(
+                    end=block.position() + last,
+                    advance=advance,
+                    trailing=trailing,
+                    after=_segment_after(block_number, last_block, last, total),
+                    punctuation=bool(last_char) and unicodedata.category(last_char).startswith('P'),
+                    size=size_at(first, last),
+                ))
+        else:
+            ranges = _grapheme_ranges(text)
+            index = 0
+            while index < len(ranges):
+                first, last = ranges[index]
+                char = _utf16_char_at(text, first)
+                fmt = _format_at(fragments, first, default_fmt)
+                cfmt = CharFontFormat(fmt, letter_spacing)
+                if not char or char.isspace():
+                    advance = max(float(cfmt.space_width), 0.0)
+                    segments.append(Segment(
+                        end=block.position() + last,
+                        advance=advance,
+                        trailing=advance,
+                        after=_segment_after(block_number, last_block, last, total),
+                        size=size_at(first, last),
+                    ))
+                    index += 1
+                    continue
+                if _rotates_in_vertical(char):
+                    stop_index = index
+                    stop = last
+                    while stop_index + 1 < len(ranges):
+                        next_first, next_last = ranges[stop_index + 1]
+                        next_char = _utf16_char_at(text, next_first)
+                        if not next_char or next_char.isspace() or not _rotates_in_vertical(next_char):
+                            break
+                        stop_index += 1
+                        stop = next_last
+                    advance = max(_line_advance(line, first, stop), 1.0)
+                    last_char = _utf16_char_at(text, stop - 1)
+                    segments.append(Segment(
+                        end=block.position() + stop,
+                        advance=advance,
+                        trailing=0.0,
+                        after=_segment_after(block_number, last_block, stop, total),
+                        punctuation=unicodedata.category(last_char).startswith('P'),
+                        size=size_at(first, stop),
+                    ))
+                    index = stop_index + 1
+                    continue
+                height = float(cfmt.tbr.height())
+                advance = max(height * float(cfmt.letter_spacing), 1.0)
+                segments.append(Segment(
+                    end=block.position() + last,
+                    advance=advance,
+                    trailing=0.0,
+                    after=_segment_after(block_number, last_block, last, total),
+                    punctuation=unicodedata.category(char).startswith('P'),
+                    size=size_at(first, last),
+                ))
+                index += 1
+        block = block.next()
+    return segments
+
+
+def _koharu_outline(profile: 'BubbleProfile', width: float, height: float,
+                    vertical: bool) -> kg.Outline:
+    return kg.Outline.from_path(bubble_path(profile.shape.nodes), vertical=vertical,
+                                scale_x=width, scale_y=height)
+
+
+@dataclass
+class KoharuPlan:
+    """A settled Koharu placement in layout content coordinates."""
+
+    slots: list[QRectF]
+    breaks: list[int]
+    axis: float
+    font_px: float
+    width: float
+    height: float
+    vertical: bool
+    margin: float
+    pitch: float
+    text: str
+
+
+def _koharu_plan(placed: kg.Placed, segments: Sequence[Segment], *, vertical: bool,
+                 align: Align, font_px: float, width: float, height: float,
+                 margin: float, text: str) -> KoharuPlan:
+    slots = kg.flow_slots(placed, segments, vertical, align)
+    return KoharuPlan(
+        slots=list(slots), breaks=list(placed.breaks), axis=0.0,
+        font_px=float(font_px), width=float(width), height=float(height),
+        vertical=vertical, margin=float(margin),
+        pitch=float(placed.lines[0].pitch) if placed.lines else 0.0,
+        text=text,
+    )
+
+
+def _koharu_override_valid(plan: Optional[KoharuPlan], layout: 'SceneTextLayout',
+                           vertical: bool) -> bool:
+    if plan is None or plan.vertical != vertical:
+        return False
+    if abs(plan.width - layout.available_width) > 0.05:
+        return False
+    if abs(plan.height - layout.available_height) > 0.05:
+        return False
+    current = layout.max_font_size(to_px=True)
+    if abs(plan.font_px - current) > max(0.25, current * 0.002):
+        return False
+    if plan.text != layout.document().toPlainText():
+        return False
+    return True
+
+
+def koharu_flow_plan(layout: 'SceneTextLayout', vertical: bool) -> Optional[KoharuPlan]:
+    """Settle the current document at its saved font size with Koharu geometry."""
+    if not _koharu_eligible(layout):
+        return None
+    margin = layout.flow_margin
+    if margin is None:
+        margin = KOHARU_MARGINS[-1]
+    width = float(layout.available_width)
+    height = float(layout.available_height)
+    if width <= 0.0 or height <= 0.0:
+        return None
+    document = layout.document()
+    align = _koharu_alignment(layout.fontformat, vertical)
+    segments = measure_document_segments(document, vertical, layout.letter_spacing)
+    outline = _koharu_outline(layout.flow_profile, width, height, vertical)
+    try:
+        placed = kg.place(
+            segments, outline, 1.0, vertical=vertical, align=align,
+            anchor=Anchor.CENTER, inset=float(margin),
+            line_height=float(layout.line_spacing),
+        )
+    except Exception:
+        return None
+    if not placed.lines:
+        return None
+    return _koharu_plan(
+        placed, segments, vertical=vertical, align=align,
+        font_px=layout.max_font_size(to_px=True), width=width, height=height,
+        margin=float(margin), text=document.toPlainText(),
+    )
+
+
+def koharu_flow_plan_for(layout: 'SceneTextLayout', vertical: bool) -> Optional[KoharuPlan]:
+    """Return the settled Koharu flow for this pass, when the mode applies."""
+    if not pcfg.koharu_font_sizing_flag or layout.flow_margin is None:
+        return None
+    override = getattr(layout, 'koharu_plan_override', None)
+    if _koharu_override_valid(override, layout, vertical):
+        return override
+    return koharu_flow_plan(layout, vertical)
+
+
+def _verify_koharu_fit(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
+                       profile: 'BubbleProfile', margin_ratio: float,
+                       placed: kg.Placed, segments: Sequence[Segment], *,
+                       vertical: bool, align: Align, target_px: float,
+                       original: float) -> Optional[tuple[float, float, KoharuPlan]]:
+    """Lay the planned slots out with Qt; reject when real shaping disagrees."""
+    source = item.layout
+    doc = item.document().clone()
+    try:
+        doc.setUndoRedoEnabled(False)
+        padding = source.effectPadding()
+        doc.setDocumentMargin(padding)
+        layout = type(source)(doc, item.fontformat)
+        layout.relayout_on_changed = False
+        layout.flow_profile = profile
+        layout.flow_margin = margin_ratio
+        device = source.paintDevice()
+        layout.setPaintDevice(device)
+        doc.setDocumentLayout(layout)
+        cursor = QTextCursor(doc)
+        layout.setMaxSize(rect.width() + 2 * padding, rect.height() + 2 * padding, False)
+        sizes.apply(cursor, target_px / original)
+        plan = _koharu_plan(
+            placed, segments, vertical=vertical, align=align, font_px=target_px,
+            width=rect.width(), height=rect.height(), margin=margin_ratio,
+            text=doc.toPlainText(),
+        )
+        layout.koharu_plan_override = plan
+        layout.reLayoutEverything()
+        if layout.flow_overflow:
+            return None
+        if layout.flow_line != len(plan.breaks):
+            return None
+        if not _ink_fits(layout, rect):
+            return None
+        actual = float(layout.max_font_size(to_px=True))
+        plan.font_px = actual
+        return float(target_px), actual, plan
+    finally:
+        doc.deleteLater()
+
+
+def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
+                         profile: 'BubbleProfile', margin_ratio: float,
+                         cap: Optional[float] = None
+                         ) -> Optional[tuple[float, float, KoharuPlan]]:
+    """Fit a bubble text with Koharu's real InPath placement and growth rules."""
+    source = item.layout
+    if not _koharu_eligible(source):
+        return None
+    original = float(source.max_font_size(to_px=True))
+    width = float(rect.width())
+    height = float(rect.height())
+    if original <= 0.0 or width <= 0.0 or height <= 0.0:
+        return None
+    vertical = bool(item.fontformat.vertical)
+    align = _koharu_alignment(item.fontformat, vertical)
+    style = dict(
+        vertical=vertical, align=align, anchor=Anchor.CENTER,
+        inset=float(margin_ratio), line_height=float(item.fontformat.line_spacing),
+    )
+    try:
+        segments = measure_document_segments(item.document(), vertical,
+                                             item.fontformat.letter_spacing)
+        if not segments:
+            return None
+        outline = _koharu_outline(profile, width, height, vertical)
+        _, placed = kg.fit_segments(segments, outline, **style)
+        target_px = original * placed.scale
+        if cap is not None and target_px > cap + 1e-6:
+            placed = kg.place(segments, outline, cap / original, **style)
+            if placed.overflowed:
+                return None
+            target_px = float(cap)
+        elif (cap is None and abs(target_px - original) <= max(0.5, original * 0.01)):
+            # Qt quantizes shaped advances to device pixels; grown Koharu
+            # outlines can then gain a fraction of a pixel on every refit.
+            # Keep a size that already fits when the solved change is tiny,
+            # so repeated auto layout settles instead of ratcheting upward.
+            current = kg.place(segments, outline, 1.0, **style)
+            if not current.overflowed and current.lines:
+                placed = current
+                target_px = original
+        if placed.overflowed and not placed.lines:
+            return None
+    except Exception as error:
+        LOGGER.debug('Koharu geometry fallback for block %s: %s', item.idx, error)
+        return None
+    return _verify_koharu_fit(
+        item, rect, sizes, profile, margin_ratio, placed, segments,
+        vertical=vertical, align=align, target_px=target_px, original=original,
+    )
+
+
 def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
                   profile: Optional[BubbleProfile], cap: Optional[float] = None,
-                  margin_ratio: Optional[float] = None,
-                  preserve_flow: bool = False) -> tuple[float, float]:
+                  margin_ratio: Optional[float] = None) -> tuple[float, float]:
     """Return the target and its fitted Qt size, zero for an overset fallback.
 
     >>> callable(_maximum_size)
@@ -568,7 +995,6 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         doc.setDocumentLayout(layout)
         cursor = QTextCursor(doc)
         actual = 0.
-        max_flow_lines: Optional[int] = None
 
         def measure(size: float, *, ceiling: bool = False) -> bool:
             nonlocal actual
@@ -578,8 +1004,6 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
             sizes.apply(cursor, size / original)
             layout.reLayoutEverything()
             if layout.flow_overflow:
-                return False
-            if max_flow_lines is not None and layout.flow_line > max_flow_lines:
                 return False
             drawn = layout.max_font_size(to_px=True)
             if cap is not None and drawn > cap + 1e-6:
@@ -613,12 +1037,6 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         # A notch can clear the gap between two lines as their pitch grows.
         # A single unbreakable line always straddles the same center.
         layout.flow_profile = profile
-        if preserve_flow and profile is not None:
-            reference = max(9., float(pcfg.global_fontformat.font_size))
-            layout.setMaxSize(rect.width() + 2 * padding, rect.height() + 2 * padding, False)
-            sizes.apply(cursor, reference / original)
-            layout.reLayoutEverything()
-            max_flow_lines = max(1, layout.flow_line or len(layout.flow_slots))
         if cap is not None and measure(cap):
             return cap, actual
         if profile is not None:
@@ -694,10 +1112,7 @@ class TextFit:
         self.original = item.layout.max_font_size(to_px=True)
         self.target = self.original
         self.fitted = 0.
-        self.broad_target = self.original
-        self.broad_fitted = 0.
-        self.flow_target = self.original
-        self.flow_fitted = 0.
+        self.plan: Optional[KoharuPlan] = None
         self.sizes = None
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
         if margin_ratio is None:
@@ -715,23 +1130,23 @@ class TextFit:
 
         self.target = self.original
         self.fitted = 0.
-        self.broad_target = self.original
-        self.broad_fitted = 0.
-        self.flow_target = self.original
-        self.flow_fitted = 0.
+        self.plan = None
         self.sizes = None
         if self.auto_size and self.original > 0:
             self.sizes = DocumentFontSizes(self.item.document())
-            self.target, self.fitted = _maximum_size(
-                self.item, self.rect, self.sizes, self.profile,
-                margin_ratio=self.margin_ratio,
-            )
-            self.broad_target, self.broad_fitted = self.target, self.fitted
-            self.flow_target, self.flow_fitted = self.target, self.fitted
-            if pcfg.koharu_font_sizing_flag and self.profile is not None:
-                self.flow_target, self.flow_fitted = _maximum_size(
+            result = None
+            if (pcfg.koharu_font_sizing_flag and self.profile is not None
+                    and self.item.blk.bubble_layout):
+                result = _koharu_maximum_size(
                     self.item, self.rect, self.sizes, self.profile,
-                    margin_ratio=self.margin_ratio, preserve_flow=True,
+                    self.margin_ratio,
+                )
+            if result is not None:
+                self.target, self.fitted, self.plan = result
+            else:
+                self.target, self.fitted = _maximum_size(
+                    self.item, self.rect, self.sizes, self.profile,
+                    margin_ratio=self.margin_ratio,
                 )
 
     def set_margin(self, margin_ratio: float) -> None:
@@ -745,21 +1160,23 @@ class TextFit:
         # A smaller size can move a row into a notch. Keep the individual
         # fit if there is no valid size at or below the requested cap.
         if self.fitted > cap:
+            result = None
+            if (self.plan is not None and self.item.blk.bubble_layout
+                    and self.profile is not None):
+                result = _koharu_maximum_size(
+                    self.item, self.rect, self.sizes, self.profile,
+                    self.margin_ratio, cap,
+                )
+            if result is not None:
+                self.target, self.fitted, self.plan = result
+                return
             target, fitted = _maximum_size(
                 self.item, self.rect, self.sizes, self.profile, cap,
                 margin_ratio=self.margin_ratio,
             )
             if fitted:
                 self.target, self.fitted = target, fitted
-                self.broad_target, self.broad_fitted = target, fitted
-                self.flow_target, self.flow_fitted = target, fitted
-
-    def prefer_flow_fit(self, use_flow: bool) -> None:
-        """Apply the flow-preserving fit, or its multi-column fallback."""
-        if use_flow and self.flow_fitted:
-            self.target, self.fitted = self.flow_target, self.flow_fitted
-        else:
-            self.target, self.fitted = self.broad_target, self.broad_fitted
+                self.plan = None
 
     def apply(self) -> FitResult:
         item = self.item
@@ -769,6 +1186,7 @@ class TextFit:
             item.blk.bubble_margin if item.blk.bubble_layout else None
         )
         item.layout.flow_profile = self.profile
+        item.layout.koharu_plan_override = self.plan
         was_repainting = item.repaint_on_changed
         item.repaint_on_changed = False
         try:
@@ -792,19 +1210,16 @@ class TextFit:
 def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
     """Choose each bubble's first margin that reaches 1.15x the page median.
 
-    Mirrors Koharu's page-size pass over the widest margin, followed by its
-    adaptive margins. The threshold only stops margin narrowing: every outline
-    keeps its measured best-fit size, as Koharu's PathFit::Best keeps growing
-    into the room left by a wider margin. Fits that would gain a row or column
-    beyond the layout at the reference size are capped while they remain near
-    the page size; when that multi-line layout adds at least 60% capacity, its
-    size is blended halfway with the capped fit, and below the page floor the
-    multi-line fit is kept. Shared-bubble grouping still runs afterwards.
+    Mirrors Koharu's size::page and size::roomier passes: the page baseline is
+    the upper median of the bubbles' real Best-fit draws at the widest (1.0 em)
+    margin, and each bubble narrows through 0.875 to 0.75 em only until its own
+    fit reaches 1.15 times that baseline. A fit keeps whatever size the Koharu
+    geometry solved for its chosen margin; there is no second fit flavour to
+    blend. Shared-bubble grouping still runs afterwards.
     """
     bubbles = [
         fit for fit in fits
-        if fit.fitted and fit.flow_fitted and fit.item.blk.bubble_layout
-        and fit.profile is not None
+        if fit.fitted and fit.item.blk.bubble_layout and fit.profile is not None
     ]
     if not bubbles:
         return
@@ -812,23 +1227,15 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
         if fit.margin_ratio != KOHARU_MARGINS[0]:
             fit.set_margin(KOHARU_MARGINS[0])
         fit.persist_margin = True
-    page_size = median_high(fit.flow_fitted for fit in bubbles)
+    page_size = median_high(fit.fitted for fit in bubbles)
     threshold = page_size * KOHARU_ROOMY
     for fit in bubbles:
-        if fit.flow_fitted >= threshold - 1e-6:
+        if fit.fitted >= threshold - 1e-6:
             continue
         for margin in KOHARU_MARGINS[1:]:
             fit.set_margin(margin)
-            if fit.flow_fitted >= threshold - 1e-6:
+            if fit.fitted >= threshold - 1e-6:
                 break
-    floor = page_size * KOHARU_NEAR
-    for fit in bubbles:
-        if fit.broad_fitted > fit.flow_fitted * KOHARU_MULTI_GAIN:
-            fit.limit(max((fit.flow_fitted + fit.broad_fitted) * .5, floor))
-        elif fit.flow_fitted >= floor - 1e-6:
-            fit.prefer_flow_fit(True)
-        else:
-            fit.prefer_flow_fit(False)
 
 
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
@@ -858,9 +1265,12 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
             if page_size is not None:
                 fit.limit(page_size)
             continue
-        # A Koharu crop has no measured source font. Keep unknowns together,
-        # independent of the translated sizes saved by a previous fitting.
-        source = block._detected_font_size
+        # Prefer the detector's measured source em; older projects only carry
+        # the legacy estimate or nothing. Unknowns stay together, independent
+        # of translated sizes saved by a previous fitting.
+        source = getattr(block, '_source_font_size', None)
+        if not isinstance(source, Real) or isinstance(source, bool) or not 0 < source <= np.finfo(float).max:
+            source = getattr(block, '_detected_font_size', None)
         if not isinstance(source, Real) or isinstance(source, bool) or not 0 < source <= np.finfo(float).max:
             source = 0.
         groups.setdefault(block.bubble_group, []).append((source, fit))
@@ -870,7 +1280,7 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
         first = 0
         while first < len(members):
             last = first + 1
-            while last < len(members) and members[last][0] >= .85 * members[first][0]:
+            while last < len(members) and members[last][0] >= KOHARU_ALIKE * members[first][0]:
                 last += 1
             alike = [fit for _, fit in members[first:last]]
             cap = min(fit.fitted for fit in alike)

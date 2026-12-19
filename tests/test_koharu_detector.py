@@ -20,7 +20,7 @@ from ballontranslator.modules import TEXTDETECTORS
 from ballontranslator.modules.base import merge_config_module_params
 from ballontranslator.modules.exceptions import ModuleRunError
 from ballontranslator.modules.textdetector import detector_koharu
-from ballontranslator.modules.textdetector.detector_koharu import KoharuDetector
+from ballontranslator.modules.textdetector.detector_koharu import KoharuDetector, estimate_source_font_size
 from ballontranslator.utils.io_utils import json_dump_nested_obj
 from ballontranslator.utils.bubble_shape import _text_mask_path, bubble_path
 from ballontranslator.utils.textblock import TextBlock
@@ -89,6 +89,20 @@ class KoharuTests(unittest.TestCase):
             self.assertEqual(restored.label, block.label)
             self.assertEqual(restored.lines, block.lines)
             self.assertEqual(restored.xyxy, block.xyxy)
+
+    def test_source_font_size_estimates_glyph_em(self) -> None:
+        horizontal = np.zeros((80, 120), bool)
+        horizontal[10:26, 10:20] = horizontal[10:26, 30:40] = True
+        horizontal[50:66, 10:60] = True
+        self.assertAlmostEqual(
+            estimate_source_font_size(horizontal, [0, 0, 120, 80], False), 16 / .9, delta=.1,
+        )
+        vertical = np.zeros((80, 120), bool)
+        vertical[10:22, 10:22] = vertical[30:42, 10:22] = True
+        self.assertAlmostEqual(
+            estimate_source_font_size(vertical, [0, 0, 120, 80], True), 12 / .9, delta=.1,
+        )
+        self.assertIsNone(estimate_source_font_size(np.zeros((10, 10), bool), [0, 0, 10, 10], False))
 
     def test_bubble_association_chooses_smallest_containing_mask(self) -> None:
         self.detector.num_select = 4

@@ -115,6 +115,59 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
     return (0.0 if abs(angle) < 3 else angle), vertical
 
 
+def estimate_source_font_size(foreground: np.ndarray, box, vertical: bool) -> Optional[float]:
+    """Estimate a lettering's source em from its projected glyph mask.
+
+    The trained detector does not return typography, so glyph ink is measured
+    directly: connected components give the median across-glyph extent, with
+    a run-length projection fallback for masks with merged or sparse pieces.
+
+    >>> mask = np.zeros((40, 60), bool)
+    >>> mask[10:30, 10:20] = True
+    >>> round(estimate_source_font_size(mask, [5, 5, 55, 35], False), 1)
+    22.2
+    """
+    height, width = foreground.shape[:2]
+    left, top, right, bottom = (int(round(float(value))) for value in box)
+    x0, y0 = max(0, min(left, width)), max(0, min(top, height))
+    x1, y1 = max(x0, min(right, width)), max(y0, min(bottom, height))
+    region = foreground[y0:y1, x0:x1]
+    if region.size == 0 or not region.any():
+        return None
+    extent = None
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        region.astype(np.uint8), connectivity=8,
+    )
+    parts = []
+    for index in range(1, count):
+        x, y, part_width, part_height, area = (int(value) for value in stats[index])
+        if area < 2 or part_width < 1 or part_height < 1:
+            continue
+        # A component covering the whole box is usually merged lettering; it
+        # still gives a bound through the projection fallback below.
+        parts.append(part_width if vertical else part_height)
+    if parts:
+        extent = float(np.median(parts))
+    else:
+        profile = region.sum(axis=0 if vertical else 1)
+        runs = []
+        current = 0
+        for value in profile:
+            if value:
+                current += 1
+            elif current:
+                runs.append(current)
+                current = 0
+        if current:
+            runs.append(current)
+        if runs:
+            extent = float(np.median(runs))
+    if extent is None or not math.isfinite(extent) or extent <= 0.0:
+        return None
+    # Upright CJK ink covers roughly nine tenths of its em box.
+    return float(min(max(extent / 0.9, 1.0), float(max(region.shape))))
+
+
 @register_textdetectors('koharu')
 class KoharuDetector(TextDetectorBase):
     """Load local Koharu weights only when the module worker requests them.
@@ -395,6 +448,7 @@ class KoharuDetector(TextDetectorBase):
             # numeric fallback; automatic typesetting measures its own range.
             block.font_size = max(1., min(x2 - x1, y2 - y1) * .25) * multiplier
             block._detected_font_size = -1
+            block._source_font_size = estimate_source_font_size(foreground, box, vertical)
             blocks.append(block)
             if not bubbles:
                 continue
