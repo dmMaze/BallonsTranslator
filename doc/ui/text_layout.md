@@ -183,9 +183,11 @@ to the page's median measured source em (when available), and each bubble
 narrows through 0.875 to 0.75 em only until its fit reaches 1.15 times that
 baseline. Before a plan is accepted its breaks are settled again with Qt's
 actual hinted metrics at the target size, so a boundary column cannot flip
-between the linear fit and the live layout. Vertical rotated graphemes occupy
-one cell each with BT's tight column width; each column box is centred in
-Koharu's wider pitch band so the group stays on the bubble's axis. The
+between the linear fit and the live layout. Vertical graphemes occupy one cell
+each with BT's tight column width; rotated characters follow BT's rotation
+sets while standard Roman ASCII letters and `!?.,` stay upright. Each column
+box is centred in Koharu's wider pitch band so the group stays on the
+bubble's axis. The
 chosen margin is saved per block and the settled breaks are rebuilt from the
 document on rendering, save and reload, so the same Koharu wrap is restored.
 Koharu detector blocks estimate their source em from glyph ink; texts sharing

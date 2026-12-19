@@ -654,13 +654,20 @@ def _line_advance(line, start: int, end: int) -> float:
     return abs(_line_x(line, end) - _line_x(line, start))
 
 
-def _rotates_in_vertical(char: str) -> bool:
+def _rotates_in_vertical(char: str, standard_roman: bool = True) -> bool:
+    """Whether BT's vertical layout rotates this character."""
     if not char or char.isspace():
         return False
-    if unicodedata.east_asian_width(char) in ('F', 'W'):
+    from .vertical_layout import (
+        PUNSET_HALF, PUNSET_STANDARD_VERTICAL_ROMAN, PUNSET_VERNEEDROTATE,
+    )
+    if standard_roman:
+        return char in PUNSET_STANDARD_VERTICAL_ROMAN
+    if char in PUNSET_VERNEEDROTATE:
+        return True
+    if char in PUNSET_HALF or unicodedata.east_asian_width(char) in ('F', 'W'):
         return False
-    name = unicodedata.name(char, '')
-    return char.isascii() or name.startswith(('LATIN ', 'ROMAN NUMERAL ', 'DIGIT '))
+    return unicodedata.name(char, '').startswith(('LATIN ', 'ROMAN NUMERAL '))
 
 
 def _segment_after(block_number: int, last_block: int, end: int, total: int) -> Break:
@@ -670,7 +677,8 @@ def _segment_after(block_number: int, last_block: int, end: int, total: int) -> 
 
 
 def measure_document_segments(document, vertical: bool,
-                              letter_spacing: float = 1.0) -> list[Segment]:
+                              letter_spacing: float = 1.0,
+                              standard_roman: bool = True) -> list[Segment]:
     """Measure a QTextDocument as Koharu segments at its current font sizes.
 
     Horizontal text uses Qt's line-break opportunities and shaped advances;
@@ -757,7 +765,7 @@ def measure_document_segments(document, vertical: bool,
                     ))
                     index += 1
                     continue
-                if _rotates_in_vertical(char):
+                if _rotates_in_vertical(char, standard_roman):
                     # BT lays rotated characters out one grapheme cell at a
                     # time and adds the semantic letter spacing to each
                     # vertical advance. Grouping a run such as "??" by its
@@ -865,7 +873,10 @@ def koharu_flow_plan(layout: 'SceneTextLayout', vertical: bool) -> Optional[Koha
         return None
     document = layout.document()
     align = _koharu_alignment(layout.fontformat, vertical)
-    segments = measure_document_segments(document, vertical, layout.letter_spacing)
+    segments = measure_document_segments(
+        document, vertical, layout.letter_spacing,
+        bool(getattr(layout.fontformat, 'standard_vertical_roman_alignment', True)),
+    )
     outline = _koharu_outline(layout.flow_profile, width, height, vertical)
     try:
         placed = kg.place(
@@ -937,7 +948,7 @@ def _verify_koharu_fit(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSi
 
 
 def _segments_at_px(document, vertical: bool, letter_spacing: float, ratio: float,
-                      sizes=None) -> list[Segment]:
+                      sizes=None, standard_roman: bool = True) -> list[Segment]:
     """Measure segments from a clone whose fonts are actually set at ratio.
 
     Qt hints glyph advances and cell heights at device pixels, so scaling
@@ -946,7 +957,8 @@ def _segments_at_px(document, vertical: bool, letter_spacing: float, ratio: floa
     applying the ratio gives the same shaped metrics BT will lay out with.
     """
     if abs(ratio - 1.0) <= 1e-9:
-        return measure_document_segments(document, vertical, letter_spacing)
+        return measure_document_segments(document, vertical, letter_spacing,
+                                         standard_roman)
     from .layout import DocumentFontSizes
     clone = document.clone()
     try:
@@ -955,7 +967,8 @@ def _segments_at_px(document, vertical: bool, letter_spacing: float, ratio: floa
         if sizes is None:
             sizes = DocumentFontSizes(document)
         sizes.apply(cursor, ratio)
-        return measure_document_segments(clone, vertical, letter_spacing)
+        return measure_document_segments(clone, vertical, letter_spacing,
+                                         standard_roman)
     finally:
         clone.deleteLater()
 
@@ -978,8 +991,10 @@ def _koharu_geometry(item: 'TextBlkItem', rect: QRectF, profile: 'BubbleProfile'
         vertical=vertical, align=align, anchor=Anchor.CENTER,
         inset=float(margin_ratio), line_height=float(item.fontformat.line_spacing),
     )
+    standard_roman = bool(getattr(item.fontformat, 'standard_vertical_roman_alignment', True))
     segments = _segments_at_px(item.document(), vertical,
-                               item.fontformat.letter_spacing, set_px / original)
+                               item.fontformat.letter_spacing, set_px / original,
+                               standard_roman=standard_roman)
     if not segments:
         return None
     outline = _koharu_outline(profile, width, height, vertical)
@@ -1020,6 +1035,7 @@ def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFont
         if geometry is None:
             return None
         original, set_px, vertical, align, style, segments, outline = geometry
+        standard_roman = bool(getattr(item.fontformat, 'standard_vertical_roman_alignment', True))
         _, placed = kg.fit_segments(segments, outline, **style)
         target_px = set_px * placed.scale
         if cap is not None and target_px > cap + 1e-6:
@@ -1045,7 +1061,7 @@ def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFont
         for _attempt in range(12):
             actual_segments = _segments_at_px(
                 item.document(), vertical, item.fontformat.letter_spacing,
-                target_px / original, sizes,
+                target_px / original, sizes, standard_roman,
             )
             actual_placed = kg.place(actual_segments, outline, 1.0, **style)
             if actual_placed.lines and not actual_placed.overflowed:

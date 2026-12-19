@@ -1585,7 +1585,7 @@ class BubbleLayoutTests(unittest.TestCase):
             self.assertEqual([fit.fitted for fit in alike], [40., 40.])
 
     @patch.object(pcfg, 'koharu_font_sizing_flag', True)
-    def test_koharu_regrows_tiny_saved_vertical_text_with_rotated_punctuation(self) -> None:
+    def test_koharu_regrows_tiny_saved_vertical_text_with_ascii_punctuation(self) -> None:
         frame = (0, 0, 210, 326)
         item = self.item('这是什么??', vertical=True, shape=False)
         item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
@@ -1594,8 +1594,8 @@ class BubbleLayoutTests(unittest.TestCase):
         item.layout.reLayoutEverything()
         fit = TextFit(item, auto_size=True, use_bubble_frame=True,
                       margin_ratio=1.0, persist_margin=True)
-        # '??' stays two rotated vertical cells; no missing column or tiny
-        # 9 px fallback should survive.
+        # In standard Roman mode '?' and '!' stay upright cells; no missing
+        # column or tiny 9 px fallback should survive.
         self.assertIsNotNone(fit.plan)
         result = fit.apply()
         self.assertFalse(result.overflow)
