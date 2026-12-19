@@ -7,7 +7,7 @@ from itertools import accumulate
 import math
 from numbers import Real
 import re
-from statistics import median, median_high, median_low
+from statistics import median, median_high
 from typing import Optional, Sequence, TYPE_CHECKING
 import unicodedata
 
@@ -333,9 +333,6 @@ class FlowPlan:
 
 KOHARU_MARGINS = (1.0, 0.875, 0.75)
 KOHARU_ROOMY = 1.15
-# BT's contour bands can follow a bulge farther than Koharu's anchored path
-# fit, so its widest-margin median runs about 8% high on irregular bubbles.
-KOHARU_PAGE_BIAS = 0.92
 
 
 def _bubble_inset(extent: float, margin_ratio: Optional[float] = None) -> float:
@@ -756,7 +753,10 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
     """Choose each bubble's first margin that reaches 1.15x the page median.
 
     Mirrors Koharu's page-size pass over the widest margin, followed by its
-    adaptive margins. Shared-bubble grouping still runs afterwards.
+    adaptive margins. The threshold only stops margin narrowing: every outline
+    keeps its measured best-fit size, as Koharu's PathFit::Best keeps growing
+    into the room left by a wider margin. Shared-bubble grouping still runs
+    afterwards.
     """
     bubbles = [
         fit for fit in fits
@@ -768,7 +768,7 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
         if fit.margin_ratio != KOHARU_MARGINS[0]:
             fit.set_margin(KOHARU_MARGINS[0])
         fit.persist_margin = True
-    page_size = median_low(fit.fitted for fit in bubbles) * KOHARU_PAGE_BIAS
+    page_size = median_high(fit.fitted for fit in bubbles)
     threshold = page_size * KOHARU_ROOMY
     for fit in bubbles:
         if fit.fitted >= threshold - 1e-6:
@@ -777,14 +777,6 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
             fit.set_margin(margin)
             if fit.fitted >= threshold - 1e-6:
                 break
-    # Koharu's best-fit growth also stops when an irregular outline drifts
-    # away from its anchor. BT's contour allows wider side bands, so cap
-    # curved/complex paths at the same roomy threshold; rectangles and
-    # ellipses retain their full grow-to-fill result.
-    for fit in bubbles:
-        nodes = len(fit.profile.shape.nodes)
-        if nodes > 4 and fit.fitted > threshold:
-            fit.limit(threshold)
 
 
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:

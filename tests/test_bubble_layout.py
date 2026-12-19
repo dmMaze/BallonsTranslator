@@ -1415,7 +1415,7 @@ class BubbleLayoutTests(unittest.TestCase):
             self.assertEqual([fit.fitted for fit in fits], [30., 30., 45., 45., 35.])
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             fits = [
-                Fit(100., margins={1.0: 100., 0.875: 110., 0.75: 120.}),
+                Fit(100., margins={1.0: 100., 0.875: 110., 0.75: 120.}, nodes=5),
                 Fit(49., margins={1.0: 49., 0.875: 55., 0.75: 60.}),
                 Fit(40., margins={1.0: 40., 0.875: 47., 0.75: 52.}),
                 Fit(37., margins={1.0: 37., 0.875: 40., 0.75: 44.}),
@@ -1423,9 +1423,9 @@ class BubbleLayoutTests(unittest.TestCase):
                 Fit(30., margins={1.0: 30., 0.875: 33., 0.75: 36.}),
             ]
             limit_dialogue_sizes(fits)
-            self.assertEqual([fit.fitted for fit in fits], [100., 49., 40., 40., 38., 36.])
+            self.assertEqual([fit.fitted for fit in fits], [100., 49., 47., 44., 38., 36.])
             self.assertEqual([fit.margin_ratio for fit in fits],
-                             [1.0, 1.0, 1.0, 0.875, 0.75, 0.75])
+                             [1.0, 1.0, 0.875, 0.75, 0.75, 0.75])
             self.assertTrue(all(fit.persist_margin for fit in fits))
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             fits = [
@@ -1433,10 +1433,10 @@ class BubbleLayoutTests(unittest.TestCase):
                 Fit(60., group, {1.0: 60., 0.875: 70., 0.75: 80.}),
             ]
             limit_dialogue_sizes(fits)
-            self.assertEqual([fit.fitted for fit in fits], [70., 70.])
-            self.assertEqual([fit.margin_ratio for fit in fits], [1.0, 0.875])
+            self.assertEqual([fit.fitted for fit in fits], [80., 80.])
+            self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
 
-    def test_koharu_complex_outline_caps_growth_at_roomy_threshold(self) -> None:
+    def test_koharu_complex_outline_keeps_full_growth(self) -> None:
         class Fit:
             def __init__(self, fitted: float, nodes: int) -> None:
                 self.fitted = fitted
@@ -1459,10 +1459,37 @@ class BubbleLayoutTests(unittest.TestCase):
         fits = [Fit(100., 5), Fit(60., 4), Fit(40., 4)]
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             limit_dialogue_sizes(fits)
-        threshold = 60. * 0.92 * 1.15
-        self.assertAlmostEqual(fits[0].fitted, threshold, places=4)
+        self.assertEqual(fits[0].fitted, 100.)
         self.assertEqual(fits[0].margin_ratio, 1.0)
         self.assertEqual(fits[1].fitted, 60.)
+
+    def test_koharu_baseline_uses_unbiased_upper_median(self) -> None:
+        class Fit:
+            def __init__(self, fitted: float, margins: dict[float, float]) -> None:
+                self.fitted = fitted
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=None,
+                    _detected_font_size=24.,
+                ))
+                self._margins = margins
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+                self.fitted = self._margins.get(margin, self.fitted)
+
+        fits = [
+            Fit(100., {1.0: 100., 0.875: 110., 0.75: 120.}),
+            Fit(60., {1.0: 60., 0.875: 70., 0.75: 80.}),
+        ]
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            limit_dialogue_sizes(fits)
+        # Upper median is 100, so the threshold is 115 and only the 0.75 em
+        # margin reaches it; a 0.92 bias would stop the first fit at 0.875.
+        self.assertEqual([fit.fitted for fit in fits], [120., 80.])
+        self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
 
     def test_adaptive_bubble_margin_persists_and_reloads(self) -> None:
         item = self.item('测试文字', vertical=True)
