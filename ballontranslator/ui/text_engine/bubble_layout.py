@@ -481,7 +481,14 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
     # Font metrics and raw glyph paths can disagree by a fractional pixel at
     # the baseline; this must not reject every size in an otherwise roomy box.
     frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
-    if layout.flow_profile is not None:
+    if getattr(layout, 'koharu_plan', None) is not None:
+        # Koharu erodes the outline by the font's em times its margin, not by
+        # the line slot's pitch. Using the pitch made _ink_fits reject valid
+        # Koharu placements near a margin and silently fell back to the
+        # legacy multi-column heuristic.
+        margin = layout.flow_margin
+        inset = layout.max_font_size(to_px=True) * (0.0 if margin is None else float(margin))
+    elif layout.flow_profile is not None:
         slot = layout.flow_slots[0]
         inset = _flow_inset(
             layout,
@@ -531,8 +538,13 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
                     low, high = layout.flow_profile.band(local.top() / rect.height(), local.bottom() / rect.height())
                     first, last, extent = local.left(), local.right(), rect.width()
                 # A negative bearing can place ink beyond the advance used
-                # to wrap the line, even when the slot itself fits.
-                if first < low * extent + inset - .1 or last > high * extent - inset + .1:
+                # to wrap the line, even when the slot itself fits. Koharu
+                # already kept its vector outline inset by em air; the 512px
+                # raster profile quantizes edges by up to half a sample, so
+                # allow that bias instead of rejecting text sitting on air.
+                band_tolerance = .75 if getattr(layout, 'koharu_plan', None) is not None else .1
+                if (first < low * extent + inset - band_tolerance
+                        or last > high * extent - inset + band_tolerance):
                     return False
         block = block.next()
     annotations = layout.annotation_ink_bounds()
@@ -916,11 +928,33 @@ def _verify_koharu_fit(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSi
         doc.deleteLater()
 
 
-def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
-                         profile: 'BubbleProfile', margin_ratio: float,
-                         cap: Optional[float] = None
-                         ) -> Optional[tuple[float, float, KoharuPlan]]:
-    """Fit a bubble text with Koharu's real InPath placement and growth rules."""
+def _segments_at_px(document, vertical: bool, letter_spacing: float, ratio: float,
+                      sizes=None) -> list[Segment]:
+    """Measure segments from a clone whose fonts are actually set at ratio.
+
+    Qt hints glyph advances and cell heights at device pixels, so scaling
+    metrics measured at another size drifts from the real layout by enough to
+    flip a line or column near its room boundary. Cloning the document and
+    applying the ratio gives the same shaped metrics BT will lay out with.
+    """
+    if abs(ratio - 1.0) <= 1e-9:
+        return measure_document_segments(document, vertical, letter_spacing)
+    from .layout import DocumentFontSizes
+    clone = document.clone()
+    try:
+        clone.setUndoRedoEnabled(False)
+        cursor = QTextCursor(clone)
+        if sizes is None:
+            sizes = DocumentFontSizes(document)
+        sizes.apply(cursor, ratio)
+        return measure_document_segments(clone, vertical, letter_spacing)
+    finally:
+        clone.deleteLater()
+
+
+def _koharu_geometry(item: 'TextBlkItem', rect: QRectF, profile: 'BubbleProfile',
+                     margin_ratio: float, base_px: Optional[float] = None):
+    """Measure the document and path at ``base_px``; None when ineligible."""
     source = item.layout
     if not _koharu_eligible(source):
         return None
@@ -929,26 +963,63 @@ def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFont
     height = float(rect.height())
     if original <= 0.0 or width <= 0.0 or height <= 0.0:
         return None
+    set_px = float(base_px) if base_px is not None and base_px > 0.0 else original
     vertical = bool(item.fontformat.vertical)
     align = _koharu_alignment(item.fontformat, vertical)
     style = dict(
         vertical=vertical, align=align, anchor=Anchor.CENTER,
         inset=float(margin_ratio), line_height=float(item.fontformat.line_spacing),
     )
+    segments = _segments_at_px(item.document(), vertical,
+                               item.fontformat.letter_spacing, set_px / original)
+    if not segments:
+        return None
+    outline = _koharu_outline(profile, width, height, vertical)
+    return original, set_px, vertical, align, style, segments, outline
+
+
+def _koharu_drawn_at(item: 'TextBlkItem', rect: QRectF, profile: 'BubbleProfile',
+                     margin_ratio: float, base_px: float) -> Optional[float]:
+    """Koharu's drawn Best-fit size when the text is set at ``base_px``.
+
+    size::page measures every dialogue text at the page's source size and
+    takes the median of these drawn sizes; no Qt verification is needed.
+    """
     try:
-        segments = measure_document_segments(item.document(), vertical,
-                                             item.fontformat.letter_spacing)
-        if not segments:
+        geometry = _koharu_geometry(item, rect, profile, margin_ratio, base_px)
+        if geometry is None:
             return None
-        outline = _koharu_outline(profile, width, height, vertical)
+        _original, set_px, _vertical, _align, style, segments, outline = geometry
         _, placed = kg.fit_segments(segments, outline, **style)
-        target_px = original * placed.scale
+        return float(set_px * placed.scale)
+    except Exception as error:
+        LOGGER.debug('Koharu page-size measurement failed for block %s: %s', item.idx, error)
+        return None
+
+
+def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
+                         profile: 'BubbleProfile', margin_ratio: float,
+                         cap: Optional[float] = None,
+                         base_px: Optional[float] = None
+                         ) -> Optional[tuple[float, float, KoharuPlan]]:
+    """Fit a bubble text with Koharu's real InPath placement and growth rules.
+
+    ``base_px`` is the set size the Best fit starts from: Koharu's page size
+    after size::page/lift, rather than BT's configured translation font.
+    """
+    try:
+        geometry = _koharu_geometry(item, rect, profile, margin_ratio, base_px)
+        if geometry is None:
+            return None
+        original, set_px, vertical, align, style, segments, outline = geometry
+        _, placed = kg.fit_segments(segments, outline, **style)
+        target_px = set_px * placed.scale
         if cap is not None and target_px > cap + 1e-6:
-            placed = kg.place(segments, outline, cap / original, **style)
+            placed = kg.place(segments, outline, cap / set_px, **style)
             if placed.overflowed:
                 return None
             target_px = float(cap)
-        elif (cap is None and abs(target_px - original) <= max(0.5, original * 0.01)):
+        elif cap is None and abs(target_px - set_px) <= max(0.5, set_px * 0.01):
             # Qt quantizes shaped advances to device pixels; grown Koharu
             # outlines can then gain a fraction of a pixel on every refit.
             # Keep a size that already fits when the solved change is tiny,
@@ -956,8 +1027,25 @@ def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFont
             current = kg.place(segments, outline, 1.0, **style)
             if not current.overflowed and current.lines:
                 placed = current
-                target_px = original
+                target_px = set_px
         if placed.overflowed and not placed.lines:
+            return None
+        # Settle the breaks once more with Qt's actual hinted metrics at the
+        # target size. A boundary line can otherwise flip by a fraction of a
+        # pixel between the linear model and the live layout.
+        settled = False
+        for _attempt in range(12):
+            actual_segments = _segments_at_px(
+                item.document(), vertical, item.fontformat.letter_spacing,
+                target_px / original, sizes,
+            )
+            actual_placed = kg.place(actual_segments, outline, 1.0, **style)
+            if actual_placed.lines and not actual_placed.overflowed:
+                segments, placed = actual_segments, actual_placed
+                settled = True
+                break
+            target_px *= 0.99
+        if not settled:
             return None
     except Exception as error:
         LOGGER.debug('Koharu geometry fallback for block %s: %s', item.idx, error)
@@ -1113,6 +1201,7 @@ class TextFit:
         self.target = self.original
         self.fitted = 0.
         self.plan: Optional[KoharuPlan] = None
+        self.base_px: Optional[float] = None
         self.sizes = None
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
         if margin_ratio is None:
@@ -1139,7 +1228,7 @@ class TextFit:
                     and self.item.blk.bubble_layout):
                 result = _koharu_maximum_size(
                     self.item, self.rect, self.sizes, self.profile,
-                    self.margin_ratio,
+                    self.margin_ratio, base_px=self.base_px,
                 )
             if result is not None:
                 self.target, self.fitted, self.plan = result
@@ -1148,6 +1237,25 @@ class TextFit:
                     self.item, self.rect, self.sizes, self.profile,
                     margin_ratio=self.margin_ratio,
                 )
+
+    def measure_drawn_at(self, base_px: float) -> float:
+        """The Koharu Best-fit drawn size when the text is set at base_px."""
+        if (self.auto_size and self.profile is not None
+                and self.item.blk.bubble_layout and self.original > 0):
+            value = _koharu_drawn_at(
+                self.item, self.rect, self.profile, self.margin_ratio, float(base_px),
+            )
+            if value is not None:
+                return value
+        return self.fitted
+
+    def set_base_size(self, base_px: float) -> None:
+        """Re-fit from Koharu's page size instead of BT's configured font size."""
+        base_px = float(base_px)
+        if self.base_px is not None and abs(self.base_px - base_px) <= 1e-6:
+            return
+        self.base_px = base_px
+        self._measure()
 
     def set_margin(self, margin_ratio: float) -> None:
         margin_ratio = float(margin_ratio)
@@ -1165,7 +1273,7 @@ class TextFit:
                     and self.profile is not None):
                 result = _koharu_maximum_size(
                     self.item, self.rect, self.sizes, self.profile,
-                    self.margin_ratio, cap,
+                    self.margin_ratio, cap, base_px=self.base_px,
                 )
             if result is not None:
                 self.target, self.fitted, self.plan = result
@@ -1227,7 +1335,36 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
         if fit.margin_ratio != KOHARU_MARGINS[0]:
             fit.set_margin(KOHARU_MARGINS[0])
         fit.persist_margin = True
-    page_size = median_high(fit.fitted for fit in bubbles)
+    # size::page sets each dialogue text to the page's median source size
+    # (when the detector measured one) before reading its Best-fit draw.
+    sources = []
+    for fit in bubbles:
+        source = getattr(fit.item.blk, '_source_font_size', None)
+        if (isinstance(source, Real) and not isinstance(source, bool)
+                and math.isfinite(source) and source > 0):
+            sources.append(float(source))
+    page_source = median_high(sources) if sources else None
+    koharu_fits = [fit for fit in bubbles
+                   if hasattr(fit, 'measure_drawn_at') and hasattr(fit, 'set_base_size')]
+    if koharu_fits:
+        baseline = []
+        for fit in bubbles:
+            if fit in koharu_fits:
+                base = page_source if page_source is not None else float(fit.original)
+                drawn = fit.measure_drawn_at(base)
+                if drawn and drawn > 0:
+                    baseline.append(drawn)
+            elif fit.fitted:
+                baseline.append(fit.fitted)
+        page_size = median_high(baseline) if baseline else None
+    else:
+        page_size = median_high(fit.fitted for fit in bubbles)
+    if not page_size or page_size <= 0:
+        return
+    # roomier() and placement start every text at the page size (lift() is not
+    # ported yet); BT's configured translation size is not a Koharu set size.
+    for fit in koharu_fits:
+        fit.set_base_size(page_size)
     threshold = page_size * KOHARU_ROOMY
     for fit in bubbles:
         if fit.fitted >= threshold - 1e-6:

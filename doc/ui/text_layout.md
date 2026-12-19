@@ -178,8 +178,12 @@ a halved inset at that floor, then further shrinking for Best-fit text; a path
 whose room still cannot hold its lines overflows inside its widest band.
 
 Placement follows `size.rs`: the page baseline is the upper median of the real
-Best-fit draws at the widest 1.0 em margin, and each bubble narrows through
-0.875 to 0.75 em only until its fit reaches 1.15 times that baseline. The
+Best-fit draws at the widest 1.0 em margin, measured after setting every text
+to the page's median measured source em (when available), and each bubble
+narrows through 0.875 to 0.75 em only until its fit reaches 1.15 times that
+baseline. Before a plan is accepted its breaks are settled again with Qt's
+actual hinted metrics at the target size, so a boundary column cannot flip
+between the linear fit and the live layout. The
 chosen margin is saved per block and the settled breaks are rebuilt from the
 document on rendering, save and reload, so the same Koharu wrap is restored.
 Koharu detector blocks estimate their source em from glyph ink; texts sharing

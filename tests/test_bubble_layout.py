@@ -1491,6 +1491,40 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertEqual([fit.fitted for fit in fits], [120., 80.])
         self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
 
+    def test_koharu_page_baseline_uses_source_median_and_set_base(self) -> None:
+        calls = []
+
+        class Fit:
+            def __init__(self, source: float, drawn: float) -> None:
+                self.fitted = drawn
+                self.original = 24.
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=None,
+                    _source_font_size=source,
+                ))
+
+            def measure_drawn_at(self, base: float) -> float:
+                calls.append(('measure', base))
+                return self.fitted
+
+            def set_base_size(self, base: float) -> None:
+                calls.append(('base', base))
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+
+        fits = [Fit(40., 46.), Fit(20., 30.)]
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            limit_dialogue_sizes(fits)
+        # Upper median source is 40: size::page reads every Best fit set at
+        # that em, gives 46, then placement uses 46 as the set size.
+        self.assertEqual(calls[:2], [('measure', 40.), ('measure', 40.)])
+        self.assertEqual(calls[2:], [('base', 46.), ('base', 46.)])
+        self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
+
     def test_koharu_roomier_stops_at_threshold_or_narrowest_margin(self) -> None:
         class Fit:
             def __init__(self, fitted: float, margins: dict[float, float]) -> None:
