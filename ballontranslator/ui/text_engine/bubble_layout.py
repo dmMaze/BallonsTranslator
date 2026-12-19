@@ -336,6 +336,9 @@ KOHARU_ROOMY = 1.15
 # A room holding under this share of the page size may wrap into more lines
 # or columns instead of being squeezed below the page's readable size.
 KOHARU_NEAR = 0.9
+# When multi-line flow adds at least this much capacity, blend its fit with the
+# flow-preserving one instead of jumping all the way to the unconstrained fill.
+KOHARU_MULTI_GAIN = 1.6
 
 
 def _bubble_inset(extent: float, margin_ratio: Optional[float] = None) -> float:
@@ -794,8 +797,9 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
     keeps its measured best-fit size, as Koharu's PathFit::Best keeps growing
     into the room left by a wider margin. Fits that would gain a row or column
     beyond the layout at the reference size are capped while they remain near
-    the page size; below that floor they keep their multi-line fit. Shared-
-    bubble grouping still runs afterwards.
+    the page size; when that multi-line layout adds at least 60% capacity, its
+    size is blended halfway with the capped fit, and below the page floor the
+    multi-line fit is kept. Shared-bubble grouping still runs afterwards.
     """
     bubbles = [
         fit for fit in fits
@@ -819,7 +823,12 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
                 break
     floor = page_size * KOHARU_NEAR
     for fit in bubbles:
-        fit.prefer_flow_fit(fit.flow_fitted >= floor - 1e-6)
+        if fit.broad_fitted > fit.flow_fitted * KOHARU_MULTI_GAIN:
+            fit.limit(max((fit.flow_fitted + fit.broad_fitted) * .5, floor))
+        elif fit.flow_fitted >= floor - 1e-6:
+            fit.prefer_flow_fit(True)
+        else:
+            fit.prefer_flow_fit(False)
 
 
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:

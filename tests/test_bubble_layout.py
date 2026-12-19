@@ -1511,7 +1511,7 @@ class BubbleLayoutTests(unittest.TestCase):
         self.assertEqual([fit.fitted for fit in fits], [120., 80.])
         self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
 
-    def test_koharu_flow_fit_limits_columns_but_keeps_cramped_fallback(self) -> None:
+    def test_koharu_flow_fit_caps_growth_blends_and_keeps_cramped_fallback(self) -> None:
         class Fit:
             def __init__(self, broad: float, flow: float, margins: dict[float, tuple[float, float]]) -> None:
                 self.fitted = self.broad_fitted = broad
@@ -1529,28 +1529,34 @@ class BubbleLayoutTests(unittest.TestCase):
                 self.margin_ratio = margin
                 self.broad_fitted, self.flow_fitted = self._margins.get(
                     margin, (self.broad_fitted, self.flow_fitted))
+                self.fitted = self.broad_fitted
 
             def prefer_flow_fit(self, use_flow: bool) -> None:
                 self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
+            def limit(self, cap: float) -> None:
+                self.fitted = min(self.fitted, cap)
+                self.broad_fitted = self.flow_fitted = self.fitted
+
         # The widest margin's flow fits are 34, 32 and 20, so the page
         # baseline is 32. The first two bubbles stop at 0.75 em with their
-        # single-column fits. The third would be squeezed below 90% of the
-        # page, so it falls back to its wider multi-line fit instead.
+        # single-column fits; their multi-line fits add over 60% capacity, so
+        # they blend halfway toward it. The third would be squeezed below 90%
+        # of the page, so it falls back to its wider multi-line fit instead.
         fits = [
-            Fit(60., 34., {
-                1.0: (60., 34.), 0.875: (65., 36.), 0.75: (70., 38.),
+            Fit(65., 34., {
+                1.0: (65., 34.), 0.875: (68., 36.), 0.75: (70., 38.),
             }),
             Fit(58., 32., {
-                1.0: (58., 32.), 0.875: (59., 33.), 0.75: (60., 34.),
+                1.0: (58., 32.), 0.875: (60., 33.), 0.75: (62., 34.),
             }),
             Fit(30., 20., {
-                1.0: (30., 20.), 0.875: (32., 22.), 0.75: (35., 25.),
+                1.0: (25., 20.), 0.875: (27., 22.), 0.75: (30., 25.),
             }),
         ]
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
             limit_dialogue_sizes(fits)
-        self.assertEqual([fit.fitted for fit in fits], [38., 34., 35.])
+        self.assertEqual([fit.fitted for fit in fits], [54., 48., 30.])
         self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75, 0.75])
 
     def test_adaptive_bubble_margin_persists_and_reloads(self) -> None:

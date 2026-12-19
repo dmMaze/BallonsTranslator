@@ -174,10 +174,11 @@ narrows to 0.875 or 0.75 em only until its text reaches 1.15 times that baseline
 That threshold only stops margin narrowing. Growth also preserves the number of
 flow rows or columns used at the configured reference font size, approximating
 Koharu's drift and sunk-line limits so a roomy bubble cannot gain columns just
-to grow larger. If that capped fit falls below 90% of the page baseline, the
-fitter falls back to its wider multi-line fit to avoid squeezing long or tiny
-text. The chosen margin is saved per block so rendering, save, and reload keep
-the same wrap; similar text sharing one bubble still uses one common size.
+to grow larger. When the wider multi-line fit adds at least 60% capacity, its
+size is blended halfway with the capped fit; below 90% of the page baseline the
+wider fit is kept to avoid squeezing long or tiny text. The chosen margin is
+saved per block so rendering, save, and reload keep the same wrap; similar text
+sharing one bubble still uses one common size.
 
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.
