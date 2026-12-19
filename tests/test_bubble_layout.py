@@ -1390,6 +1390,8 @@ class BubbleLayoutTests(unittest.TestCase):
                          margins: dict[float, float] | None = None,
                          nodes: int = 4) -> None:
                 self.fitted = fitted
+                self.broad_fitted = fitted
+                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(
@@ -1404,9 +1406,14 @@ class BubbleLayoutTests(unittest.TestCase):
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
                 self.fitted = self._margins.get(margin, self.fitted)
+                self.broad_fitted = self.flow_fitted = self.fitted
 
             def limit(self, cap: float) -> None:
                 self.fitted = min(self.fitted, cap)
+                self.broad_fitted = self.flow_fitted = self.fitted
+
+            def prefer_flow_fit(self, use_flow: bool) -> None:
+                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         group = 'a' * 32
         with patch.object(pcfg, 'koharu_font_sizing_flag', False):
@@ -1440,6 +1447,8 @@ class BubbleLayoutTests(unittest.TestCase):
         class Fit:
             def __init__(self, fitted: float, nodes: int) -> None:
                 self.fitted = fitted
+                self.broad_fitted = fitted
+                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(
@@ -1452,9 +1461,14 @@ class BubbleLayoutTests(unittest.TestCase):
 
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
+                self.broad_fitted = self.flow_fitted = self.fitted
 
             def limit(self, cap: float) -> None:
                 self.fitted = min(self.fitted, cap)
+                self.broad_fitted = self.flow_fitted = self.fitted
+
+            def prefer_flow_fit(self, use_flow: bool) -> None:
+                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         fits = [Fit(100., 5), Fit(60., 4), Fit(40., 4)]
         with patch.object(pcfg, 'koharu_font_sizing_flag', True):
@@ -1467,6 +1481,8 @@ class BubbleLayoutTests(unittest.TestCase):
         class Fit:
             def __init__(self, fitted: float, margins: dict[float, float]) -> None:
                 self.fitted = fitted
+                self.broad_fitted = fitted
+                self.flow_fitted = fitted
                 self.margin_ratio = 1.0
                 self.persist_margin = False
                 self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
@@ -1479,6 +1495,10 @@ class BubbleLayoutTests(unittest.TestCase):
             def set_margin(self, margin: float) -> None:
                 self.margin_ratio = margin
                 self.fitted = self._margins.get(margin, self.fitted)
+                self.broad_fitted = self.flow_fitted = self.fitted
+
+            def prefer_flow_fit(self, use_flow: bool) -> None:
+                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
 
         fits = [
             Fit(100., {1.0: 100., 0.875: 110., 0.75: 120.}),
@@ -1490,6 +1510,48 @@ class BubbleLayoutTests(unittest.TestCase):
         # margin reaches it; a 0.92 bias would stop the first fit at 0.875.
         self.assertEqual([fit.fitted for fit in fits], [120., 80.])
         self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75])
+
+    def test_koharu_flow_fit_limits_columns_but_keeps_cramped_fallback(self) -> None:
+        class Fit:
+            def __init__(self, broad: float, flow: float, margins: dict[float, tuple[float, float]]) -> None:
+                self.fitted = self.broad_fitted = broad
+                self.flow_fitted = flow
+                self.margin_ratio = 1.0
+                self.persist_margin = False
+                self.profile = SimpleNamespace(shape=SimpleNamespace(nodes=(0, 1, 2, 3)))
+                self.item = SimpleNamespace(blk=SimpleNamespace(
+                    label='text', bubble_layout=True, bubble_group=None,
+                    _detected_font_size=24.,
+                ))
+                self._margins = margins
+
+            def set_margin(self, margin: float) -> None:
+                self.margin_ratio = margin
+                self.broad_fitted, self.flow_fitted = self._margins.get(
+                    margin, (self.broad_fitted, self.flow_fitted))
+
+            def prefer_flow_fit(self, use_flow: bool) -> None:
+                self.fitted = self.flow_fitted if use_flow else self.broad_fitted
+
+        # The widest margin's flow fits are 34, 32 and 20, so the page
+        # baseline is 32. The first two bubbles stop at 0.75 em with their
+        # single-column fits. The third would be squeezed below 90% of the
+        # page, so it falls back to its wider multi-line fit instead.
+        fits = [
+            Fit(60., 34., {
+                1.0: (60., 34.), 0.875: (65., 36.), 0.75: (70., 38.),
+            }),
+            Fit(58., 32., {
+                1.0: (58., 32.), 0.875: (59., 33.), 0.75: (60., 34.),
+            }),
+            Fit(30., 20., {
+                1.0: (30., 20.), 0.875: (32., 22.), 0.75: (35., 25.),
+            }),
+        ]
+        with patch.object(pcfg, 'koharu_font_sizing_flag', True):
+            limit_dialogue_sizes(fits)
+        self.assertEqual([fit.fitted for fit in fits], [38., 34., 35.])
+        self.assertEqual([fit.margin_ratio for fit in fits], [0.75, 0.75, 0.75])
 
     def test_adaptive_bubble_margin_persists_and_reloads(self) -> None:
         item = self.item('测试文字', vertical=True)

@@ -171,9 +171,12 @@ that page-wide median cap with Koharu-style adaptive bubble margins. The widest
 1.0 em margin is measured first using the actual em font size rather than tight
 ink extent; the page baseline is the upper median of those fits. Each bubble
 narrows to 0.875 or 0.75 em only until its text reaches 1.15 times that baseline.
-That threshold only stops margin narrowing: every outline, including complex
-curved bubbles, keeps its measured best-fit size so a roomy bubble can grow to
-fill it. The chosen margin is saved per block so rendering, save, and reload keep
+That threshold only stops margin narrowing. Growth also preserves the number of
+flow rows or columns used at the configured reference font size, approximating
+Koharu's drift and sunk-line limits so a roomy bubble cannot gain columns just
+to grow larger. If that capped fit falls below 90% of the page baseline, the
+fitter falls back to its wider multi-line fit to avoid squeezing long or tiny
+text. The chosen margin is saved per block so rendering, save, and reload keep
 the same wrap; similar text sharing one bubble still uses one common size.
 
 Horizontal flow also uses the measured ink for baseline placement. Balanced line

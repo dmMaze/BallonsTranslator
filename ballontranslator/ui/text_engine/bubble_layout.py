@@ -333,6 +333,9 @@ class FlowPlan:
 
 KOHARU_MARGINS = (1.0, 0.875, 0.75)
 KOHARU_ROOMY = 1.15
+# A room holding under this share of the page size may wrap into more lines
+# or columns instead of being squeezed below the page's readable size.
+KOHARU_NEAR = 0.9
 
 
 def _bubble_inset(extent: float, margin_ratio: Optional[float] = None) -> float:
@@ -536,7 +539,8 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
 
 def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
                   profile: Optional[BubbleProfile], cap: Optional[float] = None,
-                  margin_ratio: Optional[float] = None) -> tuple[float, float]:
+                  margin_ratio: Optional[float] = None,
+                  preserve_flow: bool = False) -> tuple[float, float]:
     """Return the target and its fitted Qt size, zero for an overset fallback.
 
     >>> callable(_maximum_size)
@@ -561,6 +565,7 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         doc.setDocumentLayout(layout)
         cursor = QTextCursor(doc)
         actual = 0.
+        max_flow_lines: Optional[int] = None
 
         def measure(size: float, *, ceiling: bool = False) -> bool:
             nonlocal actual
@@ -570,6 +575,8 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
             sizes.apply(cursor, size / original)
             layout.reLayoutEverything()
             if layout.flow_overflow:
+                return False
+            if max_flow_lines is not None and layout.flow_line > max_flow_lines:
                 return False
             drawn = layout.max_font_size(to_px=True)
             if cap is not None and drawn > cap + 1e-6:
@@ -603,6 +610,12 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         # A notch can clear the gap between two lines as their pitch grows.
         # A single unbreakable line always straddles the same center.
         layout.flow_profile = profile
+        if preserve_flow and profile is not None:
+            reference = max(9., float(pcfg.global_fontformat.font_size))
+            layout.setMaxSize(rect.width() + 2 * padding, rect.height() + 2 * padding, False)
+            sizes.apply(cursor, reference / original)
+            layout.reLayoutEverything()
+            max_flow_lines = max(1, layout.flow_line or len(layout.flow_slots))
         if cap is not None and measure(cap):
             return cap, actual
         if profile is not None:
@@ -678,6 +691,10 @@ class TextFit:
         self.original = item.layout.max_font_size(to_px=True)
         self.target = self.original
         self.fitted = 0.
+        self.broad_target = self.original
+        self.broad_fitted = 0.
+        self.flow_target = self.original
+        self.flow_fitted = 0.
         self.sizes = None
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
         if margin_ratio is None:
@@ -695,6 +712,10 @@ class TextFit:
 
         self.target = self.original
         self.fitted = 0.
+        self.broad_target = self.original
+        self.broad_fitted = 0.
+        self.flow_target = self.original
+        self.flow_fitted = 0.
         self.sizes = None
         if self.auto_size and self.original > 0:
             self.sizes = DocumentFontSizes(self.item.document())
@@ -702,6 +723,13 @@ class TextFit:
                 self.item, self.rect, self.sizes, self.profile,
                 margin_ratio=self.margin_ratio,
             )
+            self.broad_target, self.broad_fitted = self.target, self.fitted
+            self.flow_target, self.flow_fitted = self.target, self.fitted
+            if pcfg.koharu_font_sizing_flag and self.profile is not None:
+                self.flow_target, self.flow_fitted = _maximum_size(
+                    self.item, self.rect, self.sizes, self.profile,
+                    margin_ratio=self.margin_ratio, preserve_flow=True,
+                )
 
     def set_margin(self, margin_ratio: float) -> None:
         margin_ratio = float(margin_ratio)
@@ -720,6 +748,15 @@ class TextFit:
             )
             if fitted:
                 self.target, self.fitted = target, fitted
+                self.broad_target, self.broad_fitted = target, fitted
+                self.flow_target, self.flow_fitted = target, fitted
+
+    def prefer_flow_fit(self, use_flow: bool) -> None:
+        """Apply the flow-preserving fit, or its multi-column fallback."""
+        if use_flow and self.flow_fitted:
+            self.target, self.fitted = self.flow_target, self.flow_fitted
+        else:
+            self.target, self.fitted = self.broad_target, self.broad_fitted
 
     def apply(self) -> FitResult:
         item = self.item
@@ -755,12 +792,15 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
     Mirrors Koharu's page-size pass over the widest margin, followed by its
     adaptive margins. The threshold only stops margin narrowing: every outline
     keeps its measured best-fit size, as Koharu's PathFit::Best keeps growing
-    into the room left by a wider margin. Shared-bubble grouping still runs
-    afterwards.
+    into the room left by a wider margin. Fits that would gain a row or column
+    beyond the layout at the reference size are capped while they remain near
+    the page size; below that floor they keep their multi-line fit. Shared-
+    bubble grouping still runs afterwards.
     """
     bubbles = [
         fit for fit in fits
-        if fit.fitted and fit.item.blk.bubble_layout and fit.profile is not None
+        if fit.fitted and fit.flow_fitted and fit.item.blk.bubble_layout
+        and fit.profile is not None
     ]
     if not bubbles:
         return
@@ -768,15 +808,18 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
         if fit.margin_ratio != KOHARU_MARGINS[0]:
             fit.set_margin(KOHARU_MARGINS[0])
         fit.persist_margin = True
-    page_size = median_high(fit.fitted for fit in bubbles)
+    page_size = median_high(fit.flow_fitted for fit in bubbles)
     threshold = page_size * KOHARU_ROOMY
     for fit in bubbles:
-        if fit.fitted >= threshold - 1e-6:
+        if fit.flow_fitted >= threshold - 1e-6:
             continue
         for margin in KOHARU_MARGINS[1:]:
             fit.set_margin(margin)
-            if fit.fitted >= threshold - 1e-6:
+            if fit.flow_fitted >= threshold - 1e-6:
                 break
+    floor = page_size * KOHARU_NEAR
+    for fit in bubbles:
+        fit.prefer_flow_fit(fit.flow_fitted >= floor - 1e-6)
 
 
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
