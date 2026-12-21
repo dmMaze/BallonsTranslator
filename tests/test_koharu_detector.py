@@ -440,6 +440,34 @@ class KoharuTests(unittest.TestCase):
                 self.assertEqual((restored.angle, restored.src_is_vertical, restored.vertical),
                                  (block.angle, vertical, vertical))
 
+    def test_tilted_lines_stay_inside_the_box_around_the_text(self) -> None:
+        self.detector.num_select = 1
+        y, x = np.mgrid[:160, :160] + 0.5
+        for name, center, size, angle, covered in (('horizontal', (80, 80), (120, 20), 10, .95),
+                                                   ('vertical', (80, 80), (20, 120), 10, .95),
+                                                   ('cut by the page', (25, 25), (90, 40), 20, .8)):
+            with self.subTest(name):
+                sin, cos = np.sin(np.deg2rad(angle)), np.cos(np.deg2rad(angle))
+                along = (x - center[0]) * cos + (y - center[1]) * sin
+                across = (y - center[1]) * cos - (x - center[0]) * sin
+                foreground = (np.abs(along) < size[0] / 2) & (np.abs(across) < size[1] / 2)
+                left, top, width, height = cv2.boundingRect(foreground.astype(np.uint8))
+                box = np.array([left + width / 2, top + height / 2, width, height]) / 160
+                self.detector.model.return_value = {
+                    'pred_logits': torch.tensor([[[20., -20., -20., -20., -20.]]]),
+                    'pred_boxes': torch.from_numpy(box[None, None]).float(),
+                    'pred_masks': torch.from_numpy(np.where(foreground, 2., -2.)[None, None]).float(),
+                }
+                _, (block,) = self.detector.detect(np.full((160, 160, 3), 255, np.uint8))
+                self.assertAlmostEqual(block.angle, angle, delta=.75)
+                line = block.lines_array()[0]
+                x1, y1, x2, y2 = block.xyxy
+                self.assertTrue(((line >= [x1, y1]) & (line <= [x2, y2])).all(), (block.xyxy, line.tolist()))
+                edge = line[1] - line[0]
+                self.assertAlmostEqual(np.rad2deg(np.arctan2(edge[1], edge[0])), angle, delta=2)
+                region = cv2.fillPoly(np.zeros((160, 160), np.uint8), [line.astype(np.int32)], 1)
+                self.assertGreater(region[foreground].mean(), covered)
+
     def test_each_instance_uses_its_own_mask_before_cleanup(self) -> None:
         self.detector.num_select = 2
         self.detector.model.return_value = {

@@ -115,6 +115,29 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
     return (0.0 if abs(angle) < 3 else angle), vertical
 
 
+def _tilted_line(mask: np.ndarray, angle: float) -> List[float]:
+    """Fit a line around the text of the mask along the axes of ``_mask_angle``.
+
+    Return the xywh to tilt around its center.
+
+    >>> mask = np.zeros((60, 60), bool)
+    >>> mask[20:40, 10:50] = True
+    >>> _tilted_line(mask, 0)
+    [10.0, 20.0, 40.0, 20.0]
+    """
+    radians = math.radians(angle)
+    sin, cos = math.sin(radians), math.cos(radians)
+    axes = np.array([[cos, sin], [-sin, cos]])
+    text = axes @ np.nonzero(mask)[::-1]
+    size = np.ptp(text, axis=1) + 1
+    center = (text.min(axis=1) + text.max(axis=1)) / 2 @ axes + 0.5
+    # Shrink the line evenly if its corners leave the mask: clipping them would change its angle.
+    bounds, limits = size @ np.abs(axes), np.array(mask.shape[::-1])
+    scale = min(1, *(limits / bounds))
+    center = np.clip(center, bounds * scale / 2, limits - bounds * scale / 2)
+    return [*(center - size * scale / 2).tolist(), *(size * scale).tolist()]
+
+
 @register_textdetectors('koharu')
 class KoharuDetector(TextDetectorBase):
     """Load local Koharu weights only when the module worker requests them.
@@ -386,7 +409,15 @@ class KoharuDetector(TextDetectorBase):
                 xyxy=[x1, y1, x2, y2], src_is_vertical=vertical,
                 label=('text', 'onomatopoeia')[label],
             )
-            block.set_lines_by_xywh([x1, y1, x2 - x1, y2 - y1], angle=-angle)
+            line, tilt = [x1, y1, x2 - x1, y2 - y1], 0
+            text = foreground[y1:y2, x1:x2]
+            if angle and text.any():
+                # The box bounds the tilted text. Tilting the box itself would take the
+                # line out of it, and out of the page near an edge.
+                left, top, *size = _tilted_line(text, angle)
+                if min(size) >= 2:  # Rounding its corners would collapse a thinner one.
+                    line, tilt = [x1 + left, y1 + top, *size], -angle
+            block.set_lines_by_xywh(line, angle=tilt, x_range=(x1, x2), y_range=(y1, y2))
             block.vertical = vertical
             examine_textblk(block, width, height)
             # Keep half-degree precision after the integer line-geometry estimates.
