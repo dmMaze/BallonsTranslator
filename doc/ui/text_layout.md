@@ -158,13 +158,23 @@ checked. The saved margin also applies to manual bubble wrapping. It ranges from
 The four-pixel minimum applies even at 0. Changing the setting reflows constrained
 text at its current font size.
 
-Automatic font sizing caps larger dialogue at the upper median of successful fits on
-the page, or within the selection for manual Auto Layout. Active bubbles take
+Automatic font sizing balances dialogue around the upper median of successful fits
+on the page, or within the selection for manual Auto Layout. Active bubbles take
 precedence over free Koharu text. Sound effects, blank text, legacy layouts
-and failed fits do not contribute. Within a shared bubble, sources within 15%
-of the largest in their group use a common size. Unmeasured sources form a
-separate group. The fitter checks smaller sizes against each contour and
-lowers the shared target again if needed. Opening a page keeps the saved sizes.
+and failed fits do not contribute. Short dialogue in an independent bubble
+can exceed the median if the ink leaves both dimensions less than half full.
+Growth requires extra clearance and a stable center. It preserves the configured
+margin and never changes the contour. Punctuation alone and distinctly smaller
+source lettering keep the median cap.
+
+Koharu records an optional source ink size in page pixels (`_source_font_size`)
+for comparison independently of the translation and the detector's font override.
+Within a shared bubble, sources within 15% of the largest in their group use
+a common size capped at the median. Smaller measured lettering is also capped
+at the size fitted for larger lettering. Unmeasured sources form a separate group.
+The fitter checks smaller sizes against each contour and lowers the shared
+target again if needed. Single-block Auto Layout still fits that block alone.
+Opening a page keeps the saved sizes.
 
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.

@@ -141,6 +141,9 @@ class TextBlock:
 
     deprecated_attributes: dict = field(default_factory = lambda: dict())
     text_layout_version: int = 0
+    # Measured source ink in page pixels. Unlike _detected_font_size this is
+    # evidence for dialogue comparisons, never a pipeline font override.
+    _source_font_size: Optional[float] = None
 
     @property
     def vertical(self):
@@ -297,6 +300,9 @@ class TextBlock:
         if not self._valid_bubble_group():
             LOGGER.warning('Ignoring invalid shared bubble group %r', self.bubble_group)
             self.bubble_group = None
+        if not self._valid_source_font_size():
+            LOGGER.warning('Ignoring invalid source font size %r', self._source_font_size)
+            self._source_font_size = None
         if self.xyxy is not None:
             self.xyxy = [int(num) for num in self.xyxy]
         if self.distance is not None:
@@ -572,6 +578,10 @@ class TextBlock:
             and re.fullmatch('[0-9a-f]{32}', self.bubble_group) is not None
         )
 
+    def _valid_source_font_size(self) -> bool:
+        size = self._source_font_size
+        return size is None or (type(size) in (int, float) and 0 < size <= 1e7)
+
     def to_dict(self, deep_copy=False):
         if self.bubble_shape is not None and not isinstance(self.bubble_shape, BubbleShape):
             raise TypeError('bubble_shape must be a BubbleShape or None')
@@ -579,6 +589,8 @@ class TextBlock:
             raise ValueError('bubble_layout requires a boolean and an attached shape when enabled')
         if not self._valid_bubble_group():
             raise ValueError('bubble_group requires a UUID hex string and an attached shape')
+        if not self._valid_source_font_size():
+            raise ValueError('source font size must be a positive page measurement')
         blk_dict = vars(self)
         if deep_copy:
             blk_dict = copy.deepcopy(blk_dict)

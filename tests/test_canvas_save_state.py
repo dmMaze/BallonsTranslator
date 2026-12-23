@@ -234,6 +234,61 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertTrue(reloaded.pages['01.png'][0].bubble_layout)
         self.assertEqual(reloaded.pages['01.png'][0].translation, 'Hello\nworld')
 
+    @patch.multiple(C.pcfg, let_fntsize_flag=0, bubble_margin_ratio=.75)
+    def test_sparse_dialogue_selection_and_page_agree_after_undo_and_reload(self) -> None:
+        self.item.setSelected(False)
+        items = []
+        for frame in [(0, 0, 110, 65), (0, 80, 110, 65), (120, 0, 275, 195)]:
+            item = self.manager.addTextBlock(TextBlock(
+                _bounding_rect=list(frame), det_model='koharu', translation='Hi',
+                bubble_layout=True, bubble_shape=BubbleShape.rectangle(frame),
+                fontformat=FontFormat(font_family='DejaVu Sans', font_size=9, alignment=1),
+            ))
+            item.setSelected(True)
+            items.append(item)
+        before = [item.toHtml() for item in items]
+        history = self.canvas.text_undo_stack.index()
+        self.manager.onAutoLayoutTextblks()
+        self.assertEqual(self.canvas.text_undo_stack.index(), history + 1)
+        sizes = [item.layout.max_font_size(to_px=True) for item in items]
+        self.assertGreater(sizes[0], 9)
+        self.assertGreater(sizes[-1], sizes[0])
+        self.canvas.undo_textedit()
+        self.assertEqual([item.toHtml() for item in items], before)
+        self.canvas.redo_textedit()
+        self._save_page()
+        # A single-block refit can grow further. Undo it, then repeat the
+        # page-sized selection without discarding the pending redo.
+        for item in items[:-1]:
+            item.setSelected(False)
+        cursor = items[-1].textCursor()
+        cursor.setPosition(1)
+        items[-1].setTextCursor(cursor)
+        self.manager.onAutoLayoutTextblks()
+        single_size = items[-1].layout.max_font_size(to_px=True)
+        self.assertGreater(single_size, sizes[-1])
+        self.assertEqual(items[-1].textCursor().position(), 1)
+        self.assertAlmostEqual(C.active_format.font_size, single_size)
+        self.canvas.undo_textedit()
+        self.assertAlmostEqual(C.active_format.font_size, sizes[-1])
+        for item in items[:-1]:
+            item.setSelected(True)
+        self.manager.onAutoLayoutTextblks()
+        self.assertEqual(self.canvas.text_undo_stack.index(), history + 1)
+        self.assertFalse(self.canvas.text_change_unsaved())
+        self.canvas.redo_textedit()
+        self.assertAlmostEqual(items[-1].layout.max_font_size(to_px=True), single_size)
+        reloaded = ProjImgTrans(self.directory.name)
+        for block, size in zip(reloaded.pages['01.png'][1:], sizes):
+            self.assertAlmostEqual(block.font_size, size, delta=.1)
+        self.project.pages['01.png'] = reloaded.pages['01.png'][1:]
+        self.manager.auto_textlayout_flag = True
+        self.manager.updateSceneTextitems()
+        self.manager.auto_textlayout_flag = False
+        for item, size in zip(self.manager.textblk_item_list, sizes):
+            self.assertAlmostEqual(item.layout.max_font_size(to_px=True), size, delta=.1)
+            self.assertEqual(item.toPlainText(), 'Hi')
+
     def test_koharu_pipeline_fit_keeps_source_frame_and_obeys_auto_flag(self) -> None:
         block = TextBlock(
             [20, 20, 160, 80], _bounding_rect=[20, 20, 140, 60],

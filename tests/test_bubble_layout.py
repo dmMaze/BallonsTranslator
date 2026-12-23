@@ -4,6 +4,7 @@ import subprocess
 import sys
 import textwrap
 import unittest
+from typing import Optional
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -145,6 +146,18 @@ class BubbleLayoutTests(unittest.TestCase):
                 self.assertTrue(block.bubble_layout)
                 self.assertEqual(block.translation, 'retained')
                 block.bubble_group = invalid
+                with self.assertRaises(ValueError):
+                    json.dumps(block, cls=TextBlkEncoder)
+
+    def test_source_size_load_is_permissive_and_save_is_strict(self) -> None:
+        self.assertIsNone(TextBlock()._source_font_size)
+        for value in (False, 0, -1, '12', [], float('nan'), float('inf'), 10**400):
+            with self.subTest(value=value), patch('ballontranslator.utils.textblock.LOGGER.warning') as warning:
+                block = TextBlock(translation='keep', _source_font_size=value)
+                warning.assert_called_once()
+                self.assertEqual(block.translation, 'keep')
+                self.assertIsNone(block._source_font_size)
+                block._source_font_size = value
                 with self.assertRaises(ValueError):
                     json.dumps(block, cls=TextBlkEncoder)
 
@@ -580,6 +593,94 @@ class BubbleLayoutTests(unittest.TestCase):
                 self.assertGreaterEqual(result.font_size, pixels)
                 item.setFontSize((result.font_size + 1) * 72 / shared.LDPI)
                 self.assertTrue(fit_text_in_shape(item, auto_size=False).overflow)
+
+    def dialogue_fit(self, text: str, width: int, height: int, *, vertical: bool = False,
+                     source: Optional[float] = None) -> TextFit:
+        item = self.item(text, vertical=vertical, shape=False)
+        frame = (0, 0, width, height)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        item.blk._source_font_size = source
+        return TextFit(item, auto_size=True)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_sparse_dialogue_can_grow_but_small_asides_and_punctuation_stay_capped(self) -> None:
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                small = (96, 146) if vertical else (146, 96)
+                large = (300, 490) if vertical else (490, 300)
+                ordinary = [self.dialogue_fit('AB', *small, vertical=vertical, source=20) for _ in range(5)]
+                short, aside, shout, punctuation = [
+                    self.dialogue_fit(text, *large, vertical=vertical, source=source)
+                    for text, source in [('Hi', None), ('Hi', 12), ('Hi', 60), ('...', None)]
+                ]
+                median_size = ordinary[0].fitted
+                maximum = short.fitted
+                fits = ordinary + [short, aside, shout, punctuation]
+                limit_dialogue_sizes(fits)
+                self.assertGreater(short.fitted, median_size)
+                self.assertGreaterEqual(shout.fitted, short.fitted)
+                self.assertLess(shout.fitted, maximum)
+                self.assertAlmostEqual(aside.fitted, median_size, delta=.1)
+                self.assertAlmostEqual(punctuation.fitted, median_size, delta=.1)
+                for fit in fits:
+                    result = fit.apply()
+                    self.assertFalse(result.overflow)
+                    self.assertAlmostEqual(fit.item.blk.font_size, result.font_size, delta=.1)
+                before = [(fit.item.toHtml(), fit.item.document().availableUndoSteps()) for fit in fits]
+                repeated = [TextFit(fit.item, auto_size=True) for fit in fits]
+                limit_dialogue_sizes(repeated)
+                for fit, state in zip(repeated, before):
+                    fit.apply()
+                    self.assertEqual((fit.item.toHtml(), fit.item.document().availableUndoSteps()), state)
+                self.assertAlmostEqual(fit_text_in_shape(short.item, auto_size=True).font_size, maximum, delta=.1)
+
+    def test_typing_at_the_start_uses_the_fitted_run_after_undo_and_redo(self) -> None:
+        item = self.item('Hello')
+        doc = item.document()
+        original = item.layout.max_font_size()
+        fit_text_in_shape(item, auto_size=True)
+        fitted = item.layout.max_font_size()
+        self.assertGreater(fitted, original)
+        self.assertAlmostEqual(item.textCursor().charFormat().font().pointSizeF(), fitted)
+        doc.undo()
+        self.assertAlmostEqual(item.textCursor().charFormat().font().pointSizeF(), original)
+        doc.redo()
+        item.startEdit()
+        item.insert_plain_text_at_cursor('A')
+        self.assertEqual(item.toPlainText(), 'AHello')
+        self.assertAlmostEqual(doc.find('A').charFormat().font().pointSizeF(), fitted)
+
+    @patch.object(pcfg, 'bubble_margin_ratio', .75)
+    def test_growth_requires_clearance_and_a_stable_center(self) -> None:
+        # The larger line crosses the notch, shifting its center to the right.
+        points = ((0, 0), (1, 0), (1, 1), (0, 1), (0, .72), (.25, .72), (.25, .59), (0, .59))
+        shape = BubbleShape((0, 0, 490, 300), tuple(point * 3 for point in points))
+        item = self.item('Hi', shape=False)
+        item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+        shifted = TextFit(item, auto_size=True)
+        shallow = self.dialogue_fit('Hi', 490, 115)
+        roomy = self.dialogue_fit('Hi', 490, 300)
+        ordinary = [self.dialogue_fit('AB', 146, 96) for _ in range(4)]
+        median_size = ordinary[0].fitted
+        for fit in (shallow, shifted, roomy):
+            self.assertGreater(fit.fitted, median_size)
+        limit_dialogue_sizes(ordinary + [shallow, shifted, roomy])
+        self.assertGreater(roomy.fitted, median_size)
+        for fit in (shallow, shifted):
+            self.assertAlmostEqual(fit.fitted, median_size, delta=.1)
+            self.assertFalse(fit.apply().overflow)
+
+    def test_shared_bubble_preserves_source_size_order(self) -> None:
+        for first, second, together in ((None, None, True), (18, 20, True), (10, 20, False),
+                                        (20, 10, True), (20, None, False)):
+            with self.subTest(first=first, second=second):
+                small = self.dialogue_fit('Hi', 160, 100, source=first)
+                large = self.dialogue_fit('Hi', 320, 260, source=second)
+                small.item.blk.bubble_group = large.item.blk.bubble_group = 'a' * 32
+                initial = large.fitted
+                self.assertGreater(initial, small.fitted)
+                limit_dialogue_sizes([small, large])
+                self.assertAlmostEqual(large.fitted, small.fitted if together else initial, delta=.1)
 
     @patch.object(pcfg, 'bubble_margin_ratio', .75)
     def test_shared_size_crosses_a_gap_in_the_larger_members_valid_sizes(self) -> None:

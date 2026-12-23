@@ -444,6 +444,8 @@ class KoharuTests(unittest.TestCase):
                 np.testing.assert_array_equal(mask, expected_cleanup(foreground.astype(np.uint8) * 255))
                 self.assertEqual(block.src_is_vertical, vertical)
                 self.assertEqual(block.vertical, vertical)
+                self.assertAlmostEqual(block._source_font_size, 4, delta=1)
+                self.assertEqual(block._detected_font_size, -1)
                 expected_angle = 0 if abs(angle) < 3 else angle
                 self.assertAlmostEqual(block.angle, expected_angle, delta=.75)
                 line = block.lines_array()[0]
@@ -454,8 +456,22 @@ class KoharuTests(unittest.TestCase):
                 self.assertGreater(crop.shape[1], 0)
                 self.assertTrue(np.any(crop < 128))
                 restored = TextBlock(**json.loads(json_dump_nested_obj(block.to_dict())))
+                self.assertEqual(restored._source_font_size, block._source_font_size)
                 self.assertEqual((restored.angle, restored.src_is_vertical, restored.vertical),
                                  (block.angle, vertical, vertical))
+
+    def test_source_measurement_weights_ink_across_strokes_and_small_readings(self) -> None:
+        mask = np.zeros((100, 200), bool)
+        # Disconnected glyph parts in two lines, with narrow readings and
+        # sparse noise between the lines.
+        mask[12:16, 15:155] = mask[51:55, 15:155] = True
+        mask[20:40, 10:190:2] = mask[60:80, 10:190:2] = True
+        mask[40:60, 99] = True
+        for vertical, ink in ((False, mask), (True, mask.T)):
+            with self.subTest(vertical=vertical):
+                _, direction, size = detector_koharu._mask_typography(ink, np.array([0, 0, *ink.shape[::-1]]))
+                self.assertEqual(direction, vertical)
+                self.assertAlmostEqual(size, 20, delta=1)
 
     def test_each_instance_uses_its_own_mask_before_cleanup(self) -> None:
         self.detector.num_select = 2
@@ -470,6 +486,7 @@ class KoharuTests(unittest.TestCase):
         _, blocks = self.detector.detect(image)
         self.assertEqual({block.label: block.src_is_vertical for block in blocks},
                          {'text': False, 'onomatopoeia': True})
+        self.assertIsNone(next(b for b in blocks if b.label == 'onomatopoeia')._source_font_size)
 
     def test_ambiguous_or_empty_masks_fall_back_to_box_shape(self) -> None:
         mask = np.zeros((80, 80), bool)
@@ -479,22 +496,24 @@ class KoharuTests(unittest.TestCase):
             for box, vertical in (([10, 0, 50, 80], True), ([0, 10, 80, 50], False),
                                   ([0, 0, 80, 80], False)):
                 with self.subTest(populated=populated, box=box):
-                    self.assertEqual(detector_koharu._mask_angle(mask, np.array(box)), (0., vertical))
+                    angle, direction, size = detector_koharu._mask_typography(mask, np.array(box))
+                    self.assertEqual((angle, direction), (0., vertical))
+                    self.assertEqual(size, 20 if populated else None)
         # A nearly square mask uses the box inside the 2% tie margin, but not beyond it.
         for width, vertical in ((49, False), (48, True)):
             mask = np.zeros((160, 160), bool)
             mask[30:80, 30:30 + width] = True
-            self.assertEqual(detector_koharu._mask_angle(mask, np.array([10, 20, 150, 100])),
+            self.assertEqual(detector_koharu._mask_typography(mask, np.array([10, 20, 150, 100]))[:2],
                              (0., vertical))
 
     def test_direction_samples_only_the_box_margin_and_clips_page_edges(self) -> None:
         foreground = np.zeros((160, 160), bool)
         foreground[1:4, :35] = foreground[25:28, :35] = foreground[49:52, :35] = True
         box = np.array([-1.25, -1.5, 36.25, 54.5])
-        expected = detector_koharu._mask_angle(foreground, box)
-        self.assertEqual(expected, (0., False))
+        expected = detector_koharu._mask_typography(foreground, box)
+        self.assertEqual(expected, (0., False, 3.))
         foreground[:, 45:150] = True
-        self.assertEqual(detector_koharu._mask_angle(foreground, box), expected)
+        self.assertEqual(detector_koharu._mask_typography(foreground, box), expected)
 
     def test_rgba_and_inference_failures_use_shared_entrypoint(self) -> None:
         mask, blocks = self.detector.detect(np.dstack((self.img, np.full((40, 80), 255, np.uint8))))

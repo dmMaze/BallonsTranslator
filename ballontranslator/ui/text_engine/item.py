@@ -1373,15 +1373,19 @@ class TextBlkItem(QGraphicsTextItem):
     def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        min_font_size = font_point_size(self.textCursor().charFormat().font())
+        # After a whole-document resize the insertion format can still carry
+        # the previous size. Only use it when there are no formatted runs.
+        min_font_size = None
         while block.isValid():
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
                 font_size = font_point_size(fragment.charFormat().font())
-                min_font_size = min(min_font_size, font_size)
+                min_font_size = font_size if min_font_size is None else min(min_font_size, font_size)
                 it += 1
             block = block.next()
+        if min_font_size is None:
+            min_font_size = font_point_size(self.textCursor().charFormat().font())
         if to_px:
             min_font_size = pt2px(min_font_size)
         return min_font_size
@@ -2193,21 +2197,24 @@ class TextBlkItem(QGraphicsTextItem):
         sizes: Optional[DocumentFontSizes] = None,
         **kwargs,
     ) -> None:
+        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
+        # Nested edits need metrics before the outer command ends. Keep the
+        # explicit rebuild, but skip its duplicate at Qt's endEditBlock().
+        relayout = self.layout.relayout_on_changed
         self.layout.relayout_on_changed = False
-        _, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        doc = self.document()
-        cursor = QTextCursor(doc)
-        (sizes or DocumentFontSizes(doc)).apply(cursor, value)
-        self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._update_effect_padding()
-        if self.effect_renderer.has_generated_effect_layers():
-            repaint_background = True
-        # Active contours constrain the text; squeezing their frame would reshape them.
-        if clip_size and self.layout.flow_profile is None:
-            self.squeezeBoundingRect(True, repaint=False)
+        try:
+            (sizes or DocumentFontSizes(self.document())).apply(cursor, value)
+            self.layout.reLayoutEverything()
+            self._update_effect_padding()
+            if self.effect_renderer.has_generated_effect_layers():
+                repaint_background = True
+            # Active contours constrain the text; squeezing their frame would reshape them.
+            if clip_size and self.layout.flow_profile is None:
+                self.squeezeBoundingRect(True, repaint=False)
 
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+            self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        finally:
+            self.layout.relayout_on_changed = relayout
         
 
     def setFontSize(self, value: float, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, clip_size: bool = False, **kwargs):

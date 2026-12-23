@@ -1105,8 +1105,8 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
                 'Fit translated text to balloon regions. Koharu blocks use saved bubble shapes; '
                 'automatic font sizing follows Pipeline Font Formatting.'
             ) + '\n' + self.tr(
-                'With automatic font sizing, limit larger dialogue to the median size on the page '
-                'or in the selection. Similar text in a shared bubble uses one size that fits all its parts.'
+                'Automatic font sizing balances dialogue around the page or selection median. '
+                'Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.'
             ),
         )
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)

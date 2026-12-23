@@ -915,8 +915,8 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
-        <source>With automatic font sizing, limit larger dialogue to the median size on the page or in the selection. Similar text in a shared bubble uses one size that fits all its parts.</source>
-        <translation>自動調整字級時，較大的對白字級會縮小至目前頁面或選取範圍內對白字級的中位數。同一氣泡內原文字級相近的各段對白，會統一使用能容納所有段落的字級。</translation>
+        <source>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.</source>
+        <translation>自動調整字級時，以目前頁面或選取範圍內對白字級的中位數為基準。氣泡內空間充足時，短對白可適度放大。同一氣泡內原文字級相近的各段對白會統一字級。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1156"/>
