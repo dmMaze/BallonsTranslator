@@ -833,8 +833,8 @@ Delete: remove as âncoras selecionadas. Esc: cancela o arraste atual.</translat
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
-        <source>With automatic font sizing, limit larger dialogue to the median size on the page or in the selection. Similar text in a shared bubble uses one size that fits all its parts.</source>
-        <translation>Com o tamanho automático da fonte, limita os diálogos maiores ao tamanho mediano da página ou da seleção. Textos parecidos em um mesmo balão usam um só tamanho que caiba em todas as partes.</translation>
+        <source>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.</source>
+        <translation>O ajuste automático usa como referência a mediana dos tamanhos de fonte dos diálogos na página ou na seleção. Falas curtas podem ter letras maiores se houver espaço no balão. No mesmo balão, falas com letras de tamanhos semelhantes no original recebem o mesmo tamanho de fonte.</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>
@@ -3529,21 +3529,31 @@ Arraste as âncoras e as alças; clique duas vezes na curva para adicionar uma �
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="371"/>
+        <source>Expand the cleaned mask by this many pixels. Set to 0 to disable.</source>
+        <translation>Expande a máscara após a limpeza pelo número de pixels indicado. Use 0 para desativar.</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <source>Mask dilation</source>
+        <translation>Dilatação da máscara</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
         <source>Scales the fallback size. Auto layout instead fits translated text to the flow area.</source>
         <translation>Ajusta a escala do tamanho de reserva. O layout automático, por sua vez, encaixa o texto traduzido na área de fluxo.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
         <source>Font size multiplier</source>
         <translation>Multiplicador do tamanho da fonte</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="383"/>
         <source>text: dialogue/captions. onomatopoeia: sound effects. Unchecked types add no blocks or cleanup masks.</source>
         <translation>text: diálogos/legendas. onomatopoeia: efeitos sonoros. Tipos desmarcados não adicionam blocos nem máscaras de limpeza.</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="386"/>
         <source>Types</source>
         <translation>Tipos</translation>
     </message>
