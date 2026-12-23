@@ -2257,9 +2257,12 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         )
         self.assertEqual(before_red, 0)
         self.assertGreater(after_red, 0)
-        self.assertGreater(np.count_nonzero(
-            (after[..., 2] > 180) & (after[..., 3] > 0)
-        ), 0)
+        # A shifted cache can leave just a few antialiased blue pixels behind
+        # the preedit. The committed glyph must remain visibly blue.
+        before_blue = np.count_nonzero((before[..., 2] > 180) & (before[..., 3] > 128))
+        after_blue = np.count_nonzero((after[..., 2] > 180) & (after[..., 3] > 128))
+        self.assertGreater(before_blue, 0)
+        self.assertGreater(after_blue, before_blue * .75)
         view.close()
 
     def test_deferred_cursor_is_visible_over_neutral_effect_surface(self):

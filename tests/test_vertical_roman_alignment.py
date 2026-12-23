@@ -310,7 +310,20 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
         self.assertTrue(item.shape().contains(outside))
         self.assertIn(item, scene.items(item.mapToScene(outside)))
 
-    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self):
+    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self) -> None:
+        def check_bounds(item: TextBlkItem) -> None:
+            ink = item.layout.native_ink_bounds()
+            self.assertFalse(ink.isEmpty())
+            geometry = item.geometry_controller
+            required = geometry.source_rect().united(ink.adjusted(-1, -1, 1, 1))
+            paint = geometry.source_paint_rect()
+            # The guard must fit inside the repaint region. Only its origin
+            # snaps outwards so cached fills stay on the native pixel grid.
+            self.assertTrue(paint.contains(required))
+            self.assertEqual(paint.left(), math.floor(required.left()))
+            self.assertEqual(paint.top(), math.floor(required.top()))
+            self.assertEqual(paint.bottomRight(), required.bottomRight())
+
         for alignment in (
             TextAlignment.Left,
             TextAlignment.Center,
@@ -331,19 +344,14 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                     self.assertEqual(
                         item.logical_unpadded_rect().width(), width
                     )
-                    self.assertTrue(item.layout.base_ink_bounds().isEmpty())
-                    self.assertEqual(
-                        item.geometry_controller.source_paint_rect(),
-                        item.geometry_controller.source_rect(),
-                    )
+                    check_bounds(item)
 
-        item = self._make_overflow_item(vertical=False)
-
-        self.assertTrue(item.layout.base_ink_bounds().isEmpty())
-        self.assertEqual(
-            item.geometry_controller.source_paint_rect(),
-            item.geometry_controller.source_rect(),
-        )
+        # Horizontal glyph bearings can also cross the first baseline's
+        # line box. Only the paint bounds should grow to contain them.
+        bounds = (260.0, 210.0)
+        horizontal = self._make_overflow_item(vertical=False, bounds=bounds)
+        self.assertEqual(horizontal.logical_unpadded_rect(), QRectF(0, 0, *bounds))
+        check_bounds(horizontal)
 
     def test_rotated_ink_measurement_is_cached_by_settled_layout(self):
         with patch(
