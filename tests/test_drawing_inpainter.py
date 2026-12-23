@@ -257,35 +257,50 @@ class DrawingInpainterTest(unittest.TestCase):
         self.assertEqual(combo.currentIndex(), 2)
         self.assertEqual(pcfg.drawpanel.rectool_method, 2)
 
-    def test_unmasked_rectangle_skips_segmentation_and_restores_image_and_mask_on_undo(self) -> None:
+    def test_unmasked_native_rectangle_skips_segmentation_and_masks_only_the_selection(self) -> None:
+        project = self.canvas.imgtrans_proj
+        project.inpainted_array = np.full((40, 60, 3), 255, np.uint8)
+        project.inpainted_array[15:25, 20:40] = 80
+        project.mask_array = np.zeros((40, 60), np.uint8)
+        self.panel.initDLModule(self.manager)
+        self.panel.rectTool.click()
+        self.panel.rectPanel.use_mask_checker.setChecked(False)
+        self.panel.rectPanel.autoChecker.setChecked(False)
+        pcfg.drawpanel.qwen_padding = QwenPadding(1, 0, 0)
+        with (
+            patch('ballontranslator.ui.drawingpanel.get_maskseg_method', side_effect=AssertionError('No segmentation')),
+            patch.object(self.manager, 'canvas_inpaint') as submit,
+        ):
+            self.panel.on_end_create_rect(QRectF(20, 15, 20, 10), 0)
+            self.panel.rectPanel.inpaint_btn.click()
+            # Space activates this same button and can repeat before inference finishes.
+            self.panel.rectPanel.inpaint_btn.click()
+        submit.assert_called_once()
+        request = submit.call_args.args[0]
+        self.assertEqual(request['edit_rect'], [20, 15, 40, 25])
+        left, top, right, bottom = request['inpaint_rect']
+        self.assertTrue(left < 20 and top < 15 and right > 40 and bottom > 25)
+        np.testing.assert_array_equal(request['img'], project.inpainted_array[top:bottom, left:right])
+        expected_mask = np.zeros((bottom - top, right - left), np.uint8)
+        expected_mask[15 - top:25 - top, 20 - left:40 - left] = 255
+        np.testing.assert_array_equal(request['mask'], expected_mask)
+
+    def test_unmasked_llm_rectangle_sends_only_the_selection(self) -> None:
         project = self.canvas.imgtrans_proj
         project.inpainted_array = np.full((8, 8, 3), 80, np.uint8)
         project.mask_array = np.zeros((8, 8), np.uint8)
-        original_image = project.inpainted_array.copy()
-        original_mask = project.mask_array.copy()
+        self.panel.initDLModule(self.manager)
         self.panel.rectTool.click()
         self.panel.rectPanel.use_mask_checker.setChecked(False)
-        self.panel.rectPanel.autoChecker.setChecked(True)
-        with patch('ballontranslator.ui.drawingpanel.get_maskseg_method', side_effect=AssertionError('No segmentation')), \
-                patch.object(self.panel, 'runInpaint') as auto_run:
-            self.panel.on_end_create_rect(QRectF(1, 1, 5, 5), 0)
-        request = self.panel.rect_inpaint_dict
-        auto_run.assert_called_once_with(inpaint_dict=request)
-        request['need_inpaint'] = False
-        with patch.object(pcfg.module, 'check_need_inpaint', True), patch.object(self.panel, 'runInpaint') as run:
-            self.panel.inpaintRect(request)
-        run.assert_called_once_with(inpaint_dict=request)
-        result = {**request, 'inpainted': np.full_like(request['img'], 123)}
-        with patch.object(self.canvas, 'updateLayers'):
-            self.panel.on_inpaint_finished(result)
-            np.testing.assert_array_equal(project.inpainted_array[1:6, 1:6], result['inpainted'])
-            np.testing.assert_array_equal(project.mask_array[1:6, 1:6], np.full((5, 5), 255, np.uint8))
-            self.canvas.draw_undo_stack.undo()
-            np.testing.assert_array_equal(project.inpainted_array, original_image)
-            np.testing.assert_array_equal(project.mask_array, original_mask)
-            self.canvas.draw_undo_stack.redo()
-            np.testing.assert_array_equal(project.inpainted_array[1:6, 1:6], result['inpainted'])
-            np.testing.assert_array_equal(project.mask_array[1:6, 1:6], np.full((5, 5), 255, np.uint8))
+        self.panel.rectPanel.autoChecker.setChecked(False)
+        self.panel.on_end_create_rect(QRectF(1, 1, 5, 5), 0)
+        self.choose(self.rect.menu, ('openai', 'image_model', 'draw-image'))
+        with patch.object(self.manager, 'canvas_inpaint') as submit:
+            self.panel.rectPanel.inpaint_btn.click()
+        request = submit.call_args.args[0]
+        self.assertFalse(request['use_mask'])
+        self.assertEqual(request['inpaint_rect'], [1, 1, 6, 6])
+        np.testing.assert_array_equal(request['img'], project.inpainted_array[1:6, 1:6])
 
     def test_masked_llm_rectangle_runs_model_instead_of_background_fill(self) -> None:
         self.choose(self.rect.menu, ('openai', 'image_model', 'draw-image'))
@@ -310,7 +325,7 @@ class DrawingInpainterTest(unittest.TestCase):
         self.assertIn('Draw inpaint completed: background fill', '\n'.join(logs.output))
         np.testing.assert_array_equal(project.inpainted_array, np.full((3, 3, 3), 255, np.uint8))
 
-    def test_staged_native_background_fill_does_not_overwrite_undo(self) -> None:
+    def test_staged_native_fill_and_full_rectangle_do_not_overwrite_undo(self) -> None:
         project = self.canvas.imgtrans_proj
         project.inpainted_array = np.full((8, 8, 3), 10, np.uint8)
         project.mask_array = np.zeros((8, 8), np.uint8)
@@ -322,16 +337,20 @@ class DrawingInpainterTest(unittest.TestCase):
             self.panel.rectTool.click()
             self.panel.rectPanel.autoChecker.setChecked(False)
             self.panel.rectPanel.methodComboBox.setCurrentIndex(0)
-            self.panel.on_end_create_rect(QRectF(1, 1, 5, 5), 0)
-            self.assertFalse(self.panel.rect_inpaint_dict['need_inpaint'])
-            self.canvas.undo()
-            self.panel.on_rect_inpaintbtn_clicked()
-            np.testing.assert_array_equal(project.inpainted_array, 10)
-            np.testing.assert_array_equal(project.mask_array, 0)
-            self.assertIsNone(self.panel.rect_inpaint_dict)
-            self.assertEqual(self.canvas.draw_undo_stack.index(), 0)
-            self.canvas.redo()
-            np.testing.assert_array_equal(project.inpainted_array, 20)
+            for use_mask in (True, False):
+                with self.subTest(use_mask=use_mask), patch.object(self.panel, 'runInpaint') as run:
+                    self.panel.rectPanel.use_mask_checker.setChecked(use_mask)
+                    self.panel.on_end_create_rect(QRectF(1, 1, 5, 5), 0)
+                    self.assertEqual(self.panel.rect_inpaint_dict['need_inpaint'], not use_mask)
+                    self.canvas.undo()
+                    self.panel.on_rect_inpaintbtn_clicked()
+                    run.assert_not_called()
+                    np.testing.assert_array_equal(project.inpainted_array, 10)
+                    np.testing.assert_array_equal(project.mask_array, 0)
+                    self.assertIsNone(self.panel.rect_inpaint_dict)
+                    self.assertEqual(self.canvas.draw_undo_stack.index(), 0)
+                    self.canvas.redo()
+                    np.testing.assert_array_equal(project.inpainted_array, 20)
 
 
 if __name__ == '__main__':
