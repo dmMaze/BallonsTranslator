@@ -14,7 +14,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
 from qtpy.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer
-from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent, QTextCursor
+from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QInputMethodEvent, QMouseEvent, QTextCursor
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QHBoxLayout, QListWidget, QStackedWidget, QTextEdit, QWidget
 
@@ -1251,6 +1251,49 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertEqual(self.item.toPlainText(), 'Hello\nworld')
         self.assertFalse(self.canvas.text_change_unsaved())
         self.assertFalse(self.canvas.projstate_unsaved)
+
+    def test_ime_commit_with_next_preedit_reaches_both_editors(self) -> None:
+        edit = self._edit()
+        edit.moveCursor(QTextCursor.MoveOperation.End)
+        QApplication.sendEvent(edit, QInputMethodEvent('안', []))
+        event = QInputMethodEvent('ㄴ', [])
+        event.setCommitString('안')
+        QApplication.sendEvent(edit, event)
+        self.assertEqual(edit.toPlainText(), 'Hello\nworld안')
+        self.assertEqual(self.item.toPlainText(), edit.toPlainText())
+
+        last = QInputMethodEvent()
+        last.setCommitString('녕')
+        QApplication.sendEvent(edit, last)
+        self._save_page()
+        saved = ProjImgTrans(self.directory.name).pages['01.png'][0]
+        self.assertEqual(saved.translation, 'Hello\nworld안녕')
+        self.canvas.undo_textedit()
+        self.assertEqual(edit.toPlainText(), 'Hello\nworld안')
+        self.assertEqual(self.item.toPlainText(), edit.toPlainText())
+        self.canvas.redo_textedit()
+        self.assertEqual(self.item.toPlainText(), saved.translation)
+        self.assertEqual(edit.toPlainText(), saved.translation)
+
+    def test_canvas_ime_commit_survives_cancelling_next_preedit(self) -> None:
+        self.canvas.gv.setFocus()
+        self.item.startEdit()
+        self.app.processEvents()
+        cursor = self.item.textCursor()
+        cursor.setPosition(1)
+        cursor.setPosition(2, QTextCursor.MoveMode.KeepAnchor)
+        self.item.setTextCursor(cursor)
+        QApplication.sendEvent(self.canvas.gv, QInputMethodEvent('안', []))
+        event = QInputMethodEvent('ㄴ', [])
+        event.setCommitString('안')
+        QApplication.sendEvent(self.canvas.gv, event)
+        QApplication.sendEvent(self.canvas.gv, QInputMethodEvent())
+        edit = self.manager.pairwidget_list[0].e_trans
+        self.assertEqual(self.item.toPlainText(), 'H안llo\nworld')
+        self.assertEqual(edit.toPlainText(), self.item.toPlainText())
+        self.canvas.undo_textedit()
+        self.assertEqual(self.item.toPlainText(), 'Hello\nworld')
+        self.assertEqual(edit.toPlainText(), self.item.toPlainText())
 
     def test_canvas_typing_after_save_is_saved_on_page_change(self) -> None:
         self.item.startEdit()

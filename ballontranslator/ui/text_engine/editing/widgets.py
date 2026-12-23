@@ -1,6 +1,6 @@
 import threading
 import traceback
-from typing import List
+from typing import List, Optional
 
 from qtpy.QtWidgets import QStackedWidget, QSizePolicy, QTextEdit, QScrollArea, QGraphicsDropShadowEffect, QVBoxLayout, QApplication, QHBoxLayout, QLabel, QLineEdit, QWidget, QPushButton
 from qtpy.QtCore import Signal, Qt, QMimeData, QEvent, QPoint, QSize
@@ -233,7 +233,7 @@ class SourceTextEdit(QTextEdit):
         self.change_added: int = 0
         self.input_method_from = -1
         self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method_text: Optional[str] = None
         self.text_content_changed = False
         self.highlighting = False
         self.paste_flag = False
@@ -402,7 +402,7 @@ class SourceTextEdit(QTextEdit):
         self.paste_removed = cursor.selectionEnd() - self.paste_from
 
     def on_content_changing(self, from_: int, removed: int, added: int) -> None:
-        if not self.pre_editing:
+        if not self.pre_editing or self.input_method_text is not None:
             self.text_content_changed = True
             if self.hasFocus() or self.in_acts:
                 self.change_from = from_
@@ -413,13 +413,17 @@ class SourceTextEdit(QTextEdit):
         h = self.document().documentLayout().documentSize().toSize().height()
         self.setFixedHeight(max(h, self.min_height))
 
-    def on_content_changed(self):
+    def on_content_changed(self) -> None:
         if self.text_content_changed:
             self.text_content_changed = False
             if not self.highlighting:
                 self.text_changed.emit()
                 
-        if self.hasFocus() and not self.pre_editing and not self.highlighting and not self.in_acts:
+        if (
+            self.hasFocus()
+            and (not self.pre_editing or self.input_method_text is not None)
+            and not self.highlighting and not self.in_acts
+        ):
             self.handle_content_change()
 
     def handle_content_change(self) -> None:
@@ -441,7 +445,8 @@ class SourceTextEdit(QTextEdit):
             
             else:
                 if self.input_method_from != -1:
-                    added_text = self.input_method_text
+                    added_text = self.input_method_text or ''
+                    self.input_method_text = None
                     change_from = self.input_method_from
                     removed = self.input_method_removed
                     self.input_method_from = -1
@@ -515,7 +520,7 @@ class SourceTextEdit(QTextEdit):
         return super().wheelEvent(event)
 
     def inputMethodEvent(self, e: QInputMethodEvent) -> None:
-        if not self.pre_editing:
+        if not self.pre_editing or self.input_method_from == -1:
             cursor = self.textCursor()
             self.input_method_from = cursor.selectionStart()
             self.input_method_removed = (
@@ -537,11 +542,12 @@ class SourceTextEdit(QTextEdit):
             )
             self.input_method_from = replacement_start
             self.input_method_removed = replacement_end - replacement_start
-        if e.preeditString() == '':
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
+        self.pre_editing = bool(e.preeditString())
+        # One IME event can commit an edit and begin the next preedit.
+        # None marks a preedit-only event, while '' can be a deletion.
+        self.input_method_text = e.commitString()
+        if self.pre_editing and not self.input_method_text and not e.replacementLength():
+            self.input_method_text = None
         super().inputMethodEvent(e)
         if (
             e.preeditString() == ''
@@ -550,7 +556,7 @@ class SourceTextEdit(QTextEdit):
         ):
             self.input_method_from = -1
             self.input_method_removed = 0
-            self.input_method_text = ''
+            self.input_method_text = None
 
     def dropEvent(self, e: QDropEvent) -> None:
         # Capture Qt's range without focus and replay its grouped drop once.

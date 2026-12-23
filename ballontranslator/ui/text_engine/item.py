@@ -224,7 +224,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.change_added: int = 0
         self.input_method_from = -1
         self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method_text: Optional[str] = None
         self.block_change_signal = False
         self._vertical_navigation_y: Optional[float] = None
 
@@ -256,7 +256,7 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
         self._vertical_navigation_y = None
-        if not self.pre_editing:
+        if not self.pre_editing or self.input_method_from == -1:
             cursor = self.textCursor()
             self.input_method_from = cursor.selectionStart()
             self.input_method_removed = (
@@ -264,11 +264,13 @@ class TextBlkItem(QGraphicsTextItem):
             )
         preedit = e.preeditString()
         self._preedit_cursor = None
-        if not preedit:
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
+        self.pre_editing = bool(preedit)
+        # One IME event can commit an edit and begin the next preedit.
+        # None marks a preedit-only event, while '' can be a deletion.
+        self.input_method_text = e.commitString()
+        if self.pre_editing and not self.input_method_text and not e.replacementLength():
+            self.input_method_text = None
+        if self.pre_editing:
             # The IME may query the candidate location before the next
             # paint supplies the encoded cursor to vertical or Ruby layout.
             length = _utf16_length(preedit)
@@ -330,7 +332,7 @@ class TextBlkItem(QGraphicsTextItem):
         ):
             self.input_method_from = -1
             self.input_method_removed = 0
-            self.input_method_text = ''
+            self.input_method_text = None
         # Preedit text and attributes live in QTextLayout, so they need an
         # explicit surface invalidation even when the document revision does
         # not change. The next paint is cached until another IME event.
@@ -457,7 +459,7 @@ class TextBlkItem(QGraphicsTextItem):
         # already performed still belongs to the normal paired undo path.
         if (
             (self.hasFocus() or self.is_formatting or self._resetting_ime)
-            and not self.pre_editing
+            and (not self.pre_editing or self.input_method_text is not None)
             and not self.block_change_signal
         ):
             if not self.in_redo_undo:
@@ -470,7 +472,8 @@ class TextBlkItem(QGraphicsTextItem):
                     removed = self.change_removed
                     added_text = ''
                     if self.input_method_from != -1:
-                        added_text = self.input_method_text
+                        added_text = self.input_method_text or ''
+                        self.input_method_text = None
                         change_from = self.input_method_from
                         removed = self.input_method_removed
                         self.input_method_from = -1
@@ -1094,8 +1097,8 @@ class TextBlkItem(QGraphicsTextItem):
     def updateUndoSteps(self) -> None:
         self.old_undo_steps = self.document().availableUndoSteps()
 
-    def on_content_changing(self, from_: int, removed: int, added: int):
-        if not self.pre_editing:
+    def on_content_changing(self, from_: int, removed: int, added: int) -> None:
+        if not self.pre_editing or self.input_method_text is not None:
             if self.hasFocus():
                 self.change_from = from_
                 self.change_removed = removed
