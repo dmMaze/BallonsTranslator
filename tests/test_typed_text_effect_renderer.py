@@ -1572,6 +1572,35 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                 self.assertAlmostEqual(int(plain[..., 0].min()), 128, delta=1)
                 np.testing.assert_allclose(plain, outlined, rtol=0, atol=1)
 
+    def test_translucent_outside_stroke_keeps_device_position_at_fractional_dpi(self) -> None:
+        item = self._black_text('Hello')
+        item.setFontFamily(self._fixture_family)
+        scene = item.scene()
+        scene.setSceneRect(0, 0, 256, 192)
+        scene.setBackgroundBrush(QColor('white'))
+
+        def render(enabled: bool, ratio: float) -> np.ndarray:
+            item.set_text_effects(TextEffectStack(
+                overall_opacity=.5, effects=(replace(self._white_stroke, enabled=enabled),),
+            ))
+            size = scene.sceneRect().size().toSize() * ratio
+            image = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(ratio)
+            image.fill(Qt.GlobalColor.white)
+            with QPainter(image) as painter:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                scene.render(painter, scene.sceneRect(), scene.sceneRect())
+            return pixmap2ndarray(image)
+
+        # These positions exercise half-pixel origins and a device cache
+        # height that Qt rounds down instead of up.
+        for ratio, y in ((1.5, 38), (1.625, 37), (1.875, 37)):
+            with self.subTest(ratio=ratio):
+                item.setRect([68, y, 120, 115])
+                plain = render(False, ratio)
+                self.assertLess(plain[..., 0].min(), 160)
+                np.testing.assert_allclose(render(True, ratio), plain, rtol=0, atol=2)
+
     def test_failed_translucent_group_leaves_destination_intact(self) -> None:
         item = self._black_text('Test')
         item.set_text_effects(TextEffectStack(effects=(self._white_stroke,)))

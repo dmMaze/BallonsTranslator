@@ -1671,7 +1671,7 @@ class TextEffectRenderer:
                 # A cold font can change its first outline after a native
                 # draw. Resolve the glyphs before exporting any tiles.
                 if self.export_render and cache_face and self._allows_native_face(painter):
-                    device_face = self._device_face(painter)
+                    device_face = self._device_face(destination)
 
             if paint_surface:
                 self._draw_effects(
@@ -1691,9 +1691,9 @@ class TextEffectRenderer:
                 return
             if native_face and not editing:
                 if cache_face and device_face is None:
-                    device_face = self._device_face(painter)
+                    device_face = self._device_face(destination)
                 if device_face is not None:
-                    self._draw_device_layer(painter, *device_face)
+                    self._draw_device_layer(painter, *device_face, group=group)
                     return
                 # A wider effect clip must not expose previously clipped ink.
                 option = QStyleOptionGraphicsItem(option)
@@ -1740,11 +1740,16 @@ class TextEffectRenderer:
     @staticmethod
     def _draw_device_layer(
         painter: QPainter, target: QRectF, layer: Union[QPixmap, QImage],
+        *, group: Optional[_OpacityGroup] = None,
     ) -> None:
         """Each layer already accounts for the item transform and device scale."""
         painter.save()
         try:
             painter.resetTransform()
+            if group is not None:
+                # Qt can round a scaled pixmap differently at a local origin.
+                # Keep the face in destination coordinates at fractional DPI.
+                painter.translate(-group[2].topLeft())
             draw = painter.drawPixmap if isinstance(layer, QPixmap) else painter.drawImage
             draw(target, layer, QRectF(layer.rect()))
         finally:
@@ -4436,8 +4441,12 @@ class TextEffectRenderer:
         self, rect: QRectF, scale: float, transform: QTransform,
     ) -> QPixmap:
         """Rasterize the plain face on the device grid without Qt 5 DPR rounding."""
-        pixmap = self._new_effect_pixmap(scale, rect)
-        pixmap.setDevicePixelRatio(1.0)
+        # QGraphicsScene sizes a device cache with QSize multiplication.
+        # Rounding up instead can add a pixel at a fractional device ratio.
+        size = rect.size().toSize() * scale
+        pixmap = self._new_effect_pixmap(
+            1.0, QRectF(0, 0, size.width(), size.height()),
+        )
         with QPainter(pixmap) as painter:
             if not painter.isActive():
                 raise EffectRasterAllocationError('unable to paint native text')
