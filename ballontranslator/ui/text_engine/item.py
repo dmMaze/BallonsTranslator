@@ -21,6 +21,7 @@ from qtpy.QtGui import (QKeyEvent, QKeySequence, QFont, QTextCursor,
 
 from ballontranslator.utils.font_registry import FontEntry
 from ballontranslator.utils.textblock import TextBlock
+from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.text_alpha_mask import TextAlphaMask
 from ballontranslator.utils.text_effects import (
@@ -554,7 +555,7 @@ class TextBlkItem(QGraphicsTextItem):
 
         self.setVertical(blk.vertical)
         initial_rect = (list(blk.bubble_shape.frame)
-                        if blk.bubble_layout and blk._bounding_rect is None
+                        if blk.bubble_layout and (blk._bounding_rect is None or pcfg.koharu_font_sizing_flag)
                         else blk.bounding_rect())
         self.setRect(initial_rect, update_blk_rect=False)
 
@@ -779,7 +780,9 @@ class TextBlkItem(QGraphicsTextItem):
             self.blk.bubble_layout = enabled
             if shape is None:
                 self.blk.bubble_group = None
+                self.blk.bubble_margin = None
         self.layout.flow_profile = self.layout.profile_for_shape(shape if enabled else None)
+        self.layout.flow_margin = self.blk.bubble_margin if enabled else None
         self.setRect(rect, update_blk_rect=not preview)
         self.update()
 
@@ -978,6 +981,7 @@ class TextBlkItem(QGraphicsTextItem):
             else:
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
             layout.flow_profile = layout.profile_for_shape(self.blk.bubble_shape if self.blk.bubble_layout else None)
+            layout.flow_margin = self.blk.bubble_margin if self.blk.bubble_layout else None
             if valid_layout:
                 # setDocumentLayout() immediately announces the existing
                 # document. Defer that provisional zero-size layout and run
@@ -1373,8 +1377,10 @@ class TextBlkItem(QGraphicsTextItem):
     def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        # After a whole-document resize the insertion format can still carry
-        # the previous size. Only use it when there are no formatted runs.
+        # Read the document's fragments, not the insertion cursor: after
+        # setRelFontSize() grows a saved block the cursor's char format can
+        # keep its old smaller point size, which then overwrote the saved
+        # font size in TextFit.apply() and made reloaded text tiny again.
         min_font_size = None
         while block.isValid():
             it = block.begin()

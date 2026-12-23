@@ -176,6 +176,52 @@ The fitter checks smaller sizes against each contour and lowers the shared
 target again if needed. Single-block Auto Layout still fits that block alone.
 Opening a page keeps the saved sizes.
 
+With **Use Koharu layout logic** enabled, automatic sizing and wrapping of
+Koharu bubble dialogue are owned by
+[`koharu_growth.py`](../../ballontranslator/ui/text_engine/koharu_growth.py)
+and [`koharu_layout.py`](../../ballontranslator/ui/text_engine/koharu_layout.py).
+The first is a port of Koharu 0.126.0's `room.rs`, `lines.rs` and `fit.rs`;
+the second adapts it to Qt's hinted metrics and the project model. Each
+bubble's outline is flattened, sampled into padded bands and solved with
+Koharu's InPath line-count search. Lines sharing an edge track their sunk
+distance and columns track drift from their middle. Best-fit text grows by
+doubling and halving until a line count, word break, sunk or drift limit is
+reached. Overflowing text follows Koharu's shrink order: whole words down to
+half the set size, a halved inset at that floor, then further shrinking for
+Best-fit text. A path whose room still cannot hold its lines keeps the page
+size and overflows inside its widest band.
+
+Placement follows `size.rs` in page order. The page baseline is the upper
+median of real Best-fit draws at the 1.0 em margin, measured after setting
+dialogue to the page's median measured source em when available. Each bubble
+tries 1.0, 0.875 and 0.75 em until it draws 1.15 times that baseline. Short
+text in a large balloon can be lifted from the page size toward its original
+size near the 0.125 em border, up to the size that fills the room. Comparable
+parts of a shared balloon, with measured sources within 15%, settle on the
+smallest draw. BallonsTranslator's upper-median cap, clearance growth,
+geometric-mean adjustment and shared-bubble balancing are not consulted in
+this mode.
+
+Qt supplies the shaped advances and hinted glyph metrics that Koharu's
+renderer would supply itself. A candidate is accepted only after the planned
+slots reproduce the same lines in the live document at the applied size.
+Canonical placement is then re-solved from that document, so save, export and
+reload reproduce the displayed breaks. Vertical graphemes occupy one cell with
+BT's tight column width; rotated characters follow BT's rotation sets while
+standard Roman ASCII letters and `!?.,` stay upright. Each column box is
+centred in Koharu's wider pitch band so the group stays on the bubble's axis.
+The chosen margin is saved with the block. If a candidate cannot be verified,
+the editor never falls through to the legacy fitter while this option is on.
+
+Projects from older detectors have no source-ink measurement. Their first
+configured size is saved separately as a stable page reference, so a second
+Auto Layout pass does not use its own fitted output as a new baseline.
+The mode covers auto-sized Koharu dialogue attached to a saved bubble contour.
+Free text, sound effects and legacy blocks retain their existing layout. Ruby,
+emphasis marks, Tate-chu-yoko, bidi text and unavailable fonts also retain
+BT's native flow. Hyphenation dictionaries are not ported yet, so English
+words break between words rather than gaining automatic hyphens.
+
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.
 At each font size the fitter compares feasible counts by how evenly the text

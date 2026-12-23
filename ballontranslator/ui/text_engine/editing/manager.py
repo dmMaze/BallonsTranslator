@@ -14,7 +14,10 @@ except:
     from qtpy.QtGui import QUndoCommand
 
 from ..item import TextBlkItem, TextBlock
-from ..bubble_layout import TextFit, fit_text_in_shape, limit_dialogue_sizes
+from ..bubble_layout import (
+    KOHARU_MARGINS, TextFit, adapt_koharu_fits, fit_text_in_shape,
+    limit_dialogue_sizes,
+)
 from ..rendering.indexing import _grapheme_ranges, _utf16_slice
 from ...canvas import Canvas
 from .widgets import TransTextEdit, SourceTextEdit, TransPairWidget, TextEditListScrollArea, QVBoxLayout, Widget
@@ -566,16 +569,30 @@ class SceneTextManager(QObject):
     def _create_text_item(self, blk: TextBlock, idx: int, fits: Optional[list[TextFit]] = None) -> TextBlkItem:
         translation = ''
         measured_layout = self.auto_textlayout_flag and (blk.det_model == 'koharu' or blk.bubble_layout)
-        use_bubble_frame = measured_layout and blk._bounding_rect is None
+        adaptive = (pcfg.koharu_font_sizing_flag and blk.bubble_layout
+                    and pcfg.let_fntsize_flag == 0)
+        # Older projects cached a text-sized bounding rectangle that can differ
+        # from the stored bubble frame.  Koharu measures the stored contour and
+        # must place that plan in the contour's own frame on the first render
+        # too, not only after the next reload.
+        use_bubble_frame = measured_layout and (blk._bounding_rect is None or adaptive)
         fit_rect = blk.bounding_rect() if measured_layout else None
         if self.auto_textlayout_flag and self.auto_textlayout_legacy and not blk.vertical and not measured_layout:
             translation = blk.translation
             blk.translation = ''
         item = TextBlkItem(blk, idx, show_rect=self.canvas.textblock_mode)
         if measured_layout and item.toPlainText().strip():
-            fit = TextFit(item, auto_size=pcfg.let_fntsize_flag == 0, bounding_rect=QRectF(*fit_rect),
-                          use_bubble_frame=use_bubble_frame)
+            auto_size = pcfg.let_fntsize_flag == 0
+            adaptive = adaptive and auto_size
+            fit = TextFit(
+                item, auto_size=auto_size, bounding_rect=QRectF(*fit_rect),
+                use_bubble_frame=use_bubble_frame,
+                margin_ratio=KOHARU_MARGINS[0] if adaptive else None,
+                persist_margin=(adaptive if auto_size else None),
+            )
             if fits is None:
+                if adaptive:
+                    adapt_koharu_fits([fit])
                 fit.apply()
             else:
                 fits.append(fit)
@@ -874,8 +891,18 @@ class SceneTextManager(QObject):
             editors = [self.pairwidget_list[item.idx].e_trans for item in selected_blks]
             fits = {}
             if pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
-                fits = {item: TextFit(item, auto_size=True) for item in selected_blks
-                        if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip()}
+                for item in selected_blks:
+                    block = item.blk
+                    if not ((block.det_model == 'koharu' or block.bubble_layout)
+                            and item.toPlainText().strip()):
+                        continue
+                    adaptive = pcfg.koharu_font_sizing_flag and block.bubble_layout
+                    fits[item] = TextFit(
+                        item, auto_size=True,
+                        use_bubble_frame=adaptive,
+                        margin_ratio=KOHARU_MARGINS[0] if adaptive else None,
+                        persist_margin=adaptive,
+                    )
                 limit_dialogue_sizes(list(fits.values()))
 
             def apply(item: TextBlkItem) -> Optional[bool]:
@@ -946,6 +973,7 @@ class SceneTextManager(QObject):
             if not blkitem.toPlainText().strip():
                 return None
             fit_text_in_shape(blkitem, auto_size=pcfg.let_fntsize_flag == 0,
+                              use_bubble_frame=(pcfg.koharu_font_sizing_flag and blkitem.blk.bubble_layout),
                               bounding_rect=QRectF(*bounding_rect) if bounding_rect is not None else None)
             return True
 

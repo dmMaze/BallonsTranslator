@@ -919,6 +919,16 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
         <translation>自動調整字級時，以目前頁面或選取範圍內對白字級的中位數為基準。氣泡內空間充足時，短對白可適度放大。同一氣泡內原文字級相近的各段對白會統一字級。</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu layout logic</source>
+        <translation>沿用 Koharu 排版邏輯</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1136"/>
+        <source>Fit automatic font size and wrapping with Koharu's bubble geometry: contour measurement, growth and shrinking, adaptive 1.0/0.875/0.75 em margins, lifting short text, and one size for comparable text in a shared bubble. Ruby, emphasis marks, tate-chu-yoko and right-to-left text keep BallonsTranslator's native flow.</source>
+        <translation>依照 Koharu 的氣泡幾何邏輯自動調整字級與換行：量測輪廓、放大或縮小文字、依序嘗試 1.0、0.875、0.75 em 的自適應邊距、放大過短的對白，並讓同一氣泡內原文字級相近的文字統一字級。注音、著重號、縱中橫和由右至左文字仍使用 BallonsTranslator 原生排版。</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1156"/>
         <source>Vertical Text Layout</source>
         <translation>豎排特性</translation>

@@ -897,6 +897,16 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <translation>自动调整字号时，以当前页面或选区内对白字号的中位数为基准。气泡内空间充足时，短对白可适当放大。同一气泡内原文字号相近的各段对白会统一字号。</translation>
     </message>
     <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu layout logic</source>
+        <translation>沿用 Koharu 排版逻辑</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1136"/>
+        <source>Fit automatic font size and wrapping with Koharu's bubble geometry: contour measurement, growth and shrinking, adaptive 1.0/0.875/0.75 em margins, lifting short text, and one size for comparable text in a shared bubble. Ruby, emphasis marks, tate-chu-yoko and right-to-left text keep BallonsTranslator's native flow.</source>
+        <translation>按照 Koharu 的气泡几何逻辑自动调整字号与换行：测量轮廓、放大或缩小文字、依次尝试 1.0、0.875、0.75 em 的自适应边距、放大过短的对白，并让同一气泡内原文字号相近的文字统一字号。注音、着重号、纵中横和从右到左文字仍使用 BallonsTranslator 原生排版。</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>
         <source>Independent text styles for each projects</source>
         <translation>在每个项目下建立独立的字体样式</translation>
