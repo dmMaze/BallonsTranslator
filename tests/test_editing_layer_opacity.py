@@ -157,8 +157,6 @@ class EditingLayerOpacityTests(unittest.TestCase):
             project.load(directory)
             expected = pixmap2ndarray(self.canvas.render_result_img(), keep_alpha=False)
             writer = ImgSaveThread()
-            # Drain the production save queue synchronously for deterministic IO.
-            writer.job = writer._save_img
             owner = SimpleNamespace(
                 canvas=self.canvas, imgtrans_proj=project,
                 st_manager=Mock(txtblkShapeControl=self.canvas.txtblkShapeControl),
@@ -167,7 +165,7 @@ class EditingLayerOpacityTests(unittest.TestCase):
             )
             self.bar.editingLayerSlider.setValue(0)
             MainWindow.saveCurrentPage(owner, update_scene_text=False)
-            writer._save_img()
+            self.assertTrue(writer.wait_for_saves(None))
             reloaded = ProjImgTrans(directory)
             reloaded.set_current_img('page.png')
             np.testing.assert_array_equal(imread(reloaded.get_result_path('page.png')), expected)

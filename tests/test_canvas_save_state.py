@@ -886,6 +886,81 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertTrue(self.canvas.draw_change_unsaved())
         np.testing.assert_array_equal(self.project.inpainted_array[150:160, 10:20], 80)
 
+    def test_last_save_during_worker_exit_is_written_without_another_enqueue(self) -> None:
+        image = np.full((8, 8, 3), 80, np.uint8)
+        # Pause on either side of ThreadBase.run clearing job, before Qt finishes.
+        for method, batch_end in product(('_save_img', 'run'), (False, True)):
+            with self.subTest(method=method, batch_end=batch_end), patch.object(shared, 'HEADLESS', True):
+                writer = ImgSaveThread(self.host)
+                first = os.path.join(self.directory.name, 'first.png')
+                last = os.path.join(self.directory.name, f'last-{method}-{batch_end}.png')
+                drained, release = threading.Event(), threading.Event()
+                timed_out = threading.Event()
+                original = getattr(writer, method)
+
+                def finish_later() -> None:
+                    original()
+                    drained.set()
+                    if not release.wait(5):
+                        timed_out.set()
+
+                with patch.object(writer, method, finish_later):
+                    try:
+                        writer.saveImg(first, image)
+                        self.assertTrue(drained.wait(5))
+                        writer.saveImg(last, image + 1)
+                    finally:
+                        release.set()
+                        self.assertTrue(writer.wait(5000))
+                self.assertFalse(timed_out.is_set(), 'Enqueue blocked on the exiting worker')
+
+                if batch_end:
+                    # The terminal prompt blocks delivery of the queued finished signal.
+                    self.host.imsave_thread = writer
+                    self.host.exec_dirs = []
+                    self.host.app = Mock()
+
+                    def exit_at_prompt() -> str:
+                        self.assertTrue(os.path.exists(last))
+                        return 'exit'
+
+                    with patch('builtins.input', exit_at_prompt):
+                        MainWindow.run_next_dir(self.host)
+                    self.host.app.quit.assert_called_once()
+                else:
+                    # Normal event delivery alone must resume the queue.
+                    self.app.processEvents()
+                    self.assertTrue(writer.wait(5000))
+                self.assertTrue(os.path.exists(last))
+                np.testing.assert_array_equal(imread(last), image + 1)
+
+    def test_shutdown_joins_writer_during_finished_delivery(self) -> None:
+        writer = ImgSaveThread(self.host)
+        finishing, release = threading.Event(), threading.Event()
+
+        def hold_exit() -> None:
+            finishing.set()
+            release.wait(5)
+
+        # A direct connection keeps the native thread alive after Qt marks it idle.
+        writer.finished.connect(hold_exit, Qt.ConnectionType.DirectConnection)
+        try:
+            writer.saveImg(os.path.join(self.directory.name, 'final.png'), self.project.img_array)
+            self.assertTrue(finishing.wait(5))
+            self.assertFalse(writer.wait(0))
+            wait = writer.wait
+
+            def release_on_join() -> bool:
+                release.set()
+                return wait(5000)
+
+            with patch.object(writer, 'wait', release_on_join):
+                self.assertTrue(writer.wait_for_saves(None))
+            self.assertTrue(writer.wait(0))
+        finally:
+            release.set()
+            self.assertTrue(writer.wait(5000))
+
     def test_render_save_wait_drains_queue_and_releases_dialog(self) -> None:
         image = np.full((8, 8, 3), 80, np.uint8)
         first = os.path.join(self.directory.name, 'saved.png')
@@ -893,6 +968,7 @@ class CanvasSaveStateTests(unittest.TestCase):
         for headless in (False, True):
             with self.subTest(headless=headless):
                 writer = ImgSaveThread(self.host)
+                receivers = writer.receivers(writer.finished)
                 drained, release = threading.Event(), threading.Event()
                 save = writer._save_img
                 dialogs = []
@@ -930,7 +1006,7 @@ class CanvasSaveStateTests(unittest.TestCase):
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 gc.collect()
                 self.assertTrue(all(ref() is None for ref in dialogs))
-                self.assertEqual(writer.receivers(writer.finished), 0)
+                self.assertEqual(writer.receivers(writer.finished), receivers)
 
     def test_explicit_transform_edits_exit_eraser(self) -> None:
         session = self.panel.formatpanel.text_transform_session
