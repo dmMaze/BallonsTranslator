@@ -503,3 +503,101 @@ def test_system_weight_alias_rule_does_not_hide_custom_entries() -> None:
 
     assert registry.entries() == [custom_base, system_light]
     assert registry.picker_entry_for_family('Example Light') is system_light
+
+
+def test_legacy_weight_groups_are_picker_only_and_survive_refresh(monkeypatch) -> None:
+    from ballontranslator.utils.font_refresh import refresh_font_registry
+
+    base = '示例（简繁）'
+    styles = {'Light': 300, 'Medium': 500, 'Heavy': 950, 'Ultra': 950}
+    legacy = {base + s: s for s in styles}
+    legacy[base + 'Heavy '] = legacy.pop(base + 'Heavy')
+    legacy[base + 'Medium  '] = legacy.pop(base + 'Medium')
+    legacy['Example Ultra'] = 'Ultra'
+    families = list(legacy)
+    database = SimpleNamespace(
+        families=lambda: families,
+        styles=lambda f: [legacy[f]] if f in legacy else list(styles),
+        weight=lambda f, s: styles[s],
+        isScalable=lambda *_: True,
+    )
+    reads = []
+
+    def read_names(db, family: str, style: str) -> list[dict]:
+        reads.append(family)
+        english = 'Ex-ample' if style == 'Medium' else 'Example'
+        return _parse_name_table(_name_table([
+            (1, 0x0409, 'Example ' + style), (1, 0x0804, base + style),
+            (16, 0x0409, english), (16, 0x0804, base), (17, 0x0409, style),
+        ]))
+
+    monkeypatch.setattr('ballontranslator.utils.font_registry._system_font_names', read_names)
+    registry = build_font_registry(database, [], families, 'zh-CN')
+    assert not reads
+    for combined in (False, True):
+        if combined:
+            families.extend([base, 'Example'])
+            registry = refresh_font_registry(database, registry, 'zh-CN', {}, {})
+        reads.clear()
+        assert registry.entries(only_custom=True) == []
+        assert registry.picker_entry_for_family(base + 'Light').weights == [300]
+        assert not reads
+        [group] = registry.entries()
+        assert group.display_family == base
+        assert group.weights == [300, 500, 900]
+        assert group.styles == list(styles)
+        assert group.storage_family_for_weight(500) == (base if combined else base + 'Medium  ')
+        for family in families:
+            assert registry.picker_entry_for_family(family) is group
+            assert registry.resolve_family(family).qt_family == family
+            assert registry.family_for_export(family) == family
+        assert registry.entries() == [group]
+        assert len(reads) == len(styles)
+        [visible] = registry.entries(excluded=[base + 'Heavy'])
+        assert base + 'Heavy ' not in visible.aliases
+        assert visible.storage_family_for_weight(900) == base + 'Ultra'
+        assert registry.entries() == [group]
+        assert len(reads) == len(styles)
+
+
+def test_partial_weight_aliases_leave_other_styles_alone(monkeypatch) -> None:
+    styles = {'Medium': 400, 'Book': 400, 'Bold': 700, 'Light': 300, 'Normal': 350}
+    database = SimpleNamespace(
+        styles=lambda f: ['Medium', 'Bold', 'Light', 'Normal'] if f == 'Example' else [f.split()[-1]],
+        weight=lambda f, s: styles[s],
+        isScalable=lambda *_: True,
+    )
+    reads = []
+    monkeypatch.setattr('ballontranslator.utils.font_registry._system_font_names',
+                        lambda *args: reads.append(args) or [])
+    registry = build_font_registry(database, [], [
+        'Example', 'Example Book', 'Example Bold', 'Example Light', 'Example Normal',
+    ])
+    assert [e.canonical_family for e in registry.entries()] == [
+        'Example', 'Example Book', 'Example Normal',
+    ]
+    assert not reads
+
+
+def test_ambiguous_weight_families_require_matching_metadata(monkeypatch) -> None:
+    from qtpy.QtGui import QRawFont
+
+    families = ['SampleLight', 'SampleBold', 'SampleUltra', 'SampleMedium']
+    tables = {
+        'SampleLight': _name_table([(1, 0x0409, 'SampleLight'), (16, 0x0409, 'First')]),
+        'SampleBold': _name_table([(1, 0x0409, 'Fallback'), (16, 0x0409, 'First')]),
+        'SampleUltra': b'bad',
+        'SampleMedium': _name_table([
+            (1, 0x0409, 'SampleMedium'), (16, 0x0409, 'First'),
+            (17, 0x0409, 'Condensed Medium'),
+        ]),
+    }
+    db = SimpleNamespace(
+        styles=lambda f: [f[6:]],
+        weight=lambda f, s: {'Light': 300, 'Bold': 700, 'Ultra': 950, 'Medium': 500}[s],
+        isScalable=lambda *_: True,
+        font=lambda f, *_: SimpleNamespace(isValid=lambda: True, fontTable=lambda _: tables[f]),
+    )
+    monkeypatch.setattr(QRawFont, 'fromFont', lambda font: font)
+    registry = build_font_registry(db, [], families)
+    assert {e.canonical_family for e in registry.entries()} == set(families)

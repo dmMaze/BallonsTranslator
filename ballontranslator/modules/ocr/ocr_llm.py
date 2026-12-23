@@ -233,8 +233,8 @@ class LLMOCR(LLMChatRequester, OCRBase):
         field_count = 'one field'
         if sort_reading_order:
             response_fields += (
-                '\n- "order": an array containing every ID exactly once in natural comic '
-                'reading order.'
+                '\n- "order": an array of JSON strings containing every ID exactly once '
+                'in natural comic reading order.'
             )
             field_count = 'two fields'
         prompt = (
@@ -365,10 +365,10 @@ class LLMOCR(LLMChatRequester, OCRBase):
         expected_count: int,
         sort_reading_order: bool,
     ) -> Tuple[Dict[str, str], Optional[List[str]]]:
-        """Validate a page response without salvaging partial or coerced data.
+        """Validate a complete page response and normalize integer order IDs to strings.
 
         >>> LLMOCR._parse_page_ocr_response(
-        ...     '{"texts":{"1":" hello "},"order":["1"]}', 1, True)
+        ...     '{"texts":{"1":" hello "},"order":[1]}', 1, True)
         ({'1': 'hello'}, ['1'])
         """
 
@@ -389,13 +389,13 @@ class LLMOCR(LLMChatRequester, OCRBase):
         if any(type(value) is not str for value in texts.values()):
             raise ValueError('every texts value must be a string')
         if sort_reading_order:
-            if (
-                not isinstance(order, list)
-                or len(order) != expected_count
-                or any(type(block_id) is not str for block_id in order)
-                or len(set(order)) != expected_count
-                or set(order) != expected_ids
-            ):
+            if not isinstance(order, list) or len(order) != expected_count:
+                raise ValueError('order must be an array with one ID per block')
+            if any(type(block_id) not in (str, int) for block_id in order):
+                raise ValueError('order IDs must be strings or integers')
+
+            order = [str(block_id) for block_id in order]
+            if set(order) != expected_ids:
                 raise ValueError('order must contain every expected block ID exactly once')
         normalized_texts = {
             block_id: cls._normalized_text(text)

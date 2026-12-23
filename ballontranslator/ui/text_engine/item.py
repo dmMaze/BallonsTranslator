@@ -19,6 +19,7 @@ from qtpy.QtGui import (QKeyEvent, QKeySequence, QFont, QTextCursor,
                        QBrush, QFontMetrics, QPen,
                        QTextBlockFormat)
 
+from ballontranslator.utils.font_registry import FontEntry
 from ballontranslator.utils.textblock import TextBlock
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.text_alpha_mask import TextAlphaMask
@@ -1380,15 +1381,19 @@ class TextBlkItem(QGraphicsTextItem):
     def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        min_font_size = font_point_size(self.textCursor().charFormat().font())
+        # After a whole-document resize the insertion format can still carry
+        # the previous size. Only use it when there are no formatted runs.
+        min_font_size = None
         while block.isValid():
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
                 font_size = font_point_size(fragment.charFormat().font())
-                min_font_size = min(min_font_size, font_size)
+                min_font_size = font_size if min_font_size is None else min(min_font_size, font_size)
                 it += 1
             block = block.next()
+        if min_font_size is None:
+            min_font_size = font_point_size(self.textCursor().charFormat().font())
         if to_px:
             min_font_size = pt2px(min_font_size)
         return min_font_size
@@ -1785,7 +1790,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.is_formatting = False
 
     def setFontFamily(
-        self, value: str, repaint_background: bool = True,
+        self, value: Union[str, FontEntry], repaint_background: bool = True,
         set_selected: bool = False, restore_cursor: bool = False,
     ) -> None:
         cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
@@ -1839,7 +1844,7 @@ class TextBlkItem(QGraphicsTextItem):
 
     def _doc_set_font_family(
         self,
-        value: str,
+        value: Union[str, FontEntry],
         cursor: QTextCursor,
     ) -> None:
         doc = self.document()
@@ -2218,13 +2223,25 @@ class TextBlkItem(QGraphicsTextItem):
         **kwargs,
     ) -> None:
         cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
+        # Nested edits need metrics before the outer command ends. Keep the
+        # explicit rebuild, but skip its duplicate at Qt's endEditBlock().
+        relayout = self.layout.relayout_on_changed
         self.layout.relayout_on_changed = False
-        (sizes or DocumentFontSizes(self.document())).apply(cursor, value)
-        self.layout.relayout_on_changed = True
-        self._after_set_ffmt(
-            cursor, repaint_background or self.effect_renderer.has_generated_effect_layers(),
-            restore_cursor, refresh_metrics=True, clip_size=clip_size, **after_kwargs,
-        )
+        try:
+            (sizes or DocumentFontSizes(self.document())).apply(cursor, value)
+            self.layout.reLayoutEverything()
+            self._update_effect_padding()
+            if self.effect_renderer.has_generated_effect_layers():
+                repaint_background = True
+            # Active contours constrain the text; squeezing their frame would reshape them.
+            if clip_size and self.layout.flow_profile is None:
+                self.squeezeBoundingRect(True, repaint=False)
+
+            self._after_set_ffmt(cursor, False, restore_cursor, **after_kwargs)
+        finally:
+            self.layout.relayout_on_changed = relayout
+        if repaint_background:
+            self.repaint_background()
 
     def setFontSize(
         self, value: float, repaint_background: bool = False, set_selected: bool = False,

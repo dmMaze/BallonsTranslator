@@ -233,6 +233,8 @@ class BallonsTranslatorUpdater:
         )
 
     def query_latest_release(self) -> ReleaseInfo:
+        from .download_util import create_download_ssl_context
+
         self._notify('query_release', 5, RELEASES_URL)
         request = Request(
             LATEST_RELEASE_API_URL,
@@ -242,7 +244,7 @@ class BallonsTranslatorUpdater:
             },
         )
         try:
-            with urlopen(request, timeout=20) as response:
+            with urlopen(request, timeout=20, context=create_download_ssl_context()) as response:
                 payload = json.loads(response.read().decode('utf8'))
         except (OSError, URLError, json.JSONDecodeError) as e:
             raise RuntimeError(f'Failed to query GitHub releases at {RELEASES_URL}: {e}') from e

@@ -915,8 +915,8 @@ Delete：刪除選中的錨點。Escape：取消當前拖動。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
-        <source>With automatic font sizing, limit larger dialogue to the median size on the page or in the selection. Similar text in a shared bubble uses one size that fits all its parts.</source>
-        <translation>自動調整字級時，較大的對白字級會縮小至目前頁面或選取範圍內對白字級的中位數。同一氣泡內原文字級相近的各段對白，會統一使用能容納所有段落的字級。</translation>
+        <source>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.</source>
+        <translation>自動調整字級時，以目前頁面或選取範圍內對白字級的中位數為基準。氣泡內空間充足時，短對白可適度放大。同一氣泡內原文字級相近的各段對白會統一字級。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1156"/>
@@ -4052,11 +4052,21 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="371"/>
+        <source>Expand the cleaned mask by this many pixels. Set to 0 to disable.</source>
+        <translation>將清理後的掩膜向外擴展指定的像素數。設為 0 可關閉。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <source>Mask dilation</source>
+        <translation>掩膜膨脹</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
         <source>Scales the fallback size. Auto layout instead fits translated text to the flow area.</source>
         <translation>縮放備用字號。啓用自動排版後，會根據排版區域調整譯文字號。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
         <source>Font size multiplier</source>
         <translation>字號倍率</translation>
     </message>

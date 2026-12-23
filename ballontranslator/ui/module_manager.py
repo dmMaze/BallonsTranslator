@@ -2367,7 +2367,7 @@ class ModuleManager(QObject):
         self._show_prepare_dialog(self.inpaint_thread, inpainter)
         request = self._pending_canvas_inpaint
         placement = None
-        if (self._pending_prepare_success == self._start_canvas_inpaint
+        if (self._pending_prepare_success == self._continue_canvas_inpaint
                 and request is not None and request['inpainter'] == inpainter):
             placement = request.get('qwen_placement')
         self.inpaint_thread.setInpainter(inpainter, qwen_placement=placement)
@@ -2477,36 +2477,27 @@ class ModuleManager(QObject):
         self._continue_canvas_inpaint()
 
     def _continue_canvas_inpaint(self) -> None:
+        # Preparation can finish before QThread.run() returns. Resume here
+        # after any wait and validate the frozen crop once before proceeding.
+        inpaint_dict = self._pending_canvas_inpaint
         if (
-            self._pending_canvas_inpaint is None
+            inpaint_dict is None
             or self.inpaint_thread.isRunning()
             or self.imgtrans_thread.isRunning()
             or self._pending_prepare_success is not None
             or self._pending_batch_package_success is not None
         ):
             return
-        if not self._canvas_inpaint_source_matches(self._pending_canvas_inpaint):
+        if not self._canvas_inpaint_source_matches(inpaint_dict):
             self._fail_pending_canvas_inpaint('source image changed')
             return
-        self._prepare_modules_then(
-            [('inpainter', self._pending_canvas_inpaint['inpainter'])],
-            self._start_canvas_inpaint,
-            self._fail_pending_canvas_inpaint,
-        )
-
-    def _start_canvas_inpaint(self) -> None:
-        # finish_set_module can be delivered before QThread.run() returns.
-        # QThread.finished resumes the request if the worker is still busy.
-        if (self._pending_canvas_inpaint is None or self.inpaint_thread.isRunning()
-                or self.imgtrans_thread.isRunning()):
+        if not self._module_ready('inpainter', inpaint_dict['inpainter']):
+            self._prepare_modules_then(
+                [('inpainter', inpaint_dict['inpainter'])],
+                self._continue_canvas_inpaint,
+                self._fail_pending_canvas_inpaint,
+            )
             return
-        if not self._canvas_inpaint_source_matches(self._pending_canvas_inpaint):
-            self._fail_pending_canvas_inpaint('source image changed')
-            return
-        if not self._module_ready('inpainter', self._pending_canvas_inpaint['inpainter']):
-            self._continue_canvas_inpaint()
-            return
-        inpaint_dict = self._pending_canvas_inpaint
         self._pending_canvas_inpaint = None
         self._canvas_inpaint_request = inpaint_dict
         worker_request = dict(inpaint_dict)

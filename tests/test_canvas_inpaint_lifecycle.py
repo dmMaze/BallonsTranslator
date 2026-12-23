@@ -446,6 +446,82 @@ class CanvasInpaintLifecycleTests(unittest.TestCase):
         finally:
             canvas.deleteLater()
 
+    def test_unmasked_native_corner_rectangle_uses_context_but_preserves_alpha_and_undo_bounds(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_default import OpenCVInpainter
+
+        module = OpenCVInpainter()
+        pcfg.drawpanel.inpainter = module.name
+        self.manager.inpaint_thread.module = module
+        original = np.full((32, 32, 4), (230, 240, 250, 0), np.uint8)
+        original[:12, :16] = (30, 60, 90, 255)
+        original_mask = np.zeros(original.shape[:2], np.uint8)
+        original_mask[12, 16] = 255
+        self.project.inpainted_array = original.copy()
+        self.project.mask_array = original_mask.copy()
+        canvas = Canvas()
+        canvas.imgtrans_proj = self.project
+        panel = DrawingPanel(canvas, self.window)
+        panel.initDLModule(self.manager)
+        panel.setInpainterOptions([module.name])
+        panel.rectTool.click()
+        panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.rectPanel.autoChecker.setChecked(True)
+        try:
+            # Change even the context pixels in the model output to exercise crop-back.
+            with patch.object(module, 'inpaint_method', side_effect=lambda img, mask: np.full_like(img, 200)) as infer, \
+                    patch.object(canvas, 'updateLayers'):
+                panel.on_end_create_rect(QRectF(0, 0, 16, 12), 0)
+                self.wait_until(lambda: len(self.completed) == 1)
+                image, mask = infer.call_args.args
+                h, w = mask.shape
+                self.assertGreater(h, 12)
+                self.assertGreater(w, 16)
+                np.testing.assert_array_equal(image, original[:h, :w, :3])
+                np.testing.assert_array_equal(mask, original[:h, :w, 3])
+                self.assertEqual(self.completed[0][0]['inpaint_rect'], [0, 0, 16, 12])
+                expected = original.copy()
+                expected[:12, :16, :3] = 200
+                expected_mask = original_mask.copy()
+                expected_mask[:12, :16] = 255
+                np.testing.assert_array_equal(self.project.inpainted_array, expected)
+                np.testing.assert_array_equal(self.project.mask_array, expected_mask)
+                canvas.undo()
+                np.testing.assert_array_equal(self.project.inpainted_array, original)
+                np.testing.assert_array_equal(self.project.mask_array, original_mask)
+                canvas.redo()
+                np.testing.assert_array_equal(self.project.inpainted_array, expected)
+                np.testing.assert_array_equal(self.project.mask_array, expected_mask)
+        finally:
+            canvas.deleteLater()
+
+    def test_auto_rectangle_rejects_repeat_submission_and_changes_to_context(self) -> None:
+        self.project.mask_array = np.zeros((8, 8), np.uint8)
+        canvas = Canvas()
+        canvas.imgtrans_proj = self.project
+        panel = DrawingPanel(canvas, self.window)
+        panel.initDLModule(self.manager)
+        panel.setInpainterOptions([self.model.name])
+        panel.rectTool.click()
+        panel.rectPanel.use_mask_checker.setChecked(False)
+        panel.rectPanel.autoChecker.setChecked(True)
+        self.model.release.clear()
+        try:
+            with patch.object(self.manager, 'canvas_inpaint', wraps=self.manager.canvas_inpaint) as submit:
+                panel.on_end_create_rect(QRectF(2, 2, 4, 4), 0)
+                self.wait_until(self.model.started.is_set)
+                panel.rectPanel.inpaint_btn.click()
+                # Only an unmasked pixel just outside the edit changes during inference.
+                self.project.inpainted_array[1, 3] = 99
+                self.model.release.set()
+                self.wait_until(lambda: len(self.failed) > 0)
+                submit.assert_called_once()
+                self.assertFalse(self.completed)
+                self.assertEqual(canvas.draw_undo_stack.count(), 0)
+                np.testing.assert_array_equal(self.project.mask_array, 0)
+        finally:
+            self.model.release.set()
+            canvas.deleteLater()
+
     def test_full_rectangle_mask_reaches_native_module_without_llm_kwargs(self) -> None:
         request = self.request()
         request['mask'][:4] = 0

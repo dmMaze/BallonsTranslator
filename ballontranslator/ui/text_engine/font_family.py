@@ -8,7 +8,7 @@ from typing import Callable, Iterable, Sequence
 from qtpy.QtGui import QFont, QTextCharFormat, QTextCursor, QTextDocument
 
 from ballontranslator.utils import shared
-from ballontranslator.utils.font_registry import normalize_key
+from ballontranslator.utils.font_registry import FontEntry, normalize_key
 from ballontranslator.utils.fontformat import font_weight_from_qt
 
 
@@ -146,10 +146,14 @@ def font_family_for_project(
     return project_family
 
 
-def qfont_with_family(font: QFont, family: str) -> QFont:
+def qfont_with_family(font: QFont, family: str | FontEntry) -> QFont:
     """Copy ``font`` and safely set any project-facing family."""
     result = QFont(font)
     weight = int(font_weight_from_qt(result.weight()))
+    # When Qt has no combined family, apply the picker group to each
+    # fragment using its own weight. Persisted families are always strings.
+    if isinstance(family, FontEntry):
+        family = family.storage_family_for_weight(weight)
     resolved = font_family_for_qt(family, weight)
     # Qt 5 can retain an HTML font's old family list after setFamily(), while
     # family() can retain its old value after setFamilies(). Set both so the
@@ -237,7 +241,9 @@ def restore_project_font_families_in_html(html: str) -> str:
                 if registry is not None
                 else project_family
             )
-            if storage_family == family:
+            # The parser trims the lookup key, but Qt's quoted declaration
+            # still contains any spaces belonging to the actual family name.
+            if storage_family.strip() == family:
                 continue
             escaped_storage = escape(storage_family, quote=True)
             source_names = {

@@ -52,11 +52,17 @@ freeze settings and input when submitted, then validate the source before both
 starting and applying work. Page identity alone is insufficient because undo
 can change pixels in the same image object.
 
+Submitting a rectangle consumes the selection once, even while its preview
+remains visible. With **Use mask** enabled, the rectangle bounds both RGB
+context and alpha sampling. With it disabled, LLM providers receive only the
+selection without a mask. Local inpainters mask the entire selection and can
+read surrounding RGB pixels even at page corners. Keep extra context outside
+the edit mask and undo region.
+
 Qwen uses the same area ratio and per-side padding limits for drawing, selected
-blocks and full pages. Extra context must stay outside the edit mask and undo
-region. For local edits, sample transparency within the tool's original 2.5×
-window independently of the RGB context settings. With **Use mask** enabled,
-the drawn rectangle bounds both RGB context and alpha sampling.
+blocks and full pages. Its local edits sample transparency within the tool's
+original 2.5× window independently of RGB padding. Other local inpainters
+keep rectangle alpha sampling inside the selection.
 
 Tool/page changes and late worker results must be safe in either order. Discard
 obsolete results without terminating native inference. Preparation completion

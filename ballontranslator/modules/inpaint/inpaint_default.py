@@ -1,5 +1,5 @@
 import sys
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -226,7 +226,7 @@ class LamaInpainterMPE(InpainterBase):
     def inpaint_preprocess(
         self, img: np.ndarray, mask: np.ndarray,
     ) -> Tuple[
-        'torch.Tensor', 'torch.Tensor', 'torch.Tensor', 'torch.Tensor',
+        'torch.Tensor', 'torch.Tensor', Optional['torch.Tensor'], Optional['torch.Tensor'],
         np.ndarray, np.ndarray, int, int,
     ]:
         """Pad to a 64-aligned square after applying the configured size limit.
@@ -258,15 +258,20 @@ class LamaInpainterMPE(InpainterBase):
         mask_torch = torch.from_numpy(mask).unsqueeze_(0).unsqueeze_(0).float() / 255.0
         mask_torch[mask_torch < 0.5] = 0
         mask_torch[mask_torch >= 0.5] = 1
-        rel_pos, _, direct = self.model.load_masked_position_encoding(mask_torch[0][0].numpy())
-        rel_pos = torch.LongTensor(rel_pos).unsqueeze_(0)
-        direct = torch.LongTensor(direct).unsqueeze_(0)
+        # LaMa Large has no MPE layer. Skip the iterative mask expansion and
+        # device transfers for position tensors the generator would discard.
+        rel_pos = direct = None
+        if self.model.mpe is not None:
+            rel_pos, _, direct = self.model.load_masked_position_encoding(mask_torch[0][0].numpy())
+            rel_pos = torch.LongTensor(rel_pos).unsqueeze_(0)
+            direct = torch.LongTensor(direct).unsqueeze_(0)
 
         if self.device != 'cpu':
             img_torch = img_torch.to(self.device)
             mask_torch = mask_torch.to(self.device)
-            rel_pos = rel_pos.to(self.device)
-            direct = direct.to(self.device)
+            if rel_pos is not None:
+                rel_pos = rel_pos.to(self.device)
+                direct = direct.to(self.device)
         img_torch *= (1 - mask_torch)
         return img_torch, mask_torch, rel_pos, direct, img_original, mask_original, pad_bottom, pad_right
 

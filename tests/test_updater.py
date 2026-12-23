@@ -1,5 +1,6 @@
 import json
 import shutil
+import ssl
 import tempfile
 import unittest
 import zipfile
@@ -136,6 +137,24 @@ class UpdaterTests(unittest.TestCase):
 
         self.assertEqual(info.version, '1.4.3')
         self.assertEqual(cached_payload, payload)
+
+    def test_release_query_supplements_platform_trust_and_rejects_invalid_certificates(self) -> None:
+        # Simulate a system with no usable roots and an issuer missing even from Requests.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        error = ssl.SSLCertVerificationError('unable to get issuer certificate')
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                mock.patch('ssl.create_default_context', return_value=context), \
+                mock.patch.object(updater, 'urlopen', side_effect=updater.URLError(error)) as request:
+            checker = updater.BallonsTranslatorUpdater(program_path=tmpdir, cache_dir=tmpdir)
+            with self.assertRaisesRegex(RuntimeError, 'unable to get issuer certificate'):
+                checker.check_latest_release()
+            self.assertFalse(checker.release_response_cache_path.exists())
+
+        request.assert_called_once()
+        self.assertIs(request.call_args.kwargs['context'], context)
+        self.assertTrue(context.get_ca_certs())
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
     def test_backup_source_replaces_last_version_snapshot(self):
         with tempfile.TemporaryDirectory() as tmpdir:

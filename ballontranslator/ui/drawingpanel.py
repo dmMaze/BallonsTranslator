@@ -44,6 +44,7 @@ MIN_PEN_SIZE = 1
 TOOLNAME_POINT_SIZE = 13
 MAGICWAND_TOLERANCE_MAX = 255
 MAGICWAND_RANGE_LIMIT = 50
+_RECT_PADDING = QwenPadding(minimum=0)
 
 
 def _magic_wand_preview(
@@ -1399,16 +1400,23 @@ class DrawingPanel(Widget):
         
 
     def _masked_draw_request(self, edit_rect: list[int], mask: np.ndarray) -> dict:
-        """Pad an edit mask into its source window and retain the original Qwen undo bounds."""
+        """Include surrounding pixels for inference while keeping rectangle edits inside the selection."""
         page = self.canvas.imgtrans_proj.inpainted_array
         draw = pcfg.drawpanel
-        padding = draw.qwen_padding if draw.inpainter == 'qwen-image-2-1-turbo' else None
+        padding = None
         alpha_bounds = None
-        if padding is not None and page.shape[2:] == (4,):
-            # Preserve each tool's original alpha neighborhood as RGB padding changes.
-            h, w = page.shape[:2]
-            alpha_bounds = (qwen_inpaint_window(edit_rect, w, h, QwenPadding(minimum=0))
-                            if self.currentTool is self.rectTool else enlarge_window(edit_rect, w, h))
+        if draw.inpainter == 'qwen-image-2-1-turbo':
+            padding = draw.qwen_padding
+            if page.shape[2:] == (4,):
+                # Preserve each tool's original alpha neighborhood as RGB padding changes.
+                h, w = page.shape[:2]
+                alpha_bounds = (qwen_inpaint_window(edit_rect, w, h, _RECT_PADDING)
+                                if self.currentTool is self.rectTool else enlarge_window(edit_rect, w, h))
+        elif self.currentTool is self.rectTool:
+            # Clip each side independently so even corner selections get RGB context.
+            # Keep transparent neighbors outside the original alpha sampling bounds.
+            padding = _RECT_PADDING
+            alpha_bounds = edit_rect
         image, padded, bounds, alpha_region = inpaint_crop(page, mask, edit_rect, padding, alpha_bounds=alpha_bounds)
         request = {'img': image, 'mask': padded, 'inpaint_rect': bounds}
         if padding is not None:
@@ -1580,13 +1588,19 @@ class DrawingPanel(Widget):
                 self.canvas.image_edit_mode = ImageEditMode.RectTool
                 return
             if mode == 0:
-                im = np.copy(img[y1: y2, x1: x2])
+                auto = self.rectPanel.auto()
+                im = img[y1:y2, x1:x2]
+                # Manual previews need a snapshot and masked flat fills write to
+                # their crop. An immediate full edit is frozen by canvas_inpaint.
+                if not auto or self.rectPanel.use_mask_checker.isChecked():
+                    im = im.copy()
                 self.rect_inpaint_dict = {'img': im, 'inpaint_rect': [x1, y1, x2, y2]}
                 self._update_rect_mask()
                 self.inpaint_mask_item.setParentItem(self.canvas.baseLayer)
                 self.inpaint_mask_item.setPos(x1, y1)
-                if self.rectPanel.auto():
-                    self.inpaintRect(self.rect_inpaint_dict)
+                if auto:
+                    self.inpaintRect(self.rect_inpaint_dict, immediate=True)
+                    return
             else:   # erasing
                 mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
                 erased = self.canvas.imgtrans_proj.img_array[y1: y2, x1: x2]
@@ -1638,19 +1652,20 @@ class DrawingPanel(Widget):
                        bground_rgb=info['bground_rgb'], ballon_mask=balloon_mask)
         self._update_rect_mask_preview()
 
-    def inpaintRect(self, inpaint_dict: dict) -> None:
+    def inpaintRect(self, inpaint_dict: dict, *, immediate: bool = False) -> None:
+        # Consume the selection before dispatch. Space can repeat while the
+        # preview is still visible, including during module preparation.
+        self.rect_inpaint_dict = None
+        self.inpaint_mask_array = None
         img = inpaint_dict['img']
         mask = inpaint_dict['mask']
-        need_inpaint = inpaint_dict['need_inpaint']
-        bground_rgb = inpaint_dict['bground_rgb']
-        ballon_mask = inpaint_dict['ballon_mask']
         inpainter = pcfg.drawpanel.inpainter
         # A masked rectangle is a hard crop, including for the alpha sampler.
         # Transparent pixels outside it must not erase an opaque selection.
-        qwen_rectangle = not inpaint_dict['use_mask'] and inpainter == 'qwen-image-2-1-turbo'
-        flat_fill = (inpaint_dict['use_mask'] and not is_promptable_inpainter(inpainter)
-                     and not need_inpaint and pcfg.module.check_need_inpaint)
-        if qwen_rectangle or flat_fill:
+        full_local_rect = not inpaint_dict['use_mask'] and inpainter != LLM_INPAINT_KEY
+        flat_fill = (inpaint_dict['use_mask'] and not inpaint_dict['need_inpaint']
+                     and pcfg.module.check_need_inpaint and not is_promptable_inpainter(inpainter))
+        if not immediate and (full_local_rect or flat_fill):
             page = self.canvas.imgtrans_proj.inpainted_array
             x1, y1, x2, y2 = inpaint_dict['inpaint_rect']
             if not np.array_equal(img, page[y1:y2, x1:x2]):
@@ -1658,10 +1673,13 @@ class DrawingPanel(Widget):
                             inpaint_dict['inpaint_rect'])
                 self._finish_inpaint()
                 return
-        if qwen_rectangle:
-            # With "Use mask" off, the staged mask already covers just the rectangle.
+        if full_local_rect:
+            # The staged mask covers the rectangle. Forwarding use_mask=False
+            # would make the worker mask the surrounding context as well.
             self.runInpaint(inpaint_dict=self._masked_draw_request(inpaint_dict['inpaint_rect'], mask))
         elif flat_fill:
+            bground_rgb = inpaint_dict['bground_rgb']
+            ballon_mask = inpaint_dict['ballon_mask']
             bg_pixel_value = [bground_rgb[ii] for ii in range(3)]
             balloon_areas = np.where(ballon_mask > 0)
             if len(img.shape) == 3 and img.shape[2] == 4:
@@ -1677,7 +1695,7 @@ class DrawingPanel(Widget):
         else:
             self.runInpaint(inpaint_dict=inpaint_dict)
 
-    def on_rect_inpaintbtn_clicked(self):
+    def on_rect_inpaintbtn_clicked(self) -> None:
         if self.rect_inpaint_dict is not None:
             self.inpaintRect(self.rect_inpaint_dict)
 
@@ -1691,12 +1709,18 @@ class DrawingPanel(Widget):
     def _update_rect_mask_preview(self) -> None:
         if self.rect_inpaint_dict is None or self.inpaint_mask_array is None:
             return
-        mask = (self.rectPanel.post_process_mask(self.inpaint_mask_array)
-                if self.rect_inpaint_dict['use_mask'] else self.inpaint_mask_array)
+        mask = self.inpaint_mask_array
+        if self.rect_inpaint_dict['use_mask']:
+            mask = self.rectPanel.post_process_mask(mask)
+            user_preview_mask = np.zeros((*mask.shape, 4), dtype=np.uint8)
+            user_preview_mask[:, :, [0, 2, 3]] = mask[:, :, np.newaxis] // 2
+            preview = ndarray2pixmap(user_preview_mask)
+        else:
+            # A full rectangle needs only a solid overlay, even on large pages.
+            preview = QPixmap(mask.shape[1], mask.shape[0])
+            preview.fill(INPAINT_BRUSH_COLOR)
         self.rect_inpaint_dict['mask'] = mask
-        user_preview_mask = np.zeros((mask.shape[0], mask.shape[1], 4), dtype=np.uint8)
-        user_preview_mask[:, :, [0, 2, 3]] = (mask[:, :, np.newaxis] / 2).astype(np.uint8)
-        self.inpaint_mask_item.setPixmap(ndarray2pixmap(user_preview_mask))
+        self.inpaint_mask_item.setPixmap(preview)
 
     def on_rectchecker_changed(self):
         if not self.rectTool.isChecked():

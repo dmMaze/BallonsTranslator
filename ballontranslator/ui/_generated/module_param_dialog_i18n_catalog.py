@@ -367,6 +367,12 @@ MODULE_PARAM_CATALOG = {
     ('textdetector', 'koharu', 'device', 'display_name'): {
         "source": 'device', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'device'),
     },
+    ('textdetector', 'koharu', 'extra mask dilation', 'description'): {
+        "source": 'Expand the cleaned mask by this many pixels. Set to 0 to disable.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Expand the cleaned mask by this many pixels. Set to 0 to disable.'),
+    },
+    ('textdetector', 'koharu', 'extra mask dilation', 'display_name'): {
+        "source": 'Mask dilation', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Mask dilation'),
+    },
     ('textdetector', 'koharu', 'font size multiplier', 'description'): {
         "source": 'Scales the fallback size. Auto layout instead fits translated text to the flow area.', "translate": lambda: QCoreApplication.translate('ModuleParamDialog', 'Scales the fallback size. Auto layout instead fits translated text to the flow area.'),
     },
