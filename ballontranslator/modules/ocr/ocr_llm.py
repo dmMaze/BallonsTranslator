@@ -365,10 +365,10 @@ class LLMOCR(LLMChatRequester, OCRBase):
         expected_count: int,
         sort_reading_order: bool,
     ) -> Tuple[Dict[str, str], Optional[List[str]]]:
-        """Validate a page response without salvaging partial or coerced data.
+        """Validate a complete page response, accepting integer or string order IDs.
 
         >>> LLMOCR._parse_page_ocr_response(
-        ...     '{"texts":{"1":" hello "},"order":["1"]}', 1, True)
+        ...     '{"texts":{"1":" hello "},"order":[1]}', 1, True)
         ({'1': 'hello'}, ['1'])
         """
 
@@ -392,10 +392,11 @@ class LLMOCR(LLMChatRequester, OCRBase):
             if (
                 not isinstance(order, list)
                 or len(order) != expected_count
-                or any(type(block_id) is not str for block_id in order)
-                or len(set(order)) != expected_count
-                or set(order) != expected_ids
+                or any(type(block_id) not in (str, int) for block_id in order)
             ):
+                raise ValueError('order must contain every expected block ID exactly once')
+            order = [str(block_id) for block_id in order]
+            if set(order) != expected_ids:
                 raise ValueError('order must contain every expected block ID exactly once')
         normalized_texts = {
             block_id: cls._normalized_text(text)
