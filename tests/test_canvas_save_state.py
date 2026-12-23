@@ -1275,6 +1275,27 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertEqual(self.item.toPlainText(), saved.translation)
         self.assertEqual(edit.toPlainText(), saved.translation)
 
+    def test_translation_ime_replacement_undo_restores_both_editors(self) -> None:
+        edit = self._edit()
+        cursor = edit.textCursor()
+        cursor.setPosition(1)
+        cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+        edit.setTextCursor(cursor)
+        QApplication.sendEvent(edit, QInputMethodEvent('안', []))
+        event = QInputMethodEvent('ㄴ', [])
+        event.setCommitString('안')
+        QApplication.sendEvent(edit, event)
+        QApplication.sendEvent(edit, QInputMethodEvent())
+        self.assertEqual(edit.toPlainText(), 'H안o\nworld')
+        self.assertEqual(self.item.toPlainText(), edit.toPlainText())
+
+        QTest.keyClick(edit, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(edit.toPlainText(), 'Hello\nworld')
+        self.assertEqual(self.item.toPlainText(), edit.toPlainText())
+        self.canvas.redo_textedit()
+        self.assertEqual(edit.toPlainText(), 'H안o\nworld')
+        self.assertEqual(self.item.toPlainText(), edit.toPlainText())
+
     def test_canvas_ime_commit_survives_cancelling_next_preedit(self) -> None:
         self.canvas.gv.setFocus()
         self.item.startEdit()

@@ -548,7 +548,20 @@ class SourceTextEdit(QTextEdit):
         self.input_method_text = e.commitString()
         if self.pre_editing and not self.input_method_text and not e.replacementLength():
             self.input_method_text = None
-        super().inputMethodEvent(e)
+        # Qt removes selected text when preedit starts. The canvas
+        # replays that removal and the commit as one undoable edit.
+        if (
+            e.commitString() and self.input_method_removed > 0
+            and self.document().availableUndoSteps() > self.old_undo_steps
+        ):
+            cursor = self.textCursor()
+            cursor.joinPreviousEditBlock()
+            try:
+                super().inputMethodEvent(e)
+            finally:
+                cursor.endEditBlock()
+        else:
+            super().inputMethodEvent(e)
         if (
             e.preeditString() == ''
             and not e.commitString()
