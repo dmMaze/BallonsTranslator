@@ -1487,7 +1487,7 @@ class ModuleManager(QObject):
         self.inpaint_thread.inpaint_failed.connect(self.on_canvas_inpaint_failed)
         self.inpaint_thread.finished.connect(self._continue_canvas_inpaint)
 
-        self.prepare_msgbox = ProgressMessageBox(self.tr('Preparing module: '), True, parent_widget)
+        self.prepare_msgbox = ProgressMessageBox(self.tr('Preparing module: '), True, parent_widget, modal=False)
         self.prepare_msgbox.stop_clicked.connect(self.cancelModulePreparation)
 
         for module_thread in [self.textdetect_thread, self.ocr_thread, self.translate_thread, self.inpaint_thread]:

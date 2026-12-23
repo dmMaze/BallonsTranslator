@@ -1,10 +1,10 @@
-from typing import Callable, List, Dict
+from typing import Callable, List, Dict, Optional
 import time
 import datetime
 
 from qtpy.QtWidgets import QDialog, QLabel, QHBoxLayout, QVBoxLayout, QMessageBox, QSizePolicy, QProgressBar, QPushButton
-from qtpy.QtGui import  QCloseEvent, QShowEvent
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtGui import QCloseEvent, QHideEvent, QMouseEvent, QShowEvent
+from qtpy.QtCore import QPoint, Qt, Signal
 
 from ballontranslator.utils.shared import remove_from_runtime_widget_set, add_to_runtime_widget_set
 from .widget import Widget
@@ -127,13 +127,16 @@ class FrameLessMessageBox(QMessageBox):
 
 class ProgressMessageBox(QDialog):
     showed = Signal()
+    hidden = Signal()
     stop_clicked = Signal()
     
-    def __init__(self, task_name: str = None, show_stop_btn: bool = False, *args, **kwargs) -> None:
+    def __init__(self, task_name: str = None, show_stop_btn: bool = False, *args, modal: bool = True, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.setModal(True)
+        self.setModal(modal)
+        self._drag_offset: Optional[QPoint] = None
+        self._user_moved: bool = False
 
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
@@ -185,22 +188,59 @@ class ProgressMessageBox(QDialog):
         self.adjustSize()
 
     def show_fitted(self):
+        self._user_moved = False
         self.fit_to_content()
         self.show()
         self.raise_()
         self.activateWindow()
 
+    @staticmethod
+    def _event_global_pos(event: QMouseEvent) -> QPoint:
+        if hasattr(event, 'globalPosition'):
+            return event.globalPosition().toPoint()
+        return event.globalPos()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = self._event_global_pos(event) - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(self._event_global_pos(event) - self._drag_offset)
+            self._user_moved = True
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_offset is not None:
+            self._drag_offset = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def showEvent(self, e: QShowEvent) -> None:
         result = super().showEvent(e)
-        self.showed.emit()
+        if not e.spontaneous():
+            self.showed.emit()
+        return result
+
+    def hideEvent(self, e: QHideEvent) -> None:
+        self._drag_offset = None
+        result = super().hideEvent(e)
+        if not e.spontaneous():
+            self.hidden.emit()
         return result
 
 
 class ImgtransProgressMessageBox(ProgressMessageBox):
     stop_clicked = Signal()
     
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(None, False, *args, **kwargs)
+    def __init__(self, *args, modal: bool = False, **kwargs) -> None:
+        super().__init__(None, False, *args, modal=modal, **kwargs)
         
         self.detect_bar = TaskProgressBar(self.tr('Detecting: '), True, self)
         self.ocr_bar = TaskProgressBar(self.tr('OCR: '), True, self)

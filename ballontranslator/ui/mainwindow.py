@@ -163,6 +163,7 @@ class MainWindow(mainwindow_cls):
         self._render_only = False
         self._render_global_format = None
         self._llm_context_dirty = False
+        self._progress_interaction_locked = False
 
         self.setupThread()
         self.setupUi()
@@ -219,13 +220,17 @@ class MainWindow(mainwindow_cls):
         self.update_thread.progress_changed.connect(self.on_update_progress_changed)
         self.update_thread.update_finished.connect(self.on_update_finished)
         self.update_thread.update_failed.connect(self.on_update_failed)
-        self.update_progress_msgbox = ProgressMessageBox(self.tr('Updating: '), False, self)
+        self.update_progress_msgbox = ProgressMessageBox(self.tr('Updating: '), False, self, modal=False)
         self._update_progress_visible = False
+        self.update_progress_msgbox.showed.connect(self.on_imgtrans_progressbox_showed)
+        self.update_progress_msgbox.showed.connect(self._sync_progress_interaction_lock)
+        self.update_progress_msgbox.hidden.connect(self._sync_progress_interaction_lock)
         self.auto_tate_chu_yoko_thread = AutoTateChuYokoThread(self)
         self.auto_tate_chu_yoko_progress = ProgressMessageBox(
             '',
             True,
             self,
+            modal=False,
         )
         self.auto_tate_chu_yoko_thread.progress_changed.connect(
             self.auto_tate_chu_yoko_progress.updateTaskProgress
@@ -238,6 +243,12 @@ class MainWindow(mainwindow_cls):
         )
         self.auto_tate_chu_yoko_progress.showed.connect(
             self.on_imgtrans_progressbox_showed
+        )
+        self.auto_tate_chu_yoko_progress.showed.connect(
+            self._sync_progress_interaction_lock
+        )
+        self.auto_tate_chu_yoko_progress.hidden.connect(
+            self._sync_progress_interaction_lock
         )
 
     def resetStyleSheet(self):
@@ -492,8 +503,12 @@ class MainWindow(mainwindow_cls):
         module_manager.progress_msgbox.showed.connect(
             self.llmContextEditor.close_bulk_summary_editor
         )
+        module_manager.progress_msgbox.showed.connect(self._sync_progress_interaction_lock)
+        module_manager.progress_msgbox.hidden.connect(self._sync_progress_interaction_lock)
         # Preparation and RUN dialogs share placement so the first RUN is stable.
         module_manager.prepare_msgbox.showed.connect(self.on_imgtrans_progressbox_showed)
+        module_manager.prepare_msgbox.showed.connect(self._sync_progress_interaction_lock)
+        module_manager.prepare_msgbox.hidden.connect(self._sync_progress_interaction_lock)
         module_manager.blktrans_pipeline_finished.connect(self.on_blktrans_finished)
         module_manager.imgtrans_thread.post_process_mask = self.drawingPanel.rectPanel.post_process_mask
         module_manager.translate_thread.finish_set_module.connect(self.on_finish_settranslator)
@@ -2183,6 +2198,36 @@ class MainWindow(mainwindow_cls):
                 block_item.load_rich_text_html(block_item.blk.rich_text)
         self.canvas.setProjSaveState(True)
 
+    def _non_modal_progress_dialogs(self) -> List[ProgressMessageBox]:
+        return [
+            dialog
+            for dialog in (
+                getattr(self, 'update_progress_msgbox', None),
+                getattr(self, 'auto_tate_chu_yoko_progress', None),
+                getattr(self, 'imgtrans_progress_msgbox', None),
+                getattr(getattr(self, 'module_manager', None), 'prepare_msgbox', None),
+            )
+            if dialog is not None
+        ]
+
+    def _sync_progress_interaction_lock(self) -> None:
+        # Use isHidden() rather than isVisible() so minimizing keeps the lock.
+        locked = any(not dialog.isHidden() for dialog in self._non_modal_progress_dialogs())
+        if locked == self._progress_interaction_locked:
+            return
+        self._progress_interaction_locked = locked
+        self.leftBar.set_interaction_locked(locked)
+        self.centralStackWidget.setEnabled(not locked)
+        self.bottomBar.setEnabled(not locked)
+        self.titleBar.set_interaction_locked(locked)
+
+    def _position_progress_dialog(self, msgbox: ProgressMessageBox) -> None:
+        msg_size = msgbox.size()
+        size = self.size()
+        p = self.mapToGlobal(QPoint(size.width() - msg_size.width(),
+                                    size.height() - msg_size.height()))
+        msgbox.move(p)
+
     def on_imgtrans_progressbox_showed(self):
         # Handles both the preparation dialog and the RUN progress dialog.
         msgbox = self.sender()
@@ -2190,11 +2235,20 @@ class MainWindow(mainwindow_cls):
             msgbox = self.module_manager.progress_msgbox
         if hasattr(msgbox, 'fit_to_content'):
             msgbox.fit_to_content()
-        msg_size = msgbox.size()
-        size = self.size()
-        p = self.mapToGlobal(QPoint(size.width() - msg_size.width(),
-                                    size.height() - msg_size.height()))
-        msgbox.move(p)
+        if not getattr(msgbox, '_user_moved', False):
+            self._position_progress_dialog(msgbox)
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        for dialog in self._non_modal_progress_dialogs():
+            if dialog.isVisible() and not getattr(dialog, '_user_moved', False):
+                self._position_progress_dialog(dialog)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        for dialog in self._non_modal_progress_dialogs():
+            if dialog.isVisible() and not getattr(dialog, '_user_moved', False):
+                self._position_progress_dialog(dialog)
 
     def on_closebtn_clicked(self):
         if self.imsave_thread.isRunning():

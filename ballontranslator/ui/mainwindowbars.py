@@ -189,6 +189,22 @@ class LeftBar(Widget):
         vlayout.setSpacing(LEFTBTN_WIDTH * 3 // 4)
         self.setGeometry(0, 0, 300, 500)
         self.setMouseTracking(True)
+        self._locked_disabled_actions: List[QAction] = []
+
+    def set_interaction_locked(self, locked: bool) -> None:
+        if locked:
+            if not self._locked_disabled_actions:
+                self._locked_disabled_actions = [
+                    action for action in self.findChildren(QAction) if action.isEnabled()
+                ]
+            for action in self._locked_disabled_actions:
+                action.setEnabled(False)
+            self.setEnabled(False)
+        else:
+            self.setEnabled(True)
+            for action in self._locked_disabled_actions:
+                action.setEnabled(True)
+            self._locked_disabled_actions.clear()
 
     def initRecentProjMenu(self, proj_list: List[str]):
         self.recent_proj_list = proj_list
@@ -500,6 +516,33 @@ class TitleBar(Widget):
             hlayout.addWidget(self.closeBtn)
             hlayout.setContentsMargins(0, 0, 0, 0)
             hlayout.setSpacing(0)
+        self._locked_disabled_actions: List[QAction] = []
+
+    def set_interaction_locked(self, locked: bool) -> None:
+        widgets = [
+            self.editToolBtn,
+            self.viewToolBtn,
+            self.goToolBtn,
+            self.toolsToolBtn,
+            self.sponsorToolBtn,
+        ]
+        if not shared.ON_MACOS and hasattr(self, 'closeBtn'):
+            widgets.append(self.closeBtn)
+        if locked:
+            if not self._locked_disabled_actions:
+                self._locked_disabled_actions = [
+                    action for action in self.findChildren(QAction) if action.isEnabled()
+                ]
+            for action in self._locked_disabled_actions:
+                action.setEnabled(False)
+            for widget in widgets:
+                widget.setEnabled(False)
+        else:
+            for widget in widgets:
+                widget.setEnabled(True)
+            for action in self._locked_disabled_actions:
+                action.setEnabled(True)
+            self._locked_disabled_actions.clear()
 
     def eventFilter(self, obj, e):
         if obj == self.mainwindow:
