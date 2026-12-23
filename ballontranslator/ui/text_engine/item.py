@@ -50,7 +50,7 @@ from ..misc import td_pattern, table_pattern
 from .horizontal_layout import HorizontalTextDocumentLayout
 from .layout import DocumentFontSizes, font_point_size
 from .vertical_layout import VerticalTextDocumentLayout
-from .rendering.indexing import _grapheme_ranges
+from .rendering.indexing import _grapheme_ranges, _utf16_length
 from .effects.renderer import TextEffectRenderer
 from .geometry import TextItemGeometryController
 from .annotations import (
@@ -196,6 +196,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.geometry_controller = TextItemGeometryController(self)
         self.effect_renderer = TextEffectRenderer(self)
         self.pre_editing = False
+        self._preedit_cursor: Optional[int] = None
         self._resetting_ime = False
         self.blk: TextBlock = None
         self.fontformat: FontFormat = None
@@ -224,7 +225,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.change_added: int = 0
         self.input_method_from = -1
         self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method_text: Optional[str] = None
         self.block_change_signal = False
         self._vertical_navigation_y: Optional[float] = None
 
@@ -256,17 +257,30 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
         self._vertical_navigation_y = None
-        if not self.pre_editing:
+        if not self.pre_editing or self.input_method_from == -1:
             cursor = self.textCursor()
             self.input_method_from = cursor.selectionStart()
             self.input_method_removed = (
                 cursor.selectionEnd() - cursor.selectionStart()
             )
-        if e.preeditString() == '':
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
+        preedit = e.preeditString()
+        self._preedit_cursor = None
+        self.pre_editing = bool(preedit)
+        # One IME event can commit an edit and begin the next preedit.
+        # None marks a preedit-only event, while '' can be a deletion.
+        self.input_method_text = e.commitString()
+        if self.pre_editing and not self.input_method_text and not e.replacementLength():
+            self.input_method_text = None
+        if self.pre_editing:
+            # The IME may query the candidate location before the next
+            # paint supplies the encoded cursor to vertical or Ruby layout.
+            length = _utf16_length(preedit)
+            offset = next((
+                attr.start for attr in e.attributes()
+                if attr.type == QInputMethodEvent.AttributeType.Cursor
+            ), length)
+            # Clamp before encoding. Qt reserves -1 for a hidden caret.
+            self._preedit_cursor = -(max(0, min(offset, length)) + 2)
         replacement_length = e.replacementLength()
         replacement_start = None
         replacement_end = None
@@ -313,13 +327,13 @@ class TextBlkItem(QGraphicsTextItem):
         else:
             super().inputMethodEvent(e)
         if (
-            e.preeditString() == ''
+            not preedit
             and not e.commitString()
             and replacement_length == 0
         ):
             self.input_method_from = -1
             self.input_method_removed = 0
-            self.input_method_text = ''
+            self.input_method_text = None
         # Preedit text and attributes live in QTextLayout, so they need an
         # explicit surface invalidation even when the document revision does
         # not change. The next paint is cached until another IME event.
@@ -446,7 +460,7 @@ class TextBlkItem(QGraphicsTextItem):
         # already performed still belongs to the normal paired undo path.
         if (
             (self.hasFocus() or self.is_formatting or self._resetting_ime)
-            and not self.pre_editing
+            and (not self.pre_editing or self.input_method_text is not None)
             and not self.block_change_signal
         ):
             if not self.in_redo_undo:
@@ -459,7 +473,8 @@ class TextBlkItem(QGraphicsTextItem):
                     removed = self.change_removed
                     added_text = ''
                     if self.input_method_from != -1:
-                        added_text = self.input_method_text
+                        added_text = self.input_method_text or ''
+                        self.input_method_text = None
                         change_from = self.input_method_from
                         removed = self.input_method_removed
                         self.input_method_from = -1
@@ -533,12 +548,13 @@ class TextBlkItem(QGraphicsTextItem):
     def _update_effect_padding(self):
         return self.effect_renderer._update_effect_padding()
 
-    def docSizeChanged(self):
+    def docSizeChanged(self) -> None:
         # A padding change routes through setRect(), which synchronizes the
         # origin after updating the display rectangle. If padding is unchanged,
         # line reflow can still move the logical center, so sync it directly.
         if not self._update_effect_padding():
             self.geometry_controller.sync_origin()
+            self.geometry_controller.refresh_projected_ink()
 
     def initTextBlock(self, blk: TextBlock = None, set_format: bool = True) -> None:
         self.blk = blk
@@ -561,17 +577,14 @@ class TextBlkItem(QGraphicsTextItem):
         if blk.angle != 0:
             self.setRotation(blk.angle)
         
-        set_char_fmt = False
-        if blk.translation:
-            set_char_fmt = True
-
-        font_fmt = blk.fontformat
         if set_format:
             self.set_fontformat(
-                font_fmt,
-                set_char_format=set_char_fmt,
-                set_stroke_width=False,
+                blk.fontformat,
+                set_char_format=bool(blk.translation),
+                repaint_background=False,
             )
+        else:
+            self.set_text_effects(blk.fontformat.text_effects)
 
         # Import restores HTML, annotation formats, and the initial cursor in
         # several synchronous document changes. Keep layout/signals live, but
@@ -592,7 +605,6 @@ class TextBlkItem(QGraphicsTextItem):
                 cursor.setCharFormat(cfmt)
                 cursor.setBlockCharFormat(cfmt)
                 self.setTextCursor(cursor)
-            self.setStrokeWidth(font_fmt.stroke_width, repaint_background=False)
         finally:
             self.repainting = was_repainting
         self.repaint_background()
@@ -827,14 +839,15 @@ class TextBlkItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return self.geometry_controller.contains(point)
 
-    def inputMethodQuery(self, query):
+    def inputMethodQuery(self, query: Qt.InputMethodQuery) -> object:
         value = super().inputMethodQuery(query)
         if (
             query == Qt.InputMethodQuery.ImCursorRectangle
             and self.layout is not None
         ):
+            position = self._preedit_cursor if self.pre_editing else None
             cursor_rect = self.layout.source_cursor_rect(
-                self.textCursor().position()
+                self.textCursor().position() if position is None else position
             )
             if cursor_rect is not None:
                 value = cursor_rect
@@ -1085,8 +1098,8 @@ class TextBlkItem(QGraphicsTextItem):
     def updateUndoSteps(self) -> None:
         self.old_undo_steps = self.document().availableUndoSteps()
 
-    def on_content_changing(self, from_: int, removed: int, added: int):
-        if not self.pre_editing:
+    def on_content_changing(self, from_: int, removed: int, added: int) -> None:
+        if not self.pre_editing or self.input_method_text is not None:
             if self.hasFocus():
                 self.change_from = from_
                 self.change_removed = removed
@@ -1531,12 +1544,13 @@ class TextBlkItem(QGraphicsTextItem):
         # layout and geometry signals live, but do not rasterize each step.
         self.repainting = True
         try:
-            load_rich_text_html(
-                self.document(),
-                html,
-                letter_spacing_fallback=self.fontformat.letter_spacing,
-                vertical=self.fontformat.vertical,
-            )
+            with self.geometry_controller.defer_compilation():
+                load_rich_text_html(
+                    self.document(),
+                    html,
+                    letter_spacing_fallback=self.fontformat.letter_spacing,
+                    vertical=self.fontformat.vertical,
+                )
         finally:
             self.block_change_signal = block_change_signal
             self.repainting = was_repainting
@@ -1603,8 +1617,8 @@ class TextBlkItem(QGraphicsTextItem):
     def set_fontformat(
         self,
         ffmat: FontFormat,
-        set_char_format=False,
-        set_stroke_width=True,
+        set_char_format: bool = False,
+        repaint_background: bool = True,
     ) -> None:
         was_repainting = self.repainting
         self.repainting = True
@@ -1668,14 +1682,11 @@ class TextBlkItem(QGraphicsTextItem):
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.setTextCursor(cursor)
         # Apply while the canonical model still contains the previous stack;
-        # merging first would skip renderer/cache invalidation.
+        # merging first would skip renderer/cache invalidation. Keep the typed
+        # width even when the legacy view reports zero for a hidden stroke.
         self.set_text_effects(ffmat.text_effects)
         self.stroke_qcolor = QColor(*ffmat.stroke_color())
 
-        if set_stroke_width:
-            self.setStrokeWidth(ffmat.stroke_width, repaint_background=False)
-        self.setOpacity(ffmat.opacity)
-        
         self.setAlignment(ffmat.alignment, repaint_background=False)
         self.setVerticalAlignment(ffmat.vertical_alignment, repaint_background=False)
         
@@ -1703,7 +1714,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.fontformat.merge(ffmat)
 
         self.repainting = was_repainting
-        if set_stroke_width:
+        if repaint_background:
             self.repaint_background()
 
     def updateBlkFormat(self):
@@ -2246,7 +2257,8 @@ class TextBlkItem(QGraphicsTextItem):
                 return False
             self.prepareGeometryChange()
             self.fontformat.alignment = value
-            self.layout.apply_alignment()
+            if self.layout.apply_alignment():
+                self.geometry_controller.refresh_projected_ink()
             return True
 
         qt_align_flag = (

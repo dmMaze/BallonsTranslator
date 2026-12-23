@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Optional
 
 from qtpy.QtCore import QPointF, QRectF, Qt
@@ -23,7 +23,7 @@ from qtpy.QtGui import (
     QTransform,
 )
 
-from ..layout import get_punc_rect
+from ..layout import font_point_size, get_punc_rect
 from ..annotations import (
     AnnotationProperty,
     RubyContainerRange,
@@ -35,6 +35,7 @@ from .glyph import (
     FallbackGlyph,
     GlyphGeometry,
     _composed_transform,
+    _range_with_preedit,
     glyph_geometry,
     glyph_slant_transform,
 )
@@ -86,6 +87,7 @@ class RubyUnitMetrics:
 class RubyFormatIndex:
     """Block-local fragment lookup shared by Ruby measurement and paint."""
 
+    text: str
     block_format: QTextCharFormat
     starts: tuple[int, ...]
     ends: tuple[int, ...]
@@ -94,6 +96,14 @@ class RubyFormatIndex:
 
     @classmethod
     def from_block(cls, block: QTextBlock) -> RubyFormatIndex:
+        text = block.text()
+        layout = block.layout()
+        preedit = layout.preeditAreaText()
+        if preedit:
+            at = layout.preeditAreaPosition()
+            size = _utf16_length(preedit)
+            prefix = _utf16_slice(text, 0, at)
+            text = prefix + preedit + text[len(prefix):]
         starts = []
         ends = []
         formats = []
@@ -102,19 +112,22 @@ class RubyFormatIndex:
             fragment = iterator.fragment()
             if fragment.isValid() and fragment.length() > 0:
                 start = fragment.position() - block.position()
+                end = start + fragment.length()
+                if preedit:
+                    start, end = _range_with_preedit(start, end, at, size)
                 starts.append(start)
-                ends.append(start + fragment.length())
+                ends.append(end)
                 formats.append(fragment.charFormat())
             iterator += 1
         layout_formats = tuple(
             format_range
-            for format_range in block.layout().formats()
+            for format_range in layout.formats()
             if not bool(format_range.format.property(
                 RUBY_LAYOUT_SPACING_PROPERTY
             ))
         )
         return cls(
-            QTextCharFormat(block.charFormat()),
+            text, QTextCharFormat(block.charFormat()),
             tuple(starts),
             tuple(ends),
             tuple(formats),
@@ -532,15 +545,49 @@ def _horizontal_base_probe(
     )
 
 
+def _layout_containers(block: QTextBlock) -> tuple[RubyContainerRange, ...]:
+    """Project committed Ruby anchors onto the UTF-16 positions in QTextLine.
+
+    >>> callable(_layout_containers)
+    True
+    """
+    containers = ruby_containers_in_block(block)
+    if not containers:
+        return containers
+    layout = block.layout()
+    size = _utf16_length(layout.preeditAreaText())
+    if not size:
+        return containers
+    at = block.position() + layout.preeditAreaPosition()
+
+    def placed(unit: RubyUnitRange) -> RubyUnitRange:
+        # Boundary insertions stay outside the reading. Only an insertion
+        # strictly inside a group expands its base, as on IME commit.
+        if at <= unit.start:
+            return replace(unit, start=unit.start + size)
+        if at < unit.end:
+            return replace(unit, length=unit.length + size)
+        return unit
+
+    result = []
+    for container in containers:
+        units = tuple(placed(unit) for unit in container.units)
+        result.append(replace(
+            container, units=units, start=units[0].start,
+            length=units[-1].end - units[0].start,
+        ))
+    return tuple(result)
+
+
 def horizontal_ruby_metrics(
     block: QTextBlock,
 ) -> RubyBlockMetrics:
     metrics = []
-    block_text = block.text()
-    containers = ruby_containers_in_block(block)
+    containers = _layout_containers(block)
     if not containers:
         return RubyBlockMetrics.empty()
     format_index = RubyFormatIndex.from_block(block)
+    block_text = format_index.text
     for container in containers:
         for unit in container.units:
             local_start = unit.start - block.position()
@@ -582,11 +629,11 @@ def vertical_ruby_metrics(
 ) -> RubyBlockMetrics:
     """Measure upright base and annotation runs along a vertical column."""
     metrics = []
-    block_text = block.text()
-    containers = ruby_containers_in_block(block)
+    containers = _layout_containers(block)
     if not containers:
         return RubyBlockMetrics.empty()
     format_index = RubyFormatIndex.from_block(block)
+    block_text = format_index.text
     for container in containers:
         for unit in container.units:
             local_start = unit.start - block.position()
@@ -602,7 +649,7 @@ def vertical_ruby_metrics(
                 reference_height = get_punc_rect(
                     '木',
                     font.family(),
-                    font.pointSizeF(),
+                    font_point_size(font),
                     font.weight(),
                     font.italic(),
                 )[0].height()
@@ -671,17 +718,18 @@ def prepare_horizontal_ruby_layout(
     """Reserve and distribute a shorter base with transient native spacing."""
     formats, _removed = _remove_ruby_spacing_formats(block)
     metrics = horizontal_ruby_metrics(block)
+    format_index = metrics.format_index
+    if format_index is None:
+        return metrics
+    block_text = format_index.text
     added = False
     for metric in metrics:
         if metric.extra <= 1e-6:
             continue
         local_start = metric.unit.start - block.position()
-        base_text = _utf16_slice(block.text(), local_start, metric.unit.length)
+        base_text = _utf16_slice(block_text, local_start, metric.unit.length)
         graphemes = _grapheme_ranges(base_text)
         if not graphemes:
-            continue
-        format_index = metrics.format_index
-        if format_index is None:
             continue
         spacing_ends = frozenset(metric.base_opportunity_ends)
         if not spacing_ends:
@@ -707,7 +755,6 @@ def prepare_horizontal_ruby_layout(
             spacing_targets.append((
                 start, end, char_format, existing_spacing
             ))
-        block_text = block.text()
         probe_text, probe_formats = _horizontal_base_probe(
             block_text, format_index, local_start, metric.unit.length
         )
@@ -855,6 +902,9 @@ def _paint_run(
     source = native_text_document(
         text, _ruby_document_format(char_format)
     )
+    # Fractional Ruby spacing can put the same glyph just below a half-pixel
+    # tie in the live painter and exactly on it in the cached face.
+    translation = QPointF(round(translation.x(), 9), round(translation.y(), 9))
     transform = _composed_transform(
         glyph_slant_transform(glyph_slant_angle, baseline),
         QTransform.fromTranslate(translation.x(), translation.y()),

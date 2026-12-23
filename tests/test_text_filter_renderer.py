@@ -991,7 +991,7 @@ class TextFilterRendererTest(unittest.TestCase):
                     finally:
                         renderer.set_export_effect_render(False)
 
-    def test_declared_alpha_expansion_is_limited_to_its_halo(self):
+    def test_declared_alpha_expansion_is_limited_to_its_halo(self) -> None:
         effect = FilterEffect('custom:expand')
         item = self._item(TextEffectStack(effects=(effect,)))
         renderer = item.effect_renderer
@@ -1012,7 +1012,6 @@ class TextFilterRendererTest(unittest.TestCase):
             source,
             QRectF(0, 0, source.width(), source.height()),
             1.0,
-            frozenset(),
             ((0, effect, runtime, 1),),
         )
         result_alpha = pixmap2ndarray(result, keep_alpha=True)[:, :, 3]
@@ -1033,7 +1032,6 @@ class TextFilterRendererTest(unittest.TestCase):
                 source,
                 QRectF(0, 0, source.width(), source.height()),
                 1.0,
-                frozenset(),
                 ((0, effect, invalid_runtime, 1),),
             )
         self.assertEqual(failure.call_count, 1)

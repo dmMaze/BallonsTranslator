@@ -10,6 +10,7 @@ import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+from qtpy import API
 from qtpy.QtCore import QPointF, QRectF, Qt
 from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
@@ -2417,7 +2418,8 @@ class RichTextAnnotationTest(unittest.TestCase):
             cell.right(), line.x() + record['line_width'] + 0.01
         )
 
-    def test_text_combine_renders_with_styles_effects_and_glyph_slant(self):
+    @patch.object(shared, 'USE_PYSIDE6', API == 'pyside6')
+    def test_text_combine_renders_with_styles_effects_and_glyph_slant(self) -> None:
         block = TextBlock([0, 0, 180, 160])
         block._bounding_rect = [0, 0, 180, 160]
         block.vertical = True
@@ -2477,13 +2479,7 @@ class RichTextAnnotationTest(unittest.TestCase):
             )
         finally:
             painter.end()
-        byte_count = (
-            image.sizeInBytes()
-            if hasattr(image, 'sizeInBytes')
-            else image.byteCount()
-        )
-        pixels = bytes(image.bits().asstring(byte_count))
-        self.assertTrue(any(pixels[3::4]))
+        self.assertTrue(np.any(pixmap2ndarray(image, keep_alpha=True)[..., 3]))
 
     def test_annotation_effect_cache_tracks_render_scale(self):
         for effect in ('stroke', 'shadow'):
@@ -2545,14 +2541,20 @@ class RichTextAnnotationTest(unittest.TestCase):
                 self.assertTrue(((alpha > 0) & (alpha < 255)).any())
                 scene.removeItem(item)
 
-    def test_native_stroke_alignment_is_transient_and_reversible(self):
+    def test_native_stroke_alignment_is_transient_and_reversible(self) -> None:
         block = TextBlock([0, 0, 90, 180])
         block._bounding_rect = [0, 0, 90, 180]
         block.translation = '哈尔滨\n佛学院'
         block.vertical = True
         block.fontformat.font_family = 'Source Han Sans'
         block.fontformat.font_size = 7.0
-        block.fontformat.stroke_width = 0.2
+        # Exercise the path-backed fill with a blended center stroke. This
+        # checks that Qt's temporary outline is removed without prescribing
+        # how the renderer clips strokes to either side of a glyph.
+        block.fontformat.text_effects = with_primary_stroke(
+            block.fontformat.text_effects, width=0.2, position='center',
+            blend_mode='multiply',
+        )
         item = TextBlkItem(block, 0)
         document = item.document()
         revision = document.revision()

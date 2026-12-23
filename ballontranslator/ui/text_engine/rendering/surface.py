@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import math
 from typing import Any, Callable, Optional
 
@@ -17,6 +18,7 @@ from ballontranslator.utils.rgba import (
 )
 
 from ...misc import ndarray2pixmap, pixmap2ndarray
+from ..transforms.mapping import CompositeTextTransformMapper
 from .raster import (
     EffectRasterAllocationError,
     plan_effect_raster,
@@ -25,7 +27,8 @@ from .raster import (
 
 
 PaintSource = Callable[
-    [QPainter, QStyleOptionGraphicsItem, Optional[QWidget]], None
+    [QPainter, QStyleOptionGraphicsItem, Optional[QWidget]],
+    Optional[tuple[int, int, int]],
 ]
 
 
@@ -59,6 +62,46 @@ class NonlinearTextSurfaceRenderer:
         self.cached_remap_key = None
 
     @staticmethod
+    def raster_bounds(mapper: Any, source_rect: QRectF) -> tuple[QRectF, QRectF]:
+        """Keep both grids fixed to the logical origin as effects grow."""
+        destination = mapper.visual_bounds(source_rect)
+        origin = getattr(mapper, 'logical_rect', source_rect).topLeft()
+        source = source_rect.translated(-origin).toAlignedRect()
+        output = destination.translated(-origin).toAlignedRect()
+        # Cubic sampling can still cover the last row of ink just beyond
+        # the unpadded edge. Include its two-pixel footprint in paint bounds.
+        return (
+            QRectF(source).translated(origin),
+            QRectF(output.adjusted(-2, -2, 2, 2)).translated(origin),
+        )
+
+    @classmethod
+    def raster_plan(
+        cls, mapper: Any, source_rect: QRectF, requested_scale: float,
+    ) -> Optional[tuple[QRectF, QRectF, float]]:
+        """Choose a full-surface grid for painting and preview restoration.
+
+        >>> from ballontranslator.ui.text_engine.transforms.sine import SineMapper
+        >>> from ballontranslator.utils.fontformat import SineTextTransform
+        >>> box = QRectF(0, 0, 8192, 256)
+        >>> mapper = SineMapper(box, box, SineTextTransform())
+        >>> NonlinearTextSurfaceRenderer.raster_plan(mapper, box, 1.0)[1].width()
+        8192.0
+        """
+        for padded in (True, False):
+            if padded:
+                source, output = cls.raster_bounds(mapper, source_rect)
+            else:
+                # Both outward rounding and the interpolation border can push
+                # an otherwise valid export over the full-surface limits.
+                source, output = source_rect, mapper.visual_bounds(source_rect)
+            source_plan = plan_effect_raster(source.width(), source.height(), requested_scale)
+            output_plan = plan_effect_raster(output.width(), output.height(), requested_scale)
+            if source_plan.mode == output_plan.mode == 'full':
+                return source, output, min(source_plan.tier, output_plan.tier)
+        return None
+
+    @staticmethod
     def _device_scale(painter: QPainter) -> float:
         transform = painter.deviceTransform()
         x_scale = math.hypot(transform.m11(), transform.m12())
@@ -71,7 +114,7 @@ class NonlinearTextSurfaceRenderer:
         scale: float,
         option: QStyleOptionGraphicsItem,
         paint_source: PaintSource,
-    ) -> QPixmap:
+    ) -> tuple[QPixmap, tuple[int, int, int]]:
         width = max(1, math.ceil(source_rect.width() * scale))
         height = max(1, math.ceil(source_rect.height() * scale))
         pixmap = QPixmap(width, height)
@@ -91,10 +134,26 @@ class NonlinearTextSurfaceRenderer:
             )
             source_painter.scale(scale, scale)
             source_painter.translate(-source_rect.topLeft())
-            paint_source(source_painter, source_option, None)
+            matte = paint_source(source_painter, source_option, None)
         finally:
             source_painter.end()
-        return pixmap
+        return pixmap, matte or (0, 0, 0)
+
+    @staticmethod
+    def _apply_matte(
+        rgba: np.ndarray, matte: tuple[int, int, int], *, remove: bool,
+    ) -> None:
+        """Convert premultiplied RGB to or from an opaque reference color."""
+        clear = 255 - rgba[..., 3].astype(np.uint16)
+        for channel, value in enumerate(matte):
+            if not value:
+                continue
+            background = clear if value == 255 else (clear * value + 127) // 255
+            color = rgba[..., channel]
+            if remove:
+                color[:] = np.maximum(color, background) - background
+            else:
+                color[:] = color + background
 
     def _warp(
         self,
@@ -104,11 +163,17 @@ class NonlinearTextSurfaceRenderer:
         mapper: Any,
         scale: float,
         interpolation: int,
+        *,
+        matte: tuple[int, int, int],
     ) -> QPixmap:
         source = pixmap2ndarray(source_pixmap, keep_alpha=True)
         # Interpolate premultiplied color so transparent glyph edges do not
         # borrow RGB from fully transparent pixels.
         premultiply_rgba_in_place(source)
+        # A cubic kernel can overshoot alpha. Sampling against the actual
+        # exterior paint keeps the glyph contrast independent of that clamp.
+        if any(matte):
+            self._apply_matte(source, matte, remove=False)
         output_width = max(1, math.ceil(destination_rect.width() * scale))
         output_height = max(1, math.ceil(destination_rect.height() * scale))
         remap_key = (
@@ -139,18 +204,23 @@ class NonlinearTextSurfaceRenderer:
             )
             x = (
                 destination_rect.left()
-                + (np.arange(output_width, dtype=np.float32) + 0.5) / scale
+                + (np.arange(output_width, dtype=np.float64) + 0.5) / scale
             )
+            # Bounded stages extend only the sampling domain by the
+            # interpolation footprint. This leaves editing bounds unchanged.
+            inverse = mapper.inverse_arrays
+            if isinstance(mapper, CompositeTextTransformMapper):
+                inverse = partial(inverse, sampling=True)
             for top in range(0, output_height, self.REMAP_ROW_BAND):
                 bottom = min(output_height, top + self.REMAP_ROW_BAND)
                 y = (
                     destination_rect.top()
                     + (
-                        np.arange(top, bottom, dtype=np.float32) + 0.5
+                        np.arange(top, bottom, dtype=np.float64) + 0.5
                     ) / scale
                 )
                 visual_x, visual_y = np.meshgrid(x, y)
-                source_x, source_y, valid = mapper.inverse_arrays(
+                source_x, source_y, valid = inverse(
                     visual_x, visual_y, return_valid=True
                 )
                 band_x = (
@@ -172,8 +242,10 @@ class NonlinearTextSurfaceRenderer:
             remap[1],
             interpolation=interpolation,
             borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, 0, 0, 0),
+            borderValue=(*matte, 0),
         )
+        if any(matte):
+            self._apply_matte(output, matte, remove=True)
         unpremultiply_rgba_in_place(output)
         pixmap = ndarray2pixmap(output)
         if pixmap.isNull():
@@ -195,26 +267,18 @@ class NonlinearTextSurfaceRenderer:
         maximum_scale: Optional[float] = None,
         high_quality: bool = True,
     ) -> bool:
-        destination_rect = mapper.visual_bounds(source_rect)
         requested_scale = self._device_scale(painter)
         if maximum_scale is not None:
             requested_scale = min(requested_scale, float(maximum_scale))
         raster_request = requested_scale
         if high_quality:
             raster_request = quality_raster_request(requested_scale)
-        source_plan = plan_effect_raster(
-            source_rect.width(), source_rect.height(), raster_request
-        )
-        destination_plan = plan_effect_raster(
-            destination_rect.width(),
-            destination_rect.height(),
-            raster_request,
-        )
-        if source_plan.mode != 'full' or destination_plan.mode != 'full':
+        plan = self.raster_plan(mapper, source_rect, raster_request)
+        if plan is None:
             raise EffectRasterAllocationError(
                 'nonlinear text surface exceeds bounded full-raster policy'
             )
-        render_scale = min(source_plan.tier, destination_plan.tier)
+        source_rect, destination_rect, render_scale = plan
         interpolation = (
             cv2.INTER_CUBIC if high_quality else cv2.INTER_LINEAR
         )
@@ -226,7 +290,7 @@ class NonlinearTextSurfaceRenderer:
         )
         cache_hit = pixmap is not None
         if pixmap is None:
-            source = self._capture_source(
+            source, matte = self._capture_source(
                 source_rect, render_scale, option, paint_source
             )
             pixmap = self._warp(
@@ -236,6 +300,7 @@ class NonlinearTextSurfaceRenderer:
                 mapper,
                 render_scale,
                 interpolation,
+                matte=matte,
             )
             if cache_allowed:
                 self.cached_pixmap = pixmap
