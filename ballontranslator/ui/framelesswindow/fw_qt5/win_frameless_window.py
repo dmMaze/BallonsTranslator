@@ -168,7 +168,7 @@ class WindowsFramelessWindow(QWidget):
             # handle the situation that an auto-hide taskbar is enabled
             if (isMax or isFull) and Taskbar.isAutoHide():
                 position = Taskbar.getPosition(msg.hWnd)
-                if position == Taskbar.LEFT:
+                if position == Taskbar.TOP:
                     rect.top += Taskbar.AUTO_HIDE_THICKNESS
                 elif position == Taskbar.BOTTOM:
                     rect.bottom -= Taskbar.AUTO_HIDE_THICKNESS
