@@ -136,7 +136,6 @@ class TextBlkEncoder(NumpyEncoder):
 class ProjImgTrans:
 
     def __init__(self, directory: str = None):
-        self._load_identity = object()
         self._raster_asset_cache: Dict[
             str,
             Tuple[
@@ -146,6 +145,24 @@ class ProjImgTrans:
             ],
         ] = {}
         self.type = 'imgtrans'
+        self.close()
+        if directory is not None:
+            self.load(directory)
+
+    def close(self) -> None:
+        """Forget the open project and return to the empty state of a new project.
+
+        Nothing on disk changes. Holders of the old ``load_identity`` see
+        that the contents changed.
+
+        >>> project = ProjImgTrans()
+        >>> project.pages = {'page.png': []}
+        >>> project.close()
+        >>> project.is_empty, project.directory, project.img_valid
+        (True, None, False)
+        """
+        self._load_identity = object()
+        self._raster_asset_cache.clear()
         self.directory: str = None
         self.pages: Dict[str, List[TextBlock]] = {}
         self._pagename2idx = {}
@@ -163,8 +180,6 @@ class ProjImgTrans:
         self.img_array: np.ndarray = None
         self.mask_array: np.ndarray = None
         self.inpainted_array: np.ndarray = None
-        if directory is not None:
-            self.load(directory)
 
     @property
     def load_identity(self):

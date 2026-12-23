@@ -175,7 +175,7 @@ class MainWindow(mainwindow_cls):
 
         if open_dir != '' and osp.exists(open_dir):
             self.OpenProj(open_dir)
-        elif pcfg.open_recent_on_startup:
+        elif pcfg.open_recent_on_startup and not pcfg.last_project_closed:
             if len(self.leftBar.recent_proj_list) > 0:
                 proj_dir = self.leftBar.recent_proj_list[0]
                 if osp.exists(proj_dir):
@@ -266,6 +266,7 @@ class MainWindow(mainwindow_cls):
         self.leftBar.open_dir.connect(self.OpenProj)
         self.leftBar.open_json_proj.connect(self.openJsonProj)
         self.leftBar.save_proj.connect(self.manual_save)
+        self.leftBar.close_proj.connect(self.closeProject)
         self.leftBar.export_doc.connect(self.on_export_doc)
         self.leftBar.import_doc.connect(self.on_import_doc)
         self.leftBar.export_src_txt.connect(lambda : self.on_export_txt(dump_target='source'))
@@ -809,6 +810,7 @@ class MainWindow(mainwindow_cls):
             self.titleBar.setTitleContent(osp.basename(directory))
             self.updatePageList()
             self._llm_context_dirty = False
+            pcfg.last_project_closed = False
             self.opening_dir = False
         except Exception as e:
             self.opening_dir = False
@@ -855,6 +857,7 @@ class MainWindow(mainwindow_cls):
             self.updatePageList()
             self.titleBar.setTitleContent(osp.basename(self.imgtrans_proj.proj_path))
             self._llm_context_dirty = False
+            pcfg.last_project_closed = False
             self.opening_dir = False
         except Exception as e:
             self.opening_dir = False
@@ -874,6 +877,56 @@ class MainWindow(mainwindow_cls):
             if imgname == self.imgtrans_proj.current_img:
                 self.pageList.setCurrentItem(lstitem)
         self.llmContextEditor.set_project(self.imgtrans_proj)
+        self.leftBar.closeProjectAction.setEnabled(self.imgtrans_proj.directory is not None)
+
+    def closeProject(self) -> None:
+        """Close the open project and return to the empty window the app starts with.
+
+        Refused while a run or an inpaint is working on the project. Unsaved
+        edits on the current page are saved or discarded as the user
+        chooses, or the project stays open. The files are not touched, the
+        project stays in Open Recent, and the next start opens no project
+        until one is opened again.
+        """
+        if self.imgtrans_proj.directory is None:
+            return
+        module_manager = self.module_manager
+        if (module_manager.imgtrans_thread.isRunning() or module_manager.inpainterBusy()
+                or self.auto_tate_chu_yoko_thread.isRunning()):
+            create_info_dialog(self.tr(
+                'Wait for the current run to finish, or stop it, before closing the project.'
+            ))
+            return
+        # Typed edits count as changes only once they commit.
+        self.st_manager.formatpanel.resolve_text_transform_edits_for_save()
+        if self.canvas.projstate_unsaved or self._llm_context_dirty:
+            buttons = QMessageBox.StandardButton
+            answer = QMessageBox.question(
+                self,
+                self.tr('Close Project'),
+                self.tr('Save the changes to this page before closing the project?'),
+                buttons.Save | buttons.Discard | buttons.Cancel,
+                buttons.Save,
+            )
+            if answer == buttons.Cancel:
+                return
+            if answer == buttons.Save:
+                self.conditional_save()
+        # Pages written in the background must be on disk before the project goes.
+        if not self.imsave_thread.wait_for_saves(self):
+            return
+        self.st_manager.clearSceneTextitems(
+            SceneTextReplacementReason.PROJECT_RELOAD
+        )
+        self.imgtrans_proj.close()
+        self.canvas.clear_undostack(update_saved_step=True)
+        self.canvas.updateCanvas()
+        self.updatePageList()
+        self.global_search_widget.clearResults()
+        self.titleBar.setTitleContent('', '', '')
+        self._llm_context_dirty = False
+        pcfg.last_project_closed = True
+        save_config()
 
     def _set_left_panel_content(
         self,
