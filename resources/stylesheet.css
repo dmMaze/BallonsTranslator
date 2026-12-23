@@ -2189,13 +2189,23 @@ QSplitter#LLMContextPanelSplitter::handle:pressed {
     background-color: rgb(30, 147, 229);
 }
 
-QSplitter#ComicTransSplitter::handle {
+QSplitter#ComicTransSplitter::handle,
+QSplitter#SideBySideSplitter::handle {
     background-color: transparent;
 }
 
 QSplitter#ComicTransSplitter::handle:hover,
-QSplitter#ComicTransSplitter::handle:pressed {
+QSplitter#ComicTransSplitter::handle:pressed,
+QSplitter#SideBySideSplitter::handle:hover,
+QSplitter#SideBySideSplitter::handle:pressed {
     background-color: rgb(30, 147, 229);
+}
+
+QLabel#OriginalPageCaption {
+    background: rgba(0, 0, 0, 120);
+    border-radius: 4px;
+    padding: 2px 8px;
+    color: rgba(255, 255, 255, 220);
 }
 
 QListWidget#PageListArea {

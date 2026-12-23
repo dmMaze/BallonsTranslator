@@ -429,6 +429,10 @@ class AutoTateChuYokoConfig(Config):
                 setattr(self, setting.name, setting.default)
 
 
+# Where the original page is shown beside the page being edited, if at all.
+ORIGINAL_SIDE_BY_SIDE_OPTIONS = ('off', 'left', 'right')
+
+
 @nested_dataclass
 class ProgramConfig(Config):
 
@@ -454,6 +458,7 @@ class ProgramConfig(Config):
     imgtrans_textblock: bool = True
     mask_transparency: float = 0.
     original_transparency: float = 0.
+    original_side_by_side: str = 'off'
     open_recent_on_startup: bool = True 
     check_update_on_startup: bool = True
     spellcheck_enabled: bool = False
@@ -516,6 +521,9 @@ class ProgramConfig(Config):
     custom_colors: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.original_side_by_side not in ORIGINAL_SIDE_BY_SIDE_OPTIONS:
+            LOGGER.warning('Discard invalid original_side_by_side config: %r.', self.original_side_by_side)
+            self.original_side_by_side = ProgramConfig.original_side_by_side
         if not self._valid_bubble_margin():
             LOGGER.warning('Discard invalid bubble_margin_ratio config: %r.', self.bubble_margin_ratio)
             self.bubble_margin_ratio = ProgramConfig.bubble_margin_ratio
