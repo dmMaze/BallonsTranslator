@@ -33,7 +33,9 @@ class TextOverhangTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         path = Path(__file__).resolve().parents[1] / 'ballontranslator/assets/font_refresh/Abel-Regular.ttf'
-        font_id = QFontDatabase.addApplicationFont(str(path))
+        font_id = QFontDatabase.addApplicationFontFromData(path.read_bytes())
+        if font_id < 0:
+            raise RuntimeError(f'Could not register {path.name} for the overhang tests')
         cls.addClassCleanup(QFontDatabase.removeApplicationFont, font_id)
         cls.family = QFontDatabase.applicationFontFamilies(font_id)[0]
 
