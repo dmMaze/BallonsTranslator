@@ -73,22 +73,11 @@ WINDOWS_LEGACY_RASTER_FAMILIES = {
 }
 CANONICAL_FONT_WEIGHTS = {int(weight) for weight in FontWeight}
 _FONT_WEIGHT_SUFFIXES = (
-    ('extra light', 200),
-    ('extra bold', 800),
-    ('semi bold', 600),
-    ('demi bold', 600),
-    ('extralight', 200),
-    ('extrabold', 800),
-    ('semibold', 600),
-    ('demibold', 600),
-    ('regular', 400),
-    ('normal', 400),
-    ('medium', 500),
-    ('light', 300),
-    ('black', 900),
-    ('bold', 700),
-    ('thin', 100),
+    'extra light', 'extra bold', 'semi bold', 'demi bold', 'extralight',
+    'extrabold', 'semibold', 'demibold', 'regular', 'normal', 'medium',
+    'light', 'black', 'bold', 'thin',
 )
+_LEGACY_WEIGHT_STYLES = (*_FONT_WEIGHT_SUFFIXES, 'heavy', 'ultra')
 
 
 @dataclass
@@ -122,8 +111,8 @@ class FontFace:
 class FontEntry:
     """A picker entry that may contain one or more concrete faces.
 
-    Optional custom groups use a pseudo entry for display only. Saving must use
-    the selected face canonical instead of blindly saving the entry canonical.
+    A pseudo group has no matching Qt family. Save its selected face instead.
+    A complete Qt family keeps its own weight matching.
 
     >>> face = FontFace('Korail Round Gothic Bold', 'Korail', 'Korail Round Gothic Bold', 'B', 700)
     >>> entry = FontEntry('Korail Round Gothic', 'Korail', 'Korail Round Gothic Bold', 'custom', faces=[face], is_pseudo_group=True)
@@ -144,6 +133,10 @@ class FontEntry:
     alias_source: str = 'none'
     warnings: List[str] = field(default_factory=list)
     is_pseudo_group: bool = False
+
+    @property
+    def is_system_weight_group(self) -> bool:
+        return self.alias_source == 'weight-group'
 
     def storage_family_for_weight(self, weight: Optional[int] = None) -> str:
         if not self.is_pseudo_group:
@@ -176,42 +169,6 @@ class FontEntry:
                 *face.aliases,
             })
         return {normalize_key(name) for name in names if name}
-
-
-def _weight_family_alias_bases(
-    entries: Iterable[FontEntry],
-) -> Dict[str, str]:
-    """Map redundant weight-family entries to their picker base.
-
-    >>> base = FontEntry('Example', 'Example', 'Example', 'system', weights=[300, 400])
-    >>> light = FontEntry('Example Light', 'Example Light', 'Example Light', 'system', weights=[300])
-    >>> _weight_family_alias_bases([base, light])
-    {'example light': 'example'}
-    """
-    entries = list(entries)
-    by_family = {
-        normalize_key(entry.canonical_family): entry for entry in entries
-    }
-    aliases = {}
-    for entry in entries:
-        folded = entry.canonical_family.casefold()
-        for suffix, weight in _FONT_WEIGHT_SUFFIXES:
-            marker = f' {suffix}'
-            if not folded.endswith(marker):
-                continue
-            base = by_family.get(
-                normalize_key(entry.canonical_family[:-len(marker)])
-            )
-            if (
-                base is not None
-                and weight in base.weights
-                and set(entry.weights) == {weight}
-            ):
-                aliases[normalize_key(entry.canonical_family)] = (
-                    normalize_key(base.canonical_family)
-                )
-            break
-    return aliases
 
 
 @dataclass
@@ -254,11 +211,7 @@ class FontRegistry:
     )
     export_family_by_key: Dict[str, str] = field(default_factory=dict)
     registrations: Dict[str, RegisteredCustomFont] = field(default_factory=dict)
-    _weight_alias_base_by_key: Dict[str, str] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-    )
+    _picker_rows: Optional[Dict[str, FontEntry]] = field(default=None, init=False, repr=False)
     _font_database: Any = field(default=None, init=False, repr=False)
     _display_locale: str = field(default='en-US', init=False, repr=False)
     _display_names: Dict[str, str] = field(default_factory=dict, init=False, repr=False)
@@ -290,9 +243,6 @@ class FontRegistry:
     def _rebuild_index(self) -> None:
         self.entries_by_key = {}
         self.faces_by_key = {}
-        self._weight_alias_base_by_key = _weight_family_alias_bases(
-            self.system_entries
-        )
         storage_names_by_qt_key: Dict[str, Set[str]] = defaultdict(set)
         for entry in [*self.system_entries, *self.custom_entries]:
             keys = {entry.canonical_family, entry.display_family, entry.qt_family, *entry.aliases}
@@ -331,64 +281,108 @@ class FontRegistry:
             if len(storage_names) == 1
         }
 
+    def _system_picker_rows(self) -> Dict[str, FontEntry]:
+        """Keep picker aliases separate from saved names for this registry generation.
+
+        >>> base = FontEntry('Example', 'Example', 'Example', 'system', weights=[300, 400])
+        >>> light = FontEntry('Example Light', 'Example Light', 'Example Light', 'system', weights=[300])
+        >>> FontRegistry(system_entries=[base, light]).entries() == [base]
+        True
+        """
+        by_key = {
+            normalize_key(entry.canonical_family): entry for entry in self.system_entries
+            if entry.alias_source == 'none'
+        }
+        rows = {}
+        candidates: Dict[str, List[FontEntry]] = defaultdict(list)
+        for key, entry in by_key.items():
+            if len(entry.weights) != 1:
+                continue
+            suffix = next((s for s in _LEGACY_WEIGHT_STYLES if key.endswith(s)), None)
+            if not suffix:
+                continue
+            stem = key[:-len(suffix)].rstrip()
+            base = by_key.get(stem)
+            weight = entry.weights[0]
+            spaced = key.endswith(' ' + suffix)
+            # Preserve the existing rule for ordinary space-delimited aliases.
+            if (spaced and suffix in _FONT_WEIGHT_SUFFIXES and base is not None
+                    and WEIGHT_BY_STYLE[suffix] == weight and weight in base.weights):
+                rows[key] = base
+            if not stem or self._font_database is None or len(entry.faces) != 1:
+                continue
+            style = normalize_key(entry.faces[0].style_name)
+            if style == suffix or (
+                spaced and style == 'regular' and WEIGHT_BY_STYLE.get(suffix) == weight
+            ):
+                candidates[stem].append(entry)
+
+        # Avoid opening unrelated fonts, especially large CJK collections on GDI.
+        # A partial set of spaced aliases cannot replace a broader family.
+        ambiguous = []
+        for stem, siblings in candidates.items():
+            base = by_key.get(stem)
+            if len(siblings) == 1:
+                entry = siblings[0]
+                if normalize_key(entry.qt_family) in rows or (
+                    base is None and normalize_key(entry.faces[0].style_name) == 'regular'
+                ):
+                    continue
+            if all(normalize_key(e.qt_family).startswith(stem + ' ') for e in siblings):
+                weights = {e.weights[0] for e in siblings}
+                if base and (weights != set(base.weights) or len(base.faces) > len(siblings)):
+                    continue
+            ambiguous.extend(siblings)
+        rows.update(_verified_weight_groups(
+            ambiguous, by_key, self._font_database, self._display_locale,
+        ))
+        return rows
+
     def entries(
         self,
         only_custom: bool = False,
         excluded: Iterable[str] = (),
     ) -> List[FontEntry]:
-        if only_custom:
-            entries = list(self.custom_entries)
-        else:
-            custom_keys = {
-                normalize_key(entry.canonical_family)
-                for entry in self.custom_entries
-            }
-            system = [
-                entry for entry in self.system_entries
-                if normalize_key(entry.canonical_family) not in custom_keys
-            ]
-            entries = [*system, *self.custom_entries]
-
         excluded_keys = {normalize_key(name) for name in excluded}
-        if excluded_keys:
-            entries = [
-                entry for entry in entries
-                if entry.lookup_keys().isdisjoint(excluded_keys)
-            ]
-        visible_by_key = {
-            normalize_key(entry.canonical_family): entry
-            for entry in entries
-        }
-        collapsed = []
-        for entry in entries:
-            base_key = self._weight_alias_base_by_key.get(
-                normalize_key(entry.canonical_family)
-            )
-            base = visible_by_key.get(base_key)
-            if (
-                entry.source == 'system'
-                and base is not None
-                and base.source == 'system'
-            ):
-                continue
-            collapsed.append(entry)
-        return sorted(
-            collapsed,
-            key=lambda entry: entry.display_family.casefold(),
-        )
+        entries = [
+            e for e in self.custom_entries
+            if not excluded_keys or e.lookup_keys().isdisjoint(excluded_keys)
+        ]
+        if not only_custom:
+            hidden = excluded_keys | {normalize_key(e.canonical_family) for e in self.custom_entries}
+            if self._picker_rows is None:
+                self._picker_rows = self._system_picker_rows()
+            rows = self._picker_rows
+            shown = set()
+            for entry in self.system_entries:
+                key = normalize_key(entry.canonical_family)
+                if key in hidden or (
+                    excluded_keys and not entry.lookup_keys().isdisjoint(excluded_keys)
+                ):
+                    continue
+                row = rows.get(key)
+                if row is None or normalize_key(row.canonical_family) in hidden:
+                    entries.append(entry)
+                elif row.is_system_weight_group and row.canonical_family not in shown:
+                    visible = _visible_weight_group(row, hidden) if hidden else row
+                    if visible is not None:
+                        shown.add(row.canonical_family)
+                        entries.append(visible)
+                    else:
+                        entries.append(entry)
+                # Ordinary aliases already have a real base in system_entries.
+        return sorted(entries, key=lambda entry: entry.display_family.casefold())
 
     def picker_entry_for_family(self, family: str) -> Optional[FontEntry]:
         """Resolve a saved family to the entry shown by the picker."""
         entry = self.entries_by_key.get(normalize_key(family))
-        if entry is None:
-            return None
-        if entry.source != 'system':
+        if entry is None or entry.source != 'system' or self._picker_rows is None:
             return entry
-        base_key = self._weight_alias_base_by_key.get(
-            normalize_key(entry.canonical_family)
-        )
-        base = self.entries_by_key.get(base_key)
-        return base if base is not None and base.source == 'system' else entry
+        row = self._picker_rows.get(normalize_key(entry.canonical_family))
+        if row is None:
+            return entry
+        base = self.entries_by_key.get(normalize_key(row.canonical_family))
+        return entry if base is not None and base.source == 'custom' else row
 
     def resolve_family(self, family: str, weight: Optional[int] = None) -> ResolvedFont:
         key = normalize_key(family)
@@ -1159,12 +1153,119 @@ def build_custom_entries(faces: List[FontFace], custom_group_table: Optional[Dic
     return sorted(entries, key=lambda entry: entry.display_family.casefold())
 
 
+def _verified_weight_groups(
+    candidates: List[FontEntry], by_key: Dict[str, FontEntry], database: Any, locale: str,
+) -> Dict[str, FontEntry]:
+    """Link legacy families only through typographic names from their actual faces.
+
+    A face can have several localized ID 1 and ID 16 names. A common localized
+    ID 16 can identify siblings even when their English spellings differ.
+
+    >>> _verified_weight_groups([], {}, None, 'en-US')
+    {}
+    """
+    by_typographic_name: Dict[str, FontEntry] = {}
+    groups = []
+    seen = set()
+    for entry in candidates:
+        key = normalize_key(entry.qt_family)
+        if key in seen:
+            continue
+        face = entry.faces[0]
+        names = _system_font_names(database, entry.qt_family, face.style_name)
+        families = [n for n in names if n['name_id'] == 1]
+        typographic = [n for n in names if n['name_id'] == 16]
+        legacy_keys = {normalize_key(n['value']) for n in families}
+        if key not in legacy_keys or not typographic:
+            continue
+        # ID 16 may also cover widths, optical sizes, and other design axes.
+        # Only weight variants belong in this control.
+        styles = [n for n in names if n['name_id'] == 17]
+        style = choose_english(styles) or face.style_name
+        if normalize_key(style) not in _LEGACY_WEIGHT_STYLES:
+            continue
+        family_keys = [normalize_key(n['value']) for n in typographic]
+        group = next((by_typographic_name[k] for k in family_keys if k in by_typographic_name), None)
+        if group is None:
+            display = choose_localized(typographic, locale)
+            group = FontEntry(display, display, entry.qt_family, 'system',
+                              alias_source='weight-group', is_pseudo_group=True)
+            groups.append(group)
+        for k in family_keys:
+            by_typographic_name[k] = group
+        # Qt can advertise the same face in several languages. Select a real
+        # single-face family, keeping its original spelling (including spaces).
+        for k in legacy_keys | set(family_keys):
+            if k in by_key:
+                group.aliases.add(by_key[k].canonical_family)
+        localized = by_key.get(normalize_key(choose_localized(families, locale)))
+        if localized and len(localized.faces) == 1 and localized.weights == entry.weights:
+            face = localized.faces[0]
+        matching = {
+            k for k in legacy_keys if k in by_key
+            and len(by_key[k].faces) == 1 and by_key[k].weights == entry.weights
+        }
+        seen.update(matching)
+        group.faces.append(replace(
+            face, style_name=choose_localized(styles, locale) or face.style_name.strip(),
+            aliases={by_key[k].canonical_family for k in matching},
+        ))
+
+    rows = {}
+    for group in groups:
+        if len(group.aliases) < 2:
+            continue
+        keys = {normalize_key(name) for name in group.aliases}
+        weights = {face.weight for face in group.faces}
+        variants = {(f.weight, normalize_key(f.style_name)) for f in group.faces}
+        if len(variants) != len(group.faces):
+            continue
+        # Retain broader families when their other weights or styles could
+        # disappear, even if two of the styles share one numeric weight.
+        legacy = {normalize_key(name) for face in group.faces for name in face.aliases}
+        combined = [by_key[k] for k in sorted(keys - legacy)]
+        if any(
+            (f.weight, normalize_key(f.style_name)) not in variants
+            for entry in combined for f in entry.faces
+        ):
+            continue
+        group.faces.sort(key=lambda f: (f.weight, normalize_key(f.style_name)))
+        group.weights = sorted(weights)
+        group.styles = [f.style_name.strip() for f in group.faces]
+        # Keep Qt's own weight matching for a complete family, including
+        # mixed-weight selections and requests between two available weights.
+        base = by_key.get(normalize_key(group.display_family))
+        if base is None or len(base.faces) != len(group.faces):
+            base = next((e for e in combined if len(e.faces) == len(group.faces)), None)
+        if base is not None:
+            group.canonical_family = group.qt_family = base.qt_family
+            group.is_pseudo_group = False
+        else:
+            group.qt_family = group.face_for_weight(FontWeight.Normal).qt_family
+        for key in keys:
+            rows[key] = group
+    return rows
+
+
+def _visible_weight_group(group: FontEntry, hidden: Set[str]) -> Optional[FontEntry]:
+    """Exclude individual legacy faces without unfolding the entire family."""
+    aliases = {name for name in group.aliases if normalize_key(name) not in hidden}
+    if aliases == group.aliases:
+        return group
+    faces = [f for f in group.faces if f.storage_family in aliases]
+    if len(faces) == len(group.faces):
+        return replace(group, aliases=aliases)
+    if not faces:
+        return None
+    return replace(
+        group, aliases=aliases, faces=faces,
+        weights=sorted({f.weight for f in faces}), styles=[f.style_name for f in faces],
+        qt_family=faces[0].qt_family, is_pseudo_group=True,
+    )
+
+
 def _system_entry(qfont_db: Any, family: str) -> FontEntry:
     styles = sorted(qfont_db.styles(family), key=str.casefold)
-    weights = sorted({
-        int(font_weight_from_qt(qfont_db.weight(family, style)))
-        for style in styles
-    })
     scalable = any(qfont_db.isScalable(family, style) for style in styles) if styles else qfont_db.isScalable(family)
     warnings = []
     if family in WINDOWS_LEGACY_RASTER_FAMILIES:
@@ -1189,7 +1290,7 @@ def _system_entry(qfont_db: Any, family: str) -> FontEntry:
         display_family=family,
         qt_family=family,
         source='system',
-        weights=weights,
+        weights=sorted({face.weight for face in faces}),
         styles=styles,
         faces=faces,
         is_scalable=scalable,
@@ -1247,31 +1348,43 @@ def merge_system_alias_entries(entries: List[FontEntry], alias_table: Dict[str, 
     return sorted([*passthrough, *merged_entries], key=lambda entry: entry.display_family.casefold())
 
 
+def _system_font_names(
+    qfont_db: Any, family: str, style: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Read a known style or the default face, rejecting Qt substitutions."""
+    try:
+        # Qt 5/6 font() dereferences an empty style array for an existing
+        # family with an unmatched [foundry]. This native crash bypasses except.
+        if style is None and not qfont_db.styles(family):
+            return []
+        font = qfont_db.font(family, style or '', 12)
+        from qtpy.QtGui import QRawFont
+
+        # Qt 5 can trim a legacy family even when spaces are part of its name.
+        if family != family.strip():
+            font.setFamilies([family])
+            font.setFamily(family)
+        raw_font = QRawFont.fromFont(font)
+        if not raw_font.isValid():
+            return []
+        names = _parse_name_table(bytes(raw_font.fontTable('name')))
+    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+        LOGGER.warning('Unable to read names for font %s: %s', family, error)
+        return []
+    # Qt can silently substitute a different font, especially for bracketed
+    # family names. Never label the requested family with that fallback's name.
+    if normalize_key(family) not in {normalize_key(name['value']) for name in names}:
+        return []
+    return names
+
+
 def _system_display_family(qfont_db: Any, family: str, locale: str) -> str:
     """Read a display label from Qt's selected face without changing its key.
 
     >>> _system_display_family(None, 'Example Sans', 'zh-CN')
     'Example Sans'
     """
-    try:
-        # Qt 5/6 font() dereferences an empty style array for an existing
-        # family with an unmatched [foundry]. This native crash bypasses except.
-        if not qfont_db.styles(family):
-            return family
-        font = qfont_db.font(family, '', 12)
-        from qtpy.QtGui import QRawFont
-
-        raw_font = QRawFont.fromFont(font)
-        if not raw_font.isValid():
-            return family
-        names = _parse_name_table(bytes(raw_font.fontTable('name')))
-    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
-        LOGGER.warning('Unable to read display name for font %s: %s', family, error)
-        return family
-    # Qt can silently substitute a different font, especially for bracketed
-    # family names. Never label the requested family with that fallback's name.
-    if normalize_key(family) not in {normalize_key(name['value']) for name in names}:
-        return family
+    names = _system_font_names(qfont_db, family)
     return choose_localized_pair(
         (name for name in names if name['label'] == 'typographic_family'),
         (name for name in names if name['label'] == 'family'),

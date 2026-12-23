@@ -19,6 +19,7 @@ from qtpy.QtGui import (QKeyEvent, QKeySequence, QFont, QTextCursor,
                        QBrush, QFontMetrics, QPen,
                        QTextBlockFormat)
 
+from ballontranslator.utils.font_registry import FontEntry
 from ballontranslator.utils.textblock import TextBlock
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.text_alpha_mask import TextAlphaMask
@@ -1760,7 +1761,10 @@ class TextBlkItem(QGraphicsTextItem):
 
         self.is_formatting = False
 
-    def setFontFamily(self, value: str, repaint_background: bool = True, set_selected: bool = False, restore_cursor: bool = False):
+    def setFontFamily(
+        self, value: Union[str, FontEntry], repaint_background: bool = True,
+        set_selected: bool = False, restore_cursor: bool = False,
+    ) -> None:
         cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         self.layout.relayout_on_changed = False
         self._doc_set_font_family(value, cursor)
@@ -1811,7 +1815,7 @@ class TextBlkItem(QGraphicsTextItem):
 
     def _doc_set_font_family(
         self,
-        value: str,
+        value: Union[str, FontEntry],
         cursor: QTextCursor,
     ) -> None:
         doc = self.document()
