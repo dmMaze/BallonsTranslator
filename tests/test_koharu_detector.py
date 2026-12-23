@@ -374,6 +374,22 @@ class KoharuTests(unittest.TestCase):
             self.assertEqual(after.font_size, before.font_size * 1.5)
             self.assertEqual(after._detected_font_size, -1)
 
+    def test_extra_dilation_expands_only_the_cleaned_mask(self) -> None:
+        # A narrow gap makes dilation before and after closing give different results.
+        self.output['pred_masks'][0, 0, 0, 1] = 2
+        original, blocks = self.detector.detect(self.img)
+        self.detector.updateParam('extra mask dilation', 2)
+        expanded, updated = self.detector.detect(self.img)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        np.testing.assert_array_equal(expanded, cv2.dilate(original, kernel))
+        self.assertGreater(np.count_nonzero(expanded), np.count_nonzero(original))
+        self.assertEqual([(b.xyxy, b.lines, b.angle, b.bubble_shape) for b in updated],
+                         [(b.xyxy, b.lines, b.angle, b.bubble_shape) for b in blocks])
+
+        self.detector.updateParam('extra mask dilation', 0)
+        restored, _ = self.detector.detect(self.img)
+        np.testing.assert_array_equal(restored, original)
+
     def test_cleanup_matches_disk_morphology_at_edges_and_overlaps(self) -> None:
         for shape, radius in [((40, 80), 1), ((100, 256), 2), ((100, 768), 5),
                               ((100, 1024), 6), ((200, 2048), 12)]:
@@ -395,6 +411,7 @@ class KoharuTests(unittest.TestCase):
                 self.assertEqual(mask[-1, -1], 255)
 
     def test_cleanup_preserves_empty_instance_masks(self) -> None:
+        self.detector.updateParam('extra mask dilation', 2)
         self.output['pred_masks'].fill_(-2.)
         mask, blocks = self.detector.detect(self.img)
         self.assertEqual(len(blocks), 2)
@@ -488,8 +505,11 @@ class KoharuTests(unittest.TestCase):
 
     def test_invalid_edits_keep_previous_value_and_loaded_model(self) -> None:
         model = self.detector.model
+        self.detector.updateParam('extra mask dilation', 3)
         for key, value in [('text threshold', float('nan')), ('text threshold', 1.1),
                            ('onomatopoeia threshold', -.1), ('detect size', 1024),
+                           ('extra mask dilation', -1), ('extra mask dilation', 101),
+                           ('extra mask dilation', 1.5), ('extra mask dilation', True),
                            ('font size multiplier', 0), ('device', 'bad'),
                            ('label', {'text': 'false'}), ('model path', None)]:
             with self.subTest(key=key, value=value):
@@ -511,6 +531,7 @@ class KoharuTests(unittest.TestCase):
         self.assertTrue(warning.called)
         self.assertEqual(detector.get_param_value('text threshold'), .6)
         self.assertEqual(detector.get_param_value('onomatopoeia threshold'), .3)
+        self.assertEqual(detector.get_param_value('extra mask dilation'), 0)
         self.assertNotIn('mask dilate size', detector.params)
         self.assertNotIn('mask postprocessing', detector.params)
         self.assertEqual(detector.get_param_value('label'), {'text': False, 'onomatopoeia': True})
@@ -580,6 +601,7 @@ spec = TEXTDETECTORS.get_spec('koharu')
 assert spec is not None and not validate_lazy_module_specs([spec])
 assert spec.params['label']['value'] == {'text': True, 'onomatopoeia': True}
 assert spec.params['detect size']['value'] == 1152
+assert spec.params['extra mask dilation']['value'] == 0
 assert 'mask postprocessing' not in spec.params
 assert 'mask dilate size' not in spec.params
 assert 'transformers>=5.1,<6' in spec.dependencies
@@ -605,8 +627,21 @@ assert not any(name in sys.modules for name in ('torch', 'transformers', 'rfdetr
         self.assertEqual(saved['ctd']['mask dilate size'], 4)
         self.assertEqual(saved['koharu']['text threshold']['value'], .7)
         self.assertEqual(saved['koharu']['detect size']['value'], 1152)
+        self.assertEqual(saved['koharu']['extra mask dilation']['value'], 0)
         self.assertNotIn('mask postprocessing', saved['koharu'])
         self.assertNotIn('mask dilate size', saved['koharu'])
+
+    def test_saved_extra_dilation_is_validated_before_loading(self) -> None:
+        for value, expected in [(0, 0), (3, 3), ({'value': 100}, 100),
+                                (True, None), (2.5, None), (-1, None), (101, None)]:
+            with self.subTest(value=value):
+                saved = {'koharu': {'extra mask dilation': value, 'text threshold': .6}}
+                with patch('ballontranslator.modules.base.LOGGER.warning') as warning:
+                    merge_config_module_params(saved, ['koharu'], TEXTDETECTORS.get)
+                self.assertEqual(warning.called, expected is None)
+                detector = KoharuDetector(**saved['koharu'])
+                self.assertEqual(detector.get_param_value('extra mask dilation'), expected or 0)
+                self.assertEqual(detector.get_param_value('text threshold'), .6)
 
     def test_doctest(self) -> None:
         self.assertEqual(doctest.testmod(detector_koharu).failed, 0)

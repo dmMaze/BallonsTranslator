@@ -10,7 +10,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from .base import DEVICE_SELECTOR, TextBlock, TextDetectorBase, register_textdetectors
+from .base import DEVICE_SELECTOR, TextBlock, TextDetectorBase, dilate_mask, register_textdetectors
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
 from ballontranslator.utils.textblock import examine_textblk, sort_regions
 from ballontranslator.utils.bubble_shape import partition_bubble, trace_bubble
@@ -172,6 +172,12 @@ class KoharuDetector(TextDetectorBase):
                 'Unchecked types add no blocks or cleanup masks.'
             ),
         },
+        # Older configs stored a nonzero 'mask dilate size' even when it was inactive.
+        'extra mask dilation': {
+            'type': 'int_slider', 'value': 0, 'minimum': 0, 'maximum': 100,
+            'display_name': 'Mask dilation',
+            'description': 'Expand the cleaned mask by this many pixels. Set to 0 to disable.',
+        },
         'font size multiplier': {
             'value': 1.0, 'display_name': 'Font size multiplier',
             'description': 'Scales the fallback size. Auto layout instead fits translated text to the flow area.',
@@ -219,6 +225,11 @@ class KoharuDetector(TextDetectorBase):
                 raise ValueError(f'{key} must be a non-empty string')
             if key == 'device' and value not in {'cpu', 'cuda', 'mps'}:
                 raise ValueError('Device must be cpu, cuda or mps')
+            return value
+        if key == 'extra mask dilation':
+            maximum = self.params[key]['maximum']
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError(f'Mask dilation must be an integer from 0 to {maximum}')
             return value
         if isinstance(value, bool):
             raise ValueError(f'{key} must be numeric')
@@ -447,4 +458,5 @@ class KoharuDetector(TextDetectorBase):
             distance = cv2.distanceTransform(255 - mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
             mask = (distance <= radius).astype(np.uint8) * 255
         distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-        return (distance > radius).astype(np.uint8) * 255
+        mask = (distance > radius).astype(np.uint8) * 255
+        return dilate_mask(mask, self.get_param_value('extra mask dilation'))

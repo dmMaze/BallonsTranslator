@@ -14,6 +14,16 @@ register_textdetectors = TEXTDETECTORS.register_module
 from ..base import BaseModule, DEFAULT_DEVICE, DEVICE_SELECTOR
 from ..exceptions import ModuleRunError
 
+
+def dilate_mask(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Expand a finished detector mask by a fixed radius in page pixels."""
+    if radius <= 0:
+        return mask
+    diameter = 2 * radius + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
+    return cv2.dilate(mask, kernel)
+
+
 class TextDetectorBase(BaseModule):
 
     def __init__(self, **params) -> None:

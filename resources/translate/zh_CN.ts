@@ -4148,11 +4148,21 @@ All existing translation results will be cleared!</source>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="371"/>
+        <source>Expand the cleaned mask by this many pixels. Set to 0 to disable.</source>
+        <translation>将清理后的掩膜向外扩展指定的像素数。设为 0 可关闭。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <source>Mask dilation</source>
+        <translation>掩膜膨胀</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="377"/>
         <source>Scales the fallback size. Auto layout instead fits translated text to the flow area.</source>
         <translation>缩放备用字号。启用自动排版后，会根据排版区域调整译文字号。</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="374"/>
+        <location filename="../../ballontranslator/ui/_generated/module_param_dialog_i18n_catalog.py" line="380"/>
         <source>Font size multiplier</source>
         <translation>字号倍率</translation>
     </message>
