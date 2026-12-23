@@ -52,6 +52,7 @@ from .font_change_detection import FontChangeDetector
 from .font_refresh import FontRefreshController
 from .update_dialog import UpdateReleaseDialog
 from .run_pipeline_dialog import RunPipelineDialog
+from .adaptive_wrap_layout import unwrapped_minimum_width
 from .custom_widget import ScrollBar, Widget, ViewWidget
 from .global_search_widget import GlobalSearchWidget
 from .llm_context_editor import LLMContextEditor
@@ -115,6 +116,42 @@ class PageListView(QListWidget):
             self.reveal_file.emit()
 
         return super().contextMenuEvent(e)
+
+
+class SidePanelStack(QStackedWidget):
+    """The panel right of the page, holding the drawing and text panels.
+
+    The window's splitter opens it at its size hint: the narrowest width at
+    which none of its rows of controls wraps, on either panel. It can then
+    be dragged as narrow as the current panel allows once its rows wrap,
+    but not below ``LEAST_WIDTH``. QStackedWidget would hold it to the
+    widest minimum of all its panels, so the drawing tool settings would
+    keep the text panel wide.
+    """
+
+    # Narrower than this the tools are of little use, even where they fit.
+    LEAST_WIDTH = 200
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.currentChanged.connect(self._on_current_changed)
+
+    def _on_current_changed(self, _index: int) -> None:
+        # The minimum width follows the current panel.
+        self.updateGeometry()
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        page = self.currentWidget()
+        if page is None:
+            return hint
+        width = max(page.minimumSizeHint().width(), page.minimumWidth(), self.LEAST_WIDTH)
+        return QSize(width, hint.height())
+
+    def sizeHint(self) -> QSize:
+        width = max(unwrapped_minimum_width(self), self.minimumSizeHint().width())
+        return QSize(width, super().sizeHint().height())
+
 
 mainwindow_cls = Widget if shared.HEADLESS else FramelessWindow
 
@@ -363,7 +400,7 @@ class MainWindow(mainwindow_cls):
         self.canvas.search_widget.replace_all.connect(self.st_manager.on_page_replace_all)
 
         # comic trans pannel
-        self.rightComicTransStackPanel = QStackedWidget(self)
+        self.rightComicTransStackPanel = SidePanelStack(self)
         self.rightComicTransStackPanel.addWidget(self.drawingPanel)
         self.rightComicTransStackPanel.addWidget(self.textPanel)
         self.rightComicTransStackPanel.currentChanged.connect(self.on_transpanel_changed)
@@ -387,9 +424,12 @@ class MainWindow(mainwindow_cls):
         mainVBoxLayout.setSpacing(0)
 
         self.mainvlayout = mainVBoxLayout
-        self.comicTransSplitter.setStretchFactor(0, 1)
+        # Side panels open at their size hint and keep the width they are
+        # dragged to; the page view takes any change of the window's width.
+        # With a stretch factor they would open at their minimum width.
+        self.comicTransSplitter.setStretchFactor(0, 0)
         self.comicTransSplitter.setStretchFactor(1, 10)
-        self.comicTransSplitter.setStretchFactor(2, 1)
+        self.comicTransSplitter.setStretchFactor(2, 0)
         self.imgtrans_progress_msgbox = ImgtransProgressMessageBox(self)
     def on_finish_settranslator(self):
         module_manager = self.module_manager

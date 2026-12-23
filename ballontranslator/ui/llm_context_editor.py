@@ -99,7 +99,11 @@ class LLMContextEditor(QSplitter):
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
         )
-        self.setMinimumWidth(300)
+        # A small explicit minimum replaces the contents' minimum (about 250
+        # pixels), so the window's splitter lets this panel be dragged to any
+        # width in between instead of collapsing it once it is narrower.
+        # It still opens at its former minimum width (see sizeHint).
+        self.setMinimumWidth(50)
         self._page_widget = page_widget
         self._project = project
         self._page_key = project.current_img if project is not None else None
@@ -183,6 +187,11 @@ class LLMContextEditor(QSplitter):
                 QIcon(themed_icon_path('edit.svg'))
             )
         return super().changeEvent(event)
+
+    def sizeHint(self) -> QSize:
+        # The window's splitter opens this panel at its size hint. Keep the
+        # width it opened at while 300 pixels was its minimum.
+        return QSize(300, super().sizeHint().height())
 
     def register_views(self) -> None:
         self.summary_view.register_view_widget(
