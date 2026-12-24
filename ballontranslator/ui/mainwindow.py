@@ -2226,7 +2226,10 @@ class MainWindow(mainwindow_cls):
                 self._run_imgtrans_wo_textstyle_update = (
                     dialog.render_without_text_style_update.isChecked()
                 )
-                self.on_run_imgtrans(render_only=True)
+                self.on_run_imgtrans(
+                    render_only=True,
+                    pages_to_process=dialog.selected_pages(),
+                )
                 return
             if result != RunPipelineDialog.RUN:
                 return
@@ -2296,6 +2299,10 @@ class MainWindow(mainwindow_cls):
         )
         
         all_page_names = list(self.imgtrans_proj.pages)
+        page_index_by_name = {
+            page_name: index
+            for index, page_name in enumerate(all_page_names)
+        }
         # Continue always scans the whole project; the dialog range applies only
         # to a fresh run.
         has_explicit_range = pages_to_process is not None and not continue_mode
@@ -2305,10 +2312,12 @@ class MainWindow(mainwindow_cls):
             else [
                 page
                 for page in pages_to_process
-                if page in self.imgtrans_proj.pages
+                if page in page_index_by_name
             ]
         )
-        if has_explicit_range and not requested_pages and not render_only:
+        if has_explicit_range and not requested_pages:
+            self._render_only = False
+            self._render_global_format = None
             return
 
         pipeline_pages = None
@@ -2321,7 +2330,10 @@ class MainWindow(mainwindow_cls):
             if not pipeline_pages:
                 return
             requested_pages = pipeline_pages
-        elif not render_only:
+        elif render_only:
+            if has_explicit_range:
+                pipeline_pages = requested_pages
+        else:
             progress_mask = (
                 RunStatus.FIN_ALL
                 if enable_detect
@@ -2347,10 +2359,22 @@ class MainWindow(mainwindow_cls):
                     return
             else:
                 self.st_manager.updateTextBlkList()
+            if all_disabled:
+                # on_pagtrans_finished indexes style snapshots by project page.
+                self.backup_blkstyles.extend(
+                    [] for _ in range(
+                        len(all_page_names) - len(self.backup_blkstyles)
+                    )
+                )
             for page_name in requested_pages:
                 blklist = self.imgtrans_proj.pages[page_name]
                 ffmt_list = []
-                self.backup_blkstyles.append(ffmt_list)
+                if all_disabled:
+                    self.backup_blkstyles[
+                        page_index_by_name[page_name]
+                    ] = ffmt_list
+                else:
+                    self.backup_blkstyles.append(ffmt_list)
                 for textblk in blklist:
                     ffmt_list.append(textblk.fontformat.deepcopy())
                     if enable_ocr:
