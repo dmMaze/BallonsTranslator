@@ -1,4 +1,5 @@
 import os
+from typing import Dict, List, Tuple
 
 from qtpy.QtCore import (
     QEvent,
@@ -369,7 +370,8 @@ class RunPipelineDialog(QDialog):
         self.project = project
         self.translator_metadata = translator_metadata or {}
         self._app_event_filter_installed = False
-        self._checkbox_settings: dict[QCheckBox, tuple[object, str]] = {}
+        self._checkbox_settings: Dict[QCheckBox, Tuple[object, str]] = {}
+        self._page_range_widgets: List[PageRangeProgressWidget] = []
         self.setObjectName('RunPipelineDialog')
         self.setWindowTitle(self.tr('Run'))
         self.setMinimumWidth(RUN_PIPELINE_DIALOG_WIDTH)
@@ -421,6 +423,7 @@ class RunPipelineDialog(QDialog):
         self.content_stack.setObjectName('RunPipelineContentStack')
         self.content_stack.addWidget(self._build_pipeline_page())
         self.content_stack.addWidget(self._build_rendering_page())
+        self._refresh_progress()
 
         self.content_dock = QDockWidget(surface)
         self.content_dock.setObjectName('RunPipelineContentDock')
@@ -710,22 +713,35 @@ class RunPipelineDialog(QDialog):
             )
         return page
 
-    def _build_general_settings(self, section: QWidget, layout: QVBoxLayout):
-        start, end = type(self)._page_range
-        self.page_range_progress = PageRangeProgressWidget(
-            self._project_page_names(),
-            start=start,
-            end=end,
-            parent=section,
+    def _build_general_settings(
+        self,
+        section: QWidget,
+        layout: QVBoxLayout,
+    ) -> None:
+        self.page_range_progress = self._add_page_range_progress(
+            section,
+            layout,
         )
         self.range_start = self.page_range_progress.range_start
         self.range_end = self.page_range_progress.range_end
         self.progress_bar = self.page_range_progress.range_bar
-        self.page_range_progress.range_changed.connect(
-            self._on_page_range_changed
+
+    def _add_page_range_progress(
+        self,
+        parent: QWidget,
+        layout: QVBoxLayout,
+    ) -> PageRangeProgressWidget:
+        start, end = type(self)._page_range
+        progress = PageRangeProgressWidget(
+            self._project_page_names(),
+            start=start,
+            end=end,
+            parent=parent,
         )
-        layout.addWidget(self.page_range_progress)
-        self._refresh_progress()
+        progress.range_changed.connect(self._on_page_range_changed)
+        self._page_range_widgets.append(progress)
+        layout.addWidget(progress)
+        return progress
 
     def _add_checkbox_setting(
         self,
@@ -1410,14 +1426,25 @@ class RunPipelineDialog(QDialog):
         pages = getattr(self.project, 'pages', None)
         return list(pages) if pages is not None else []
 
-    def selected_pages(self):
+    def selected_pages(self) -> List[str]:
         pages = self._project_page_names()
         if not pages:
             return []
         return pages[self.range_start.value() - 1 : self.range_end.value()]
 
-    def _on_page_range_changed(self, start: int, end: int):
+    def _on_page_range_changed(self, start: int, end: int) -> None:
         type(self)._page_range = (start, end)
+        # Both workflow pages share one remembered range; mirror changes
+        # without letting the target widget echo the signal back.
+        for progress in self._page_range_widgets:
+            if (
+                progress.range_start.value() == start
+                and progress.range_end.value() == end
+            ):
+                continue
+            blocker = QSignalBlocker(progress)
+            progress.set_range(start, end)
+            del blocker
 
     @staticmethod
     def _settings_section_has_content(section: QWidget) -> bool:
@@ -1544,12 +1571,13 @@ class RunPipelineDialog(QDialog):
                 )
         return super().changeEvent(event)
 
-    def _refresh_progress(self):
-        if not hasattr(self, 'progress_bar') or self.project is None:
+    def _refresh_progress(self) -> None:
+        if not self._page_range_widgets or self.project is None:
             return
         pages = self._project_page_names()
         finished_pages = [bool(self.project.get_page_progress(page)) for page in pages]
-        self.page_range_progress.set_finished_pages(finished_pages)
+        for progress in self._page_range_widgets:
+            progress.set_finished_pages(finished_pages)
 
     def _build_rendering_page(self) -> QWidget:
         page = QWidget(self)
@@ -1560,10 +1588,20 @@ class RunPipelineDialog(QDialog):
 
         self._add_section_divider(layout, self.tr('Settings'), show_line=False)
 
-        setting_row = QWidget(page)
+        settings_body = QWidget(page)
+        settings_body.setObjectName('RunPipelineSettingsBody')
+        settings_layout = QVBoxLayout(settings_body)
+        settings_layout.setContentsMargins(16, 0, 16, 0)
+        settings_layout.setSpacing(10)
+        self.render_page_range_progress = self._add_page_range_progress(
+            settings_body,
+            settings_layout,
+        )
+
+        setting_row = QWidget(settings_body)
         setting_row.setObjectName('RunPipelineRenderingSetting')
         setting_layout = QHBoxLayout(setting_row)
-        setting_layout.setContentsMargins(2, 2, 2, 2)
+        setting_layout.setContentsMargins(0, 2, 0, 2)
         setting_layout.setSpacing(7)
         self.render_without_text_style_update = QCheckBox(setting_row)
         self.render_without_text_style_update.setObjectName(
@@ -1580,7 +1618,8 @@ class RunPipelineDialog(QDialog):
         setting_label.setObjectName('RunPipelineRenderingSettingLabel')
         setting_layout.addWidget(setting_label)
         setting_layout.addStretch()
-        layout.addWidget(setting_row)
+        settings_layout.addWidget(setting_row)
+        layout.addWidget(settings_body)
         layout.addStretch()
         return page
 
