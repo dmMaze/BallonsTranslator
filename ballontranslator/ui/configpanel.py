@@ -1118,7 +1118,8 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         self.bubble_margin_spin.setAccessibleName(margin_label)
         self.bubble_margin_spin.setToolTip(self.tr(
             'Set the space between text and the bubble edge as a fraction of character size (0 to 1). '
-            'The minimum margin is 4 pixels, even at 0.'
+            'In Koharu layout mode this is the narrowest adaptive shrink margin (0.75 by default); '
+            'legacy layout keeps a minimum margin of 4 pixels even at 0.'
         ))
         self.bubble_margin_spin.setRange(0, 1)
         self.bubble_margin_spin.setSingleStep(0.05)
@@ -1129,6 +1130,22 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         margin_row = typesettingConfigPanel.addBlockWidget(self.bubble_margin_spin, margin_label)
         margin_row.setVisible(self.let_autolayout_checker.isChecked())
         self.let_autolayout_checker.toggled.connect(margin_row.setVisible)
+
+        self.koharu_font_sizing_checker, koharu_font_sizing_row = typesettingConfigPanel.addCheckBox(
+            self.tr('Use Koharu layout logic'),
+            discription=self.tr(
+                'Fit automatic font size and wrapping with Koharu\'s bubble geometry: contour '
+                'measurement, growth and shrinking, adaptive margins from 1.0 em down to the '
+                'configured Auto layout bubble margin (retaining Koharu\'s 0.875 and 0.75 em '
+                'stops above it), lifting short text, and one size for comparable text in a '
+                'shared bubble. Ruby, emphasis marks, tate-chu-yoko and right-to-left text keep '
+                'BallonsTranslator\'s native flow.'
+            ),
+        )
+        self.koharu_font_sizing_checker.setChecked(pcfg.koharu_font_sizing_flag)
+        self.koharu_font_sizing_checker.toggled.connect(self.on_koharu_font_sizing_changed)
+        koharu_font_sizing_row.setVisible(self.let_autolayout_checker.isChecked())
+        self.let_autolayout_checker.toggled.connect(koharu_font_sizing_row.setVisible)
 
         self.let_textstyle_indep_checker, _ = typesettingConfigPanel.addCheckBox(self.tr('Independent text styles for each projects'))
         self.let_textstyle_indep_checker.stateChanged.connect(self.on_textstyle_indep_changed)
@@ -1696,6 +1713,9 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
             pcfg.bubble_margin_ratio = value
             self.bubble_margin_changed.emit()
 
+    def on_koharu_font_sizing_changed(self, enabled: bool) -> None:
+        pcfg.koharu_font_sizing_flag = enabled
+
     def on_quick_insert_characters_changed(self, text: str) -> None:
         pcfg.quick_insert_characters = text
 
@@ -1931,6 +1951,7 @@ class ConfigPanel(OutsideClickFramelessMixin, FramelessWindow):
         self.let_writing_mode_combox.setCurrentIndex(pcfg.let_writing_mode_flag)
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
         self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
+        self.koharu_font_sizing_checker.setChecked(pcfg.koharu_font_sizing_flag)
         self.quick_insert_characters_edit.setText(pcfg.quick_insert_characters)
         self.let_letter_case_buttons[pcfg.let_letter_case].setChecked(True)
         self.compact_vertical_punctuation_checker.setChecked(

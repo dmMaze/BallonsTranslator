@@ -21,6 +21,7 @@ from ballontranslator.utils.fontformat import TextAlignment
 from ballontranslator.utils.logger import logger as LOGGER
 from .rendering.glyph import glyph_geometry
 from .rendering.indexing import _grapheme_ranges, _utf16_slice
+from .koharu_layout import KOHARU_MARGINS, adapt_koharu_fits, koharu_flow_plan_for
 
 if TYPE_CHECKING:
     from .item import TextBlkItem
@@ -470,7 +471,12 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
     # Font metrics and raw glyph paths can disagree by a fractional pixel at
     # the baseline; this must not reject every size in an otherwise roomy box.
     frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
-    if layout.flow_profile is not None:
+    if getattr(layout, 'koharu_plan', None) is not None:
+        # Koharu measures its path inset in ems of the drawn font.  A raster
+        # edge can disagree with the vector outline by half a sample.
+        margin = layout.flow_margin
+        inset = layout.max_font_size(to_px=True) * (0.0 if margin is None else float(margin))
+    elif layout.flow_profile is not None:
         slot = layout.flow_slots[0]
         inset = _bubble_inset(slot.width() if layout.fontformat.vertical else slot.height())
     # Native shaping can split a word anywhere to keep it editable. In
@@ -520,7 +526,8 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
                     first, last, extent = local.left(), local.right(), rect.width()
                 # A negative bearing can place ink beyond the advance used
                 # to wrap the line, even when the slot itself fits.
-                if first < low * extent + inset - .1 or last > high * extent - inset + .1:
+                tolerance = .75 if getattr(layout, 'koharu_plan', None) is not None else .1
+                if first < low * extent + inset - tolerance or last > high * extent - inset + tolerance:
                     return False
         block = block.next()
     annotations = layout.annotation_ink_bounds()
@@ -693,39 +700,129 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
 
 
 class TextFit:
-    """A measured layout ready to apply once, inside the caller's undo boundary.
+    """A measured layout ready to apply once inside the caller's undo boundary.
+
+    With Koharu layout enabled, only a vector bubble text is measured by that
+    algorithm.  A failed measurement leaves the block untouched; it never
+    falls through to the legacy BallonsTranslator fitter behind the user's
+    back.  The opt-out path below is unchanged.
 
     >>> callable(TextFit.apply)
     True
     """
 
     def __init__(self, item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame: bool = False,
-                 bounding_rect: Optional[QRectF] = None) -> None:
-        from .layout import DocumentFontSizes
-
+                 bounding_rect: Optional[QRectF] = None,
+                 margin_ratio: Optional[float] = None,
+                 persist_margin: Optional[bool] = None) -> None:
         self.item = item
         block = item.blk
+        self.auto_size = auto_size
         self.rect = QRectF(*block.bubble_shape.frame) if use_bubble_frame and block.bubble_layout else (
             QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
         )
-        self.original = self.target = item.layout.max_font_size(to_px=True)
+        self.original = item.layout.max_font_size(to_px=True)
+        self.target = self.original
         self.fitted = 0.
         self.sizes = None
+        self.plan = None
+        self.base_px: Optional[float] = None
+        self.lifted = False
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
-        if auto_size and self.original > 0:
-            self.sizes = DocumentFontSizes(item.document())
-            self.target, self.fitted = _maximum_size(item, self.rect, self.sizes, self.profile)
+        if margin_ratio is None:
+            margin_ratio = (block.bubble_margin if block.bubble_layout and block.bubble_margin is not None
+                            else pcfg.bubble_margin_ratio)
+        self.margin_ratio = float(margin_ratio)
+        self.persist_margin = persist_margin
+        self.koharu = bool(
+            pcfg.koharu_font_sizing_flag and auto_size and self.original > 0.
+            and block.bubble_layout and self.profile is not None
+        )
+        self._measure()
+
+    def _measure(self) -> None:
+        from .layout import DocumentFontSizes
+
+        self.target = self.original
+        self.fitted = 0.
+        self.plan = None
+        self.sizes = None
+        if not self.auto_size or self.original <= 0.:
+            return
+        self.sizes = DocumentFontSizes(self.item.document())
+        if self.koharu:
+            from .koharu_layout import _koharu_maximum_size
+
+            result = _koharu_maximum_size(
+                self.item, self.rect, self.sizes, self.profile,
+                self.margin_ratio, base_px=self.base_px,
+            )
+            if result is not None:
+                self.target, self.fitted, self.plan = result
+            return
+        self.target, self.fitted = _maximum_size(
+            self.item, self.rect, self.sizes, self.profile,
+        )
+
+    def measure_drawn_at(self, base_px: float) -> float:
+        """The Koharu Best-fit draw when this text is set at ``base_px``."""
+        if not self.koharu:
+            return self.fitted
+        from .koharu_layout import _koharu_drawn_at
+
+        value = _koharu_drawn_at(
+            self.item, self.rect, self.profile, self.margin_ratio, float(base_px),
+        )
+        return self.fitted if value is None else value
+
+    def set_base_size(self, base_px: float) -> None:
+        """Refit from Koharu's page size instead of BT's configured font."""
+        base_px = float(base_px)
+        if self.base_px is not None and abs(self.base_px - base_px) <= 1e-6:
+            return
+        self.base_px = base_px
+        if self.koharu:
+            self._measure()
+
+    def set_margin(self, margin_ratio: float) -> None:
+        margin_ratio = float(margin_ratio)
+        if margin_ratio == self.margin_ratio:
+            return
+        self.margin_ratio = margin_ratio
+        if self.koharu:
+            self._measure()
 
     def limit(self, cap: float, *, grow_to: Optional[float] = None) -> None:
-        # A smaller size can move a row into a notch. Keep the individual
-        # fit if there is no valid size at or below the requested cap.
-        if self.fitted > cap:
-            target, fitted = _maximum_size(self.item, self.rect, self.sizes, self.profile, cap, grow_to)
-            if fitted:
-                self.target, self.fitted = target, fitted
+        # A smaller size can move a row into a notch. Keep the individual fit
+        # if there is no valid size at or below the requested cap.
+        if self.fitted <= cap:
+            return
+        if self.koharu:
+            from .koharu_layout import _koharu_maximum_size
+
+            result = _koharu_maximum_size(
+                self.item, self.rect, self.sizes, self.profile,
+                self.margin_ratio, cap, base_px=self.base_px,
+            )
+            if result is not None:
+                self.target, self.fitted, self.plan = result
+            return
+        target, fitted = _maximum_size(
+            self.item, self.rect, self.sizes, self.profile, cap, grow_to,
+        )
+        if fitted:
+            self.target, self.fitted = target, fitted
 
     def apply(self) -> FitResult:
         item = self.item
+        if self.koharu:
+            if item.blk.bubble_layout and self.persist_margin is not None:
+                item.blk.bubble_margin = self.margin_ratio if self.persist_margin else None
+            item.layout.flow_margin = float(self.margin_ratio)
+            item.layout.koharu_plan_override = self.plan
+        else:
+            item.layout.flow_margin = None
+            item.layout.koharu_plan_override = None
         item.layout.flow_profile = self.profile
         was_repainting = item.repaint_on_changed
         item.repaint_on_changed = False
@@ -745,7 +842,6 @@ class TextFit:
         item.repaint_background()
         actual = item.layout.max_font_size(to_px=True)
         item.fontformat.font_size = item.minFontSize()
-        # Qt rounds rich-text sizes independently; diagnose the applied layout.
         result = FitResult(actual, not _ink_fits(item.layout, self.rect), actual < 9 - .1)
         if result.overflow:
             LOGGER.warning('Text block %s does not fit its flow area at %.1f px.', item.idx, actual)
@@ -759,7 +855,14 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
 
     >>> limit_dialogue_sizes([])
     """
-    dialogue = [fit for fit in fits if fit.fitted and fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
+    candidates = [fit for fit in fits if fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
+    if pcfg.koharu_font_sizing_flag:
+        # One owner applies the complete Koharu sizing policy.  In particular
+        # this returns before the median cap, geometric-mean growth and shared
+        # bubble balancing below, which are BallonsTranslator's own policy.
+        adapt_koharu_fits(candidates)
+        return
+    dialogue = [fit for fit in candidates if fit.fitted]
     bubbles = [fit for fit in dialogue if fit.item.blk.bubble_layout]
     dialogue = bubbles or dialogue
     if len(dialogue) < 2:
@@ -825,5 +928,8 @@ def fit_text_in_shape(item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame:
     >>> FitResult(8, False, True).below_readability_floor
     True
     """
-    return TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
-                   bounding_rect=bounding_rect).apply()
+    fit = TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
+                  bounding_rect=bounding_rect)
+    if fit.koharu:
+        adapt_koharu_fits([fit])
+    return fit.apply()

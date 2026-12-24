@@ -887,14 +887,24 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <translation>自动排版气泡边距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1117"/>
-        <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). The minimum margin is 4 pixels, even at 0.</source>
-        <translation>按字符大小的比例设置文字与气泡边缘的间距（0 到 1）。即使设为 0，也会保留至少 4 像素的边距。</translation>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1119"/>
+        <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). In Koharu layout mode this is the narrowest adaptive shrink margin (0.75 by default); legacy layout keeps a minimum margin of 4 pixels even at 0.</source>
+        <translation>按字符大小的比例设置文字与气泡边缘的间距（0 到 1）。在 Koharu 排版模式下，这是自适应收缩的最窄边距（默认 0.75）；BT 原生排版即使设为 0 也会保留至少 4 像素边距。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
         <source>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.</source>
         <translation>自动调整字号时，以当前页面或选区内对白字号的中位数为基准。气泡内空间充足时，短对白可适当放大。同一气泡内原文字号相近的各段对白会统一字号。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu layout logic</source>
+        <translation>沿用 Koharu 排版逻辑</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1138"/>
+        <source>Fit automatic font size and wrapping with Koharu's bubble geometry: contour measurement, growth and shrinking, adaptive margins from 1.0 em down to the configured Auto layout bubble margin (retaining Koharu's 0.875 and 0.75 em stops above it), lifting short text, and one size for comparable text in a shared bubble. Ruby, emphasis marks, tate-chu-yoko and right-to-left text keep BallonsTranslator's native flow.</source>
+        <translation>按照 Koharu 的气泡几何逻辑自动调整字号与换行：测量轮廓、放大或缩小文字、从 1.0 em 自适应收缩到“自动排版气泡边距”设置值（高于该值时保留 Koharu 原有的 0.875、0.75 em 档位）、放大过短的对白，并让同一气泡内原文字号相近的文字统一字号。注音、着重号、纵中横和从右到左文字仍使用 BallonsTranslator 原生排版。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>

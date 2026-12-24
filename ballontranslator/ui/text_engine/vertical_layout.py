@@ -736,6 +736,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         True
         """
         alignment = self.fontformat.vertical_alignment
+        # Koharu slots already bake inline alignment into each column's top.
+        if self.koharu_plan is not None:
+            return
         # Overset columns remain editable and must follow the selected alignment.
         if self.flow_profile is None and alignment == VerticalAlignment.Top:
             return

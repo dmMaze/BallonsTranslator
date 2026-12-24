@@ -280,6 +280,9 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.available_width = 0
         self.available_height = 0
         self.flow_profile = None
+        self.flow_margin: Optional[float] = None
+        self.koharu_plan = None
+        self.koharu_plan_override = None
         self.flow_slots: List[QRectF] = []
         self.flow_line = 0
         self.flow_overflow = False
@@ -424,6 +427,20 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
                 block = block.next()
             if not ink.isEmpty():
                 self.flow_ink = ink
+        self.koharu_plan = None
+        from .bubble_layout import koharu_flow_plan_for
+        plan = koharu_flow_plan_for(self, vertical)
+        if plan is not None:
+            self.koharu_plan = plan
+            self.flow_slots = list(plan.slots)
+            self.flow_axis = plan.axis
+            self.flow_breaks = list(plan.breaks)
+            self.flow_line = 0
+            self.flow_actual_ends = []
+            self.flow_overflow = bool(plan.overflowed)
+            self.flow_step = plan.pitch or 1.0
+            yield
+            return
         # Match layoutBlock's tight column ink; ordinary font bounds can be
         # narrower on CoreText and falsely reject every candidate font size.
         metrics = self.block_ideal_height

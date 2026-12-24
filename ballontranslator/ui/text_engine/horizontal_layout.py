@@ -935,7 +935,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
 
         if self.flow_profile is not None:
             alignment = self.fontformat.alignment
-            if alignment != TextAlignment.Center:
+            # Koharu slots already carry each line's settled start and room.
+            if self.koharu_plan is None and alignment != TextAlignment.Center:
                 first = self.flow_slots[0]
                 edge = first.left() if alignment == TextAlignment.Left else first.right()
                 self._translate_rows(self._flow_anchor(self._flow_widths) - doc_margin - edge, 0.)
