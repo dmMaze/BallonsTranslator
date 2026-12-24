@@ -33,6 +33,36 @@ KOHARU_NEAR = kg.NEAR
 KOHARU_ALIKE = kg.ALIKE
 
 
+def koharu_margins(min_margin: Optional[float] = None) -> tuple[float, ...]:
+    """Adaptive shrink stops ending at BT's configured bubble margin.
+
+    Koharu's upstream default is 1.0, 0.875, 0.75 em.  Keeping 0.75 as the
+    default reproduces that sequence exactly; other configured margins replace
+    the final stop while retaining upstream stops above it.
+    """
+    endpoint = pcfg.bubble_margin_ratio if min_margin is None else min_margin
+    try:
+        endpoint = float(endpoint)
+    except (TypeError, ValueError):
+        endpoint = KOHARU_MARGINS[-1]
+    if not math.isfinite(endpoint):
+        endpoint = KOHARU_MARGINS[-1]
+    endpoint = min(1.0, max(0.0, endpoint))
+    stops = [KOHARU_MARGINS[0]]
+    stops.extend(margin for margin in KOHARU_MARGINS[1:]
+                 if margin > endpoint + 1e-6)
+    if endpoint < KOHARU_MARGINS[0] - 1e-6:
+        stops.append(endpoint)
+    return tuple(stops)
+
+
+# Qt's hinted layout in BT is measured from rich text that may have been
+# resampled from a different size.  Keep a tenth-pixel / 0.2% guard inside
+# size::reach's NEAR boundary so an approximation of 0.899 does not discard a
+# Best fit that Koharu's own renderer measures just above 0.9.
+KOHARU_NEAR_GUARD = .002
+
+
 def _koharu_alignment(fontformat, vertical: bool) -> Align:
     value = fontformat.vertical_alignment if vertical else fontformat.alignment
     if value == TextAlignment.Center:
@@ -364,7 +394,7 @@ def koharu_flow_plan(layout: 'SceneTextLayout', vertical: bool) -> Optional[Koha
         return None
     margin = layout.flow_margin
     if margin is None:
-        margin = KOHARU_MARGINS[-1]
+        margin = koharu_margins()[-1]
     width = float(layout.available_width)
     height = float(layout.available_height)
     if width <= 0.0 or height <= 0.0:
@@ -494,10 +524,17 @@ def _segments_at_px(document, vertical: bool, letter_spacing: float, ratio: floa
 
 
 def _koharu_geometry(item: 'TextBlkItem', rect: QRectF, profile: 'BubbleProfile',
-                     margin_ratio: float, base_px: Optional[float] = None):
+                     margin_ratio: float, base_px: Optional[float] = None,
+                     page_measurement: bool = False):
     """Measure the document and path at ``base_px``; None when ineligible."""
     source = item.layout
-    if not _koharu_eligible(source):
+    if page_measurement:
+        # size::page draws every dialogue to compute the page median.  A block
+        # whose annotations stay on BT's native renderer still occupies its
+        # balloon in that census; dropping it changes the median population.
+        if source.flow_profile is None:
+            return None
+    elif not _koharu_eligible(source):
         return None
     original = float(source.max_font_size(to_px=True))
     width = float(rect.width())
@@ -529,7 +566,9 @@ def _koharu_drawn_at(item: 'TextBlkItem', rect: QRectF, profile: 'BubbleProfile'
     takes the median of these drawn sizes; no Qt verification is needed.
     """
     try:
-        geometry = _koharu_geometry(item, rect, profile, margin_ratio, base_px)
+        geometry = _koharu_geometry(
+            item, rect, profile, margin_ratio, base_px, page_measurement=True,
+        )
         if geometry is None:
             return None
         _original, set_px, _vertical, _align, style, segments, outline = geometry
@@ -593,6 +632,17 @@ def _koharu_maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFont
             if placed.overflowed:
                 return None
             target_px = float(cap)
+        elif (cap is None and base_px is not None and base_px > 0.0
+              and margin_ratio <= max(koharu_margins()[-1], kg.EDGE) + 1e-6
+              and target_px < KOHARU_NEAR * set_px
+              - max(0.1, set_px * KOHARU_NEAR_GUARD)):
+            # size::reach tests the page size in the narrowest allowed room.
+            # Below NEAR it abandons Best fit, leaves that frame PathFit::None
+            # and keeps the set size, so the text overruns instead of shrinking.
+            overflowing = kg.place(segments, outline, 1.0, **style)
+            if overflowing.overflowed and overflowing.lines:
+                placed = overflowing
+                target_px = set_px
         elif cap is None and abs(target_px - set_px) <= max(0.5, set_px * 0.01):
             # Qt quantizes shaped advances to device pixels; grown Koharu
             # outlines can then gain a fraction of a pixel on every refit.
@@ -686,30 +736,33 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
     parts of one shared balloon to their smallest common draw (``together``).
     BT's median cap and geometric-mean growth are never consulted.
     """
-    bubbles = [
+    dialogues = [
         fit for fit in fits
-        if fit.fitted and fit.item.blk.bubble_layout and fit.profile is not None
+        if (fit.fitted or getattr(fit, 'koharu', False))
+        and fit.item.blk.bubble_layout and fit.profile is not None
     ]
+    bubbles = [fit for fit in dialogues if fit.fitted]
     if not bubbles:
         return
+    margins = koharu_margins()
     for fit in bubbles:
-        if fit.margin_ratio != KOHARU_MARGINS[0]:
-            fit.set_margin(KOHARU_MARGINS[0])
+        if fit.margin_ratio != margins[0]:
+            fit.set_margin(margins[0])
         fit.persist_margin = True
     # size::page sets each dialogue text to the page's median source size
     # (when the detector measured one) before reading its Best-fit draw.
     sources = []
-    for fit in bubbles:
+    for fit in dialogues:
         source = getattr(fit.item.blk, '_source_font_size', None)
         if (isinstance(source, Real) and not isinstance(source, bool)
                 and math.isfinite(source) and source > 0):
             sources.append(float(source))
     page_source = median_high(sources) if sources else None
-    koharu_fits = [fit for fit in bubbles
+    koharu_fits = [fit for fit in dialogues
                    if hasattr(fit, 'measure_drawn_at') and hasattr(fit, 'set_base_size')]
     if koharu_fits:
         baseline = []
-        for fit in bubbles:
+        for fit in dialogues:
             if fit in koharu_fits:
                 stored = getattr(fit.item.blk, 'koharu_base_px', None)
                 base = (page_source if page_source is not None
@@ -747,7 +800,7 @@ def adapt_koharu_fits(fits: Sequence[TextFit]) -> None:
                 or getattr(fit, 'plan', None) is not None and fit.plan.overflowed
                 or fit.fitted >= threshold - 1e-6):
             continue
-        for margin in KOHARU_MARGINS[1:]:
+        for margin in margins[1:]:
             fit.set_margin(margin)
             if (not fit.fitted or getattr(fit, 'plan', None) is not None and fit.plan.overflowed
                     or fit.fitted >= threshold - 1e-6):
@@ -799,7 +852,10 @@ def _together(fits: Sequence[TextFit]) -> None:
                 while True:
                     previous = cap
                     for fit in alike:
-                        fit.limit(cap)
+                        # Koharu's together() only lowers Best-fit members. A
+                        # PathFit::None member already keeps its overflowing size.
+                        if getattr(fit, 'plan', None) is None or not fit.plan.overflowed:
+                            fit.limit(cap)
                         cap = min(cap, fit.fitted)
                     if cap == previous:
                         break

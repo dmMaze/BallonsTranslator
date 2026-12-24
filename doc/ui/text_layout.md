@@ -155,8 +155,11 @@ caret cells move with the glyphs.
 **Typesetting → Auto layout bubble margin** is visible when **Auto layout** is
 checked. The saved margin also applies to manual bubble wrapping. It ranges from
 0 to 1 and defaults to 0.75 of the measured ink height (horizontal) or width (vertical).
-The four-pixel minimum applies even at 0. Changing the setting reflows constrained
-text at its current font size.
+For BT's native constrained layout the four-pixel minimum applies even at 0, and
+changing the setting reflows constrained text at its current font size. With
+Koharu logic enabled the value is the final adaptive shrink stop: 0.75 keeps the
+upstream 1.0 → 0.875 → 0.75 sequence, 0.8 uses 1.0 → 0.875 → 0.8, and 0.5 uses
+1.0 → 0.875 → 0.75 → 0.5. It takes effect on the next automatic layout pass.
 
 Automatic font sizing balances dialogue around the upper median of successful fits
 on the page, or within the selection for manual Auto Layout. Active bubbles take
@@ -194,8 +197,9 @@ size and overflows inside its widest band.
 Placement follows `size.rs` in page order. The page baseline is the upper
 median of real Best-fit draws at the 1.0 em margin, measured after setting
 dialogue to the page's median measured source em when available. Each bubble
-tries 1.0, 0.875 and 0.75 em until it draws 1.15 times that baseline. Short
-text in a large balloon can be lifted from the page size toward its original
+tries the adaptive margin sequence down to the configured Auto layout bubble
+margin (1.0, 0.875 and 0.75 em by default) until it draws 1.15 times that
+baseline. Short text in a large balloon can be lifted from the page size toward its original
 size near the 0.125 em border, up to the size that fills the room. Comparable
 parts of a shared balloon, with measured sources within 15%, settle on the
 smallest draw. BallonsTranslator's upper-median cap, clearance growth,

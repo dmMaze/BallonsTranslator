@@ -855,13 +855,14 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
 
     >>> limit_dialogue_sizes([])
     """
-    dialogue = [fit for fit in fits if fit.fitted and fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
+    candidates = [fit for fit in fits if fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
     if pcfg.koharu_font_sizing_flag:
         # One owner applies the complete Koharu sizing policy.  In particular
         # this returns before the median cap, geometric-mean growth and shared
         # bubble balancing below, which are BallonsTranslator's own policy.
-        adapt_koharu_fits(dialogue)
+        adapt_koharu_fits(candidates)
         return
+    dialogue = [fit for fit in candidates if fit.fitted]
     bubbles = [fit for fit in dialogue if fit.item.blk.bubble_layout]
     dialogue = bubbles or dialogue
     if len(dialogue) < 2:
