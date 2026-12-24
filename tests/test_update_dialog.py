@@ -1,12 +1,15 @@
 import os
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qtpy.QtCore import Qt, QTranslator
 from qtpy.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QTextBrowser
 
+from ballontranslator.ui.configpanel import ConfigPanel
+from ballontranslator.ui.mainwindow import MainWindow
 from ballontranslator.ui.update_dialog import (
     RELEASE_WINDOW_WIDTH,
     UpdateReleaseDialog,
@@ -29,6 +32,42 @@ class UpdateReleaseDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = get_app()
+
+    def test_only_automatic_checks_fail_without_a_dialog(self) -> None:
+        panel = ConfigPanel()
+        self.addCleanup(panel.deleteLater)
+        window = SimpleNamespace(
+            configPanel=panel, tr=str, on_create_errdialog=mock.Mock(),
+            update_thread=mock.Mock(), _update_progress_visible=False,
+        )
+        window.update_thread.isBusy.return_value = False
+        for manual, preview in ((False, False), (True, False), (False, True)):
+            with self.subTest(manual=manual, preview=preview):
+                window.on_create_errdialog.reset_mock()
+                MainWindow.check_for_updates(window, manual=manual, show_release_info=preview)
+                self.assertFalse(panel.check_update_btn.isEnabled())
+                with mock.patch('ballontranslator.ui.mainwindow.LOGGER.warning') as warning:
+                    MainWindow.on_update_failed(window, 'issuer error', 'details')
+                self.assertTrue(panel.check_update_btn.isEnabled())
+                self.assertIn('Failed to check for updates.', panel.latest_version_label.text())
+                if manual or preview:
+                    window.on_create_errdialog.assert_called_once()
+                    self.assertIn('details', window.on_create_errdialog.call_args.args)
+                else:
+                    window.on_create_errdialog.assert_not_called()
+                    warning.assert_called_once()
+                    self.assertIn('issuer error', warning.call_args.args)
+
+    def test_confirmed_install_failure_after_automatic_check_is_visible(self) -> None:
+        window = SimpleNamespace(
+            configPanel=mock.Mock(), tr=str, on_create_errdialog=mock.Mock(),
+            _manual_update_check=False, _update_progress_visible=True,
+            update_progress_msgbox=mock.Mock(),
+        )
+        MainWindow.on_update_failed(window, 'download failed', 'details')
+        window.update_progress_msgbox.done.assert_called_once()
+        window.on_create_errdialog.assert_called_once()
+        window.configPanel.setLatestVersion.assert_not_called()
 
     def test_strips_images_without_removing_release_markdown(self):
         markdown = strip_release_images(

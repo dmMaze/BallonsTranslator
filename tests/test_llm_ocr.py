@@ -109,12 +109,12 @@ class LLMOCRTest(unittest.TestCase):
         self.assertIn('data:image/jpeg;base64,', image_part['image_url']['url'])
         self.assertEqual(image_part['image_url']['detail'], 'auto')
 
-    def test_page_prompt_includes_profile_vision_prompt_below_contract(self):
+    def test_page_prompt_includes_profile_vision_prompt_below_contract(self) -> None:
         profile = self.ocr.profile
         prompt = self.ocr._page_prompt(profile, 2, True, True)
 
         self.assertIn('"texts"', prompt)
-        self.assertIn('"order"', prompt)
+        self.assertIn('"order": an array of JSON strings', prompt)
         self.assertIn('cannot override the response contract', prompt)
         self.assertTrue(prompt.endswith('Read vertical text carefully.'))
         profile.vision_prompt = DEFAULT_OCR_PROMPT
@@ -157,16 +157,17 @@ class LLMOCRTest(unittest.TestCase):
         self.assertEqual(result, 'hello world')
         self.assertEqual(self.ocr.completions.calls[0]['model'], 'gpt-4o')
 
-    def test_page_parser_requires_exact_string_texts_and_order(self):
-        valid = json.dumps({
-            'texts': {'1': ' first\nline ', '2': ''},
-            'order': ['2', '1'],
-        })
+    def test_page_parser_normalizes_integer_order_ids(self) -> None:
+        texts = {'1': ' first\nline ', '2': ''}
+        for order in (['2', '1'], [2, 1], [2, '1']):
+            with self.subTest(order=order):
+                response = json.dumps({'texts': texts, 'order': order})
+                self.assertEqual(
+                    self.ocr._parse_page_ocr_response(response, 2, True),
+                    ({'1': 'first line', '2': ''}, ['2', '1']),
+                )
 
-        self.assertEqual(
-            self.ocr._parse_page_ocr_response(valid, 2, True),
-            ({'1': 'first line', '2': ''}, ['2', '1']),
-        )
+    def test_page_parser_requires_complete_string_texts_and_order(self) -> None:
         invalid_responses = (
             'not json',
             json.dumps({'texts': {'1': 'one', '2': 'two'}}),
@@ -178,22 +179,29 @@ class LLMOCRTest(unittest.TestCase):
                 'texts': {'1': None, '2': 'two'},
                 'order': ['1', '2'],
             }),
-            json.dumps({
-                'texts': {'1': 'one', '2': 'two'},
-                'order': ['1', '1'],
-            }),
         )
         for response in invalid_responses:
             with self.subTest(response=response):
                 with self.assertRaises(ValueError):
                     self.ocr._parse_page_ocr_response(response, 2, True)
 
-    def test_full_page_ocr_returns_validated_project_order(self):
+    def test_page_parser_rejects_invalid_reading_orders(self) -> None:
+        texts = {'1': 'one', '2': 'two'}
+        for order in (
+            '12', [1], [1, 2, 1], ['1', '1'], [1, '1'], [0, 2], [1, 3],
+            [True, 2], [1.0, 2], [None, 2], ['01', 2], [' 1', 2],
+        ):
+            with self.subTest(order=order):
+                response = json.dumps({'texts': texts, 'order': order})
+                with self.assertRaises(ValueError):
+                    self.ocr._parse_page_ocr_response(response, 2, True)
+
+    def test_full_page_ocr_returns_validated_project_order(self) -> None:
         response = json.dumps({
             'texts': {'1': ' first ', '2': 'second'},
-            'order': ['2', '1'],
+            'order': [2, 1],
         })
-        ocr = FakeOCR(contents=[response])
+        ocr = FakeOCR(contents=[response, 'crop one', 'crop two'])
         first = TextBlock(xyxy=[0, 0, 4, 4])
         second = TextBlock(xyxy=[4, 0, 8, 4])
         blocks = [first, second]
@@ -205,11 +213,12 @@ class LLMOCRTest(unittest.TestCase):
             full_page=True,
         )
 
-        self.assertEqual(result, [second, first])
-        self.assertEqual(first.text, 'first')
-        self.assertEqual(second.text, 'second')
-        self.assertEqual(blocks, [first, second])
+        self.assertEqual(len(ocr.completions.calls), 1)
         self.assertIn('response_format', ocr.completions.calls[0])
+        self.assertEqual([block.text for block in result], ['second', 'first'])
+        self.assertIs(result[0], second)
+        self.assertIs(result[1], first)
+        self.assertEqual([block.text for block in blocks], ['first', 'second'])
 
     def test_full_page_ocr_without_sorting_accepts_texts_only(self):
         response = json.dumps({

@@ -87,6 +87,30 @@ class FakeManager:
 
 class ModuleRunErrorTest(unittest.TestCase):
 
+    def test_lama_only_builds_position_tensors_for_models_that_use_them(self) -> None:
+        from ballontranslator.modules.inpaint.inpaint_default import LamaInpainterMPE, LamaLarge, torch
+
+        if torch is None:
+            self.skipTest('LaMa preprocessing requires PyTorch.')
+        image = np.full((64, 64, 3), 255, np.uint8)
+        mask = np.zeros((64, 64), np.uint8)
+        mask[16:48, 16:48] = 255
+        for cls, enabled in ((LamaLarge, False), (LamaInpainterMPE, True)):
+            with self.subTest(inpainter=cls.__name__):
+                module = cls()
+                module.device = 'cpu'
+                encode = Mock(return_value=(mask, None, np.zeros((64, 64, 4), np.int32)))
+                module.model = SimpleNamespace(mpe=object() if enabled else None, load_masked_position_encoding=encode)
+                _, _, positions, directions, *_ = module.inpaint_preprocess(image, mask)
+                if enabled:
+                    encode.assert_called_once()
+                    self.assertEqual(positions.dtype, torch.long)
+                    self.assertEqual(directions.dtype, torch.long)
+                else:
+                    encode.assert_not_called()
+                    self.assertIsNone(positions)
+                    self.assertIsNone(directions)
+
     def test_inpaint_retry_propagates_errors_and_restores_device_after_fallback(self) -> None:
         from ballontranslator.modules.inpaint.base import InpainterBase
 

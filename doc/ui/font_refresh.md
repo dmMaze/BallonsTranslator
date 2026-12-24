@@ -54,6 +54,12 @@ autocomplete must not open every font. Display aliases must not replace saved-na
 mappings or exported family names. Font weights use CSS/Qt 6 values (`100`–`900`),
 with legacy Qt 5 normalization only at the Qt/HTML boundary.
 
+System weight groups exist only in the picker. Check ambiguous legacy names
+against the actual face's typographic family before grouping them. When several
+faces share a numeric weight, select and persist the concrete family together
+with that weight. An older project specifying only the base family keeps Qt's
+default face until the user chooses a named variant.
+
 ## Failure boundaries and verification
 
 Linux refresh calls `FcInitReinitialize` on the process-default configuration and
