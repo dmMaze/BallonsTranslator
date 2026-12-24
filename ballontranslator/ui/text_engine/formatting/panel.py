@@ -51,7 +51,7 @@ from ballontranslator.utils.fontformat import (
     coerce_font_weight,
     font_weight_to_qt,
 )
-from ballontranslator.utils.font_registry import FontEntry, normalize_key
+from ballontranslator.utils.font_registry import FontEntry, FontFace, normalize_key
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.font_refresh import runtime_font_refresh_supported
 from ...custom_widget import (
@@ -562,7 +562,7 @@ class FontSizeBox(QFrame):
     
 
 class FontWeightComboBox(QComboBox):
-    param_changed = Signal(str, object)
+    param_changed = Signal(str, object, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -577,24 +577,24 @@ class FontWeightComboBox(QComboBox):
             FontWeight.ExtraBold: self.tr('Extra Bold'),
             FontWeight.Black: self.tr('Black'),
         }
+        self._options: list[tuple[FontWeight, str, str]] = []
         self.activated.connect(self._on_activated)
         self.update_weights((), FontWeight.Normal)
 
     def _on_activated(self, index: int) -> None:
-        self.param_changed.emit('font_weight', self.weight())
+        weight, _, family = self._options[index]
+        self.param_changed.emit('font_weight', weight, family)
 
     def weight(self) -> FontWeight:
         return coerce_font_weight(int(self.currentData()))
-
-    def set_weight(self, weight: FontWeight) -> None:
-        index = self.findData(int(coerce_font_weight(int(weight))))
-        if index >= 0:
-            self.setCurrentIndex(index)
 
     def update_weights(
         self,
         weights: Iterable[int],
         selected_weight: FontWeight,
+        *,
+        faces: Iterable[FontFace] = (),
+        selected_family: str = '',
     ) -> None:
         """Show detected weights while preserving safe editing choices."""
         selected_weight = coerce_font_weight(int(selected_weight))
@@ -606,24 +606,45 @@ class FontWeightComboBox(QComboBox):
         else:
             # Missing metadata must not make an existing font unusable.
             available.update(FontWeight)
-        ordered_weights = [
-            weight for weight in FontWeight if weight in available
-        ]
-        ordered_values = [int(weight) for weight in ordered_weights]
-        current_weights = [
-            self.itemData(index) for index in range(self.count())
-        ]
-        if (
-            current_weights == ordered_values
-            and self.currentData() == int(selected_weight)
-        ):
+        # A numeric weight alone cannot select two distinct faces such as
+        # Heavy and Ultra. Keep the concrete family on those choices only.
+        by_weight: dict[int, list[FontFace]] = {}
+        selected_key = normalize_key(selected_family or '')
+        active_face = None
+        for face in faces:
+            by_weight.setdefault(face.weight, []).append(face)
+            if face.weight == selected_weight and any(
+                normalize_key(alias) == selected_key for alias in face.aliases
+            ):
+                active_face = face
+        options = []
+        selected = 0
+        for weight in FontWeight:
+            if weight not in available:
+                continue
+            if weight == selected_weight:
+                selected = len(options)
+            variants = by_weight.get(weight, ())
+            if len(variants) < 2:
+                options.append((weight, self._labels[weight], ''))
+                continue
+            # Older projects can specify just the combined family and weight.
+            # Don't claim a particular named face until the user selects one.
+            if weight == selected_weight and active_face is None:
+                options.append((weight, self._labels[weight], selected_family))
+            for face in variants:
+                if face is active_face:
+                    selected = len(options)
+                options.append((weight, face.style_name, face.storage_family))
+        if options == self._options and self.currentIndex() == selected:
             return
         with QSignalBlocker(self):
-            if current_weights != ordered_values:
+            if options != self._options:
+                self._options = options
                 self.clear()
-                for weight in ordered_weights:
-                    self.addItem(self._labels[weight], int(weight))
-            self.set_weight(selected_weight)
+                for weight, label, _ in options:
+                    self.addItem(label, int(weight))
+            self.setCurrentIndex(selected)
 
 
 class FontFamilyCompletionDelegate(QStyledItemDelegate):
@@ -682,7 +703,7 @@ class FontFamilyModel(QAbstractListModel):
                 entry, resolve=(role == Qt.ItemDataRole.DisplayRole),
             ) if registry is not None else entry.display_family
             folded = label.casefold()
-            if folded != self._search_names[row]:
+            if not entry.is_system_weight_group and folded != self._search_names[row]:
                 self._search_names[row] = folded
                 # Changing the list while Qt is painting it is unsafe.
                 # Recheck all names on the next search instead.
@@ -712,6 +733,8 @@ class FontFamilyModel(QAbstractListModel):
         # Reserve saved names before indexing potentially overlapping labels.
         for row, entry in enumerate(self._entries):
             label = registry.display_family(entry, resolve=False) if registry else entry.display_family
+            if entry.is_system_weight_group:
+                label = '\n'.join([label, *entry.aliases])
             self._search_names.append(label.casefold())
             self.entry_rows.setdefault(id(entry), row)
             self._name_rows.setdefault(entry.canonical_family, row)
@@ -760,7 +783,7 @@ class FontFamilyModel(QAbstractListModel):
         if named < missing and self._entries[named].canonical_family == family:
             return named
         registry = getattr(shared, 'FONT_REGISTRY', None)
-        entry = registry.entries_by_key.get(normalize_key(family)) if registry else None
+        entry = registry.picker_entry_for_family(family) if registry else None
         row = min(named, self.entry_rows.get(id(entry), missing))
         return row if row < missing else -1
 
@@ -943,13 +966,20 @@ class FontFamilyComboBox(QComboBox):
         return entry
 
     def current_storage_family(self, weight: int | None = None) -> str:
+        entry = self.current_entry()
         if weight is None:
             weight = getattr(C.active_format, 'font_weight', None)
-        entry = self.current_entry()
+            # Reapplying a grouped family must retain the selected named face.
+            if (entry is not None and entry.is_system_weight_group
+                    and self._last_valid_family in entry.aliases):
+                return self._last_valid_family
         if entry is not None:
             return entry.storage_family_for_weight(weight)
         family = self.currentText().strip()
-        entry = self.entry_for_family(family)
+        # An explicitly typed family identifies the original face, even if
+        # the list presents it as one of several weights on a shared row.
+        registry = getattr(shared, 'FONT_REGISTRY', None)
+        entry = registry.entries_by_key.get(normalize_key(family)) if registry else None
         if entry is not None:
             return entry.storage_family_for_weight(weight)
         if (
@@ -1231,6 +1261,11 @@ class FontFormatPanel(Widget):
         func_kwargs = {}
         if param_name in {'font_size', 'rel_font_size'}:
             func_kwargs['clip_size'] = True
+        elif param_name == 'font_family':
+            entry = self.familybox.current_entry()
+            if (entry and entry.is_system_weight_group and entry.is_pseudo_group
+                    and value == entry.storage_family_for_weight(C.active_format.font_weight)):
+                func_kwargs['weight_group'] = entry
         if self.global_mode():
             func(param_name, value, self.global_format, is_global=True, **func_kwargs)
             self.update_text_style_label()
@@ -1297,9 +1332,9 @@ class FontFormatPanel(Widget):
         self._sync_weight_options(C.active_format)
 
     def on_font_weight_changed(
-        self, param_name: str, weight: FontWeight
+        self, param_name: str, weight: FontWeight, family: str = '',
     ) -> None:
-        self._apply_font_weight(coerce_font_weight(int(weight)))
+        self._apply_font_weight(coerce_font_weight(int(weight)), family)
 
     def toggle_bold(self) -> None:
         current_weight = FontWeight(C.active_format.font_weight)
@@ -1310,12 +1345,18 @@ class FontFormatPanel(Widget):
         )
         self._apply_font_weight(weight)
 
-    def _apply_font_weight(self, weight: FontWeight) -> None:
-        storage_family = (
-            self.familybox.current_storage_family(int(weight))
-            or C.active_format.font_family
+    def _apply_font_weight(self, weight: FontWeight, family: str = '') -> None:
+        entry = self.familybox.current_entry()
+        storage_family = family or (
+            entry.storage_family_for_weight(weight) if entry
+            else self.familybox.current_storage_family(weight) or C.active_format.font_family
         )
-        if storage_family != C.active_format.font_family:
+        family_changed = storage_family != C.active_format.font_family
+        # Other fragments can still use a different concrete family when
+        # the selection ends on the face the user just chose.
+        if family_changed or family or (
+            entry and entry.is_system_weight_group and entry.is_pseudo_group
+        ):
             is_global = self.global_mode()
             ffmt_change_font_family_and_weight(
                 storage_family,
@@ -1325,6 +1366,8 @@ class FontFormatPanel(Widget):
                 blkitems=self.textblk_item,
                 set_focus=not is_global,
             )
+            if family_changed:
+                self.familybox.set_current_family(storage_family)
             if is_global:
                 self.update_text_style_label()
         else:
@@ -1341,7 +1384,12 @@ class FontFormatPanel(Widget):
         if entry is None:
             entry = self.familybox.entry_for_family(font_format.font_family)
         weights = entry.weights if entry is not None else ()
-        self.fontWeightBox.update_weights(weights, weight)
+        # Ordinary weights already have labels and need no face lookup.
+        variants = entry and entry.is_system_weight_group and len(entry.faces) > len(weights)
+        self.fontWeightBox.update_weights(
+            weights, weight, selected_family=font_format.font_family,
+            faces=entry.faces if variants else (),
+        )
 
     def on_emphasis_changed(self, style: str, position: str) -> None:
         if self.textblk_item is not None:

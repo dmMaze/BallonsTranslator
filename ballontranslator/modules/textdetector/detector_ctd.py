@@ -1,8 +1,10 @@
 import numpy as np
-import cv2
 from typing import Tuple, List
 
-from .base import register_textdetectors, TextDetectorBase, TextBlock, DEFAULT_DEVICE, DEVICE_SELECTOR, ProjImgTrans
+from .base import (
+    DEFAULT_DEVICE, DEVICE_SELECTOR, ProjImgTrans, TextBlock, TextDetectorBase,
+    dilate_mask, register_textdetectors,
+)
 from .ctd import CTDModel
 
 CTD_ONNX_PATH = 'data/models/comictextdetector.pt.onnx'
@@ -87,12 +89,7 @@ class ComicTextDetector(TextDetectorBase):
             blk.font_size = sz
             blk._detected_font_size = sz
 
-        ksize = self.get_param_value('mask dilate size')
-        if ksize > 0:
-            element = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ksize + 1, 2 * ksize + 1),(ksize, ksize))
-            mask = cv2.dilate(mask, element)
-
-        return mask, blk_list
+        return dilate_mask(mask, self.get_param_value('mask dilate size')), blk_list
 
     def updateParam(self, param_key: str, param_content):
         super().updateParam(param_key, param_content)

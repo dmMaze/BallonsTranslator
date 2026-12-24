@@ -4,7 +4,6 @@ from typing import List, Optional, Tuple, Union
 from pathlib import Path
 import subprocess
 from functools import partial
-import time
 
 from tqdm import tqdm
 from qtpy.QtWidgets import QAction, QFileDialog, QMenu, QHBoxLayout, QVBoxLayout, QApplication, QStackedWidget, QSplitter, QListWidget, QShortcut, QListWidgetItem, QMessageBox, QTextEdit, QPlainTextEdit, QDialog, QWidget, QColorDialog
@@ -71,7 +70,7 @@ from .drawing_commands import RunBlkTransCommand
 from .keywordsubwidget import KeywordSubWidget
 from .module_parse_widgets import ModuleParamDialog
 from . import shared_widget as SW
-from .custom_widget import MessageBox, FrameLessMessageBox, ImgtransProgressMessageBox, ProgressMessageBox
+from .custom_widget import MessageBox, ImgtransProgressMessageBox, ProgressMessageBox
 
 
 def _restore_custom_colors(colors: List[str]) -> None:
@@ -916,10 +915,7 @@ class MainWindow(mainwindow_cls):
             self.auto_tate_chu_yoko_thread.wait()
         if not self.imgtrans_proj.is_empty:
             self.conditional_save(keep_exist_as_backup=True)
-        while True:
-            if not self.imsave_thread.isRunning():
-                break
-            time.sleep(0.1)
+        self.imsave_thread.wait_for_saves(None)
         self.st_manager.hovering_transwidget = None
         self.st_manager.blockSignals(True)
         self.canvas.prepareClose()
@@ -1973,7 +1969,7 @@ class MainWindow(mainwindow_cls):
         if shared.HEADLESS:
             if self.module_manager.imgtrans_thread.isStopRequested():
                 LOGGER.error('Batch translation stopped; remaining directories were not processed.')
-                self.imsave_thread.wait()
+                self.imsave_thread.wait_for_saves(None)
                 self.app.quit()
             else:
                 self.run_next_dir()
@@ -2196,15 +2192,9 @@ class MainWindow(mainwindow_cls):
                                     size.height() - msg_size.height()))
         msgbox.move(p)
 
-    def on_closebtn_clicked(self):
-        if self.imsave_thread.isRunning():
-            self.imsave_thread.finished.connect(self.close)
-            mb = FrameLessMessageBox()
-            mb.setText(self.tr('Saving image...'))
-            self.imsave_thread.finished.connect(mb.close)
-            mb.exec()
-            return
-        self.close()
+    def on_closebtn_clicked(self) -> None:
+        if self.imsave_thread.wait_for_saves(self):
+            self.close()
 
     def on_display_lang_changed(self, lang: str):
         if lang != pcfg.display_lang:
@@ -2577,10 +2567,9 @@ class MainWindow(mainwindow_cls):
         self.exec_dirs = valid_dirs
         self.run_next_dir()
 
-    def run_next_dir(self):
+    def run_next_dir(self) -> None:
         if len(self.exec_dirs) == 0:
-            while self.imsave_thread.isRunning():
-                time.sleep(0.1)
+            self.imsave_thread.wait_for_saves(None)
             LOGGER.info(f'finished translating all dirs, please enter next dirs to translate (separated by comma). enter "exit" to quit app.')
             new_exec_dirs = input()
             if new_exec_dirs.strip().lower() == 'exit':

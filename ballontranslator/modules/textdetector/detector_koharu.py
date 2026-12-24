@@ -10,7 +10,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from .base import DEVICE_SELECTOR, TextBlock, TextDetectorBase, register_textdetectors
+from .base import DEVICE_SELECTOR, TextBlock, TextDetectorBase, dilate_mask, register_textdetectors
 from ballontranslator.utils.proj_imgtrans import ProjImgTrans
 from ballontranslator.utils.textblock import examine_textblk, sort_regions
 from ballontranslator.utils.bubble_shape import partition_bubble, trace_bubble
@@ -70,13 +70,39 @@ def _suppress_duplicates(
     return np.flatnonzero(keep)
 
 
-def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
-    """Infer rotation and vertical writing from Koharu's mask projection profiles.
+def _source_breadth(profile: np.ndarray) -> Optional[float]:
+    """Estimate line breadth in page pixels from the projection across the lines.
+
+    >>> _source_breadth(np.array([0, 2, 2, 0, 10, 10, 10, 10, 0]))
+    4.0
+    """
+    # As in Koharu's measure.rs, split faint bridges and weight runs by ink.
+    # Taking the median again among the broader lines discounts ruby and
+    # columns of narrow glyphs without choosing the widest outlier.
+    edges = np.flatnonzero(np.diff(profile > profile.max() / 8, prepend=False, append=False))
+    if not len(edges):
+        return None
+    widths = edges[1::2] - edges[::2]
+    ink = np.diff(np.concatenate(([0], profile.cumsum()))[edges])[::2]
+    order = widths.argsort()
+    widths, ink = widths[order], ink[order]
+    cumulative = ink.cumsum()
+    middle = widths[np.searchsorted(cumulative, cumulative[-1] / 2)]
+    broad = np.searchsorted(widths, middle)
+    if broad:
+        middle = widths[np.searchsorted(cumulative, (cumulative[broad - 1] + cumulative[-1]) / 2)]
+    return float(middle) if middle > 1 else None
+
+
+def _mask_typography(
+    mask: np.ndarray, box: np.ndarray, *, measure_size: bool = True,
+) -> Tuple[float, bool, Optional[float]]:
+    """Infer rotation, writing direction and ink size from the same projections.
 
     >>> mask = np.zeros((90, 60), bool)
     >>> mask[10:14, 10:50] = mask[40:44, 10:50] = mask[70:74, 10:50] = True
-    >>> _mask_angle(mask, np.array([0, 0, 60, 90]))
-    (0.0, False)
+    >>> _mask_typography(mask, np.array([0, 0, 60, 90]))
+    (0.0, False, 4.0)
     """
     # Match koharu-pipeline/stages/detection.rs: sample pixel centers within a 2px margin.
     left, top, right, bottom = box
@@ -86,12 +112,13 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
     y, x = np.nonzero(mask[y1:y2, x1:x2])
     fallback_vertical = bool(bottom - top > right - left)
     if not len(x):
-        return 0.0, fallback_vertical
+        return 0.0, fallback_vertical, None
     x = x.astype(np.float64) + x1 + 0.5
     y = y.astype(np.float64) + y1 + 0.5
     min_x, max_x, min_y, max_y = x.min(), x.max(), y.min(), y.max()
     scores = [float('-inf'), float('-inf')]
-    angles = [0.0, 0.0]
+    # Retain only the winning axes, not two arrays of all foreground pixels.
+    axes = [(0., 0., 1.), (0., 1., 0.)]
     for step in range(-90, 91):
         angle = step * 0.5
         radians = math.radians(angle)
@@ -108,15 +135,23 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
             histogram += np.bincount(indices + 1, weights=fraction, minlength=length)
             score = float(histogram @ histogram) / len(x)
             if score > scores[direction]:
-                scores[direction], angles[direction] = score, angle
+                scores[direction] = score
+                axes[direction] = angle, axis_x, axis_y
     close = abs(scores[0] - scores[1]) <= max(scores) * 0.02
     vertical = fallback_vertical if close else scores[1] > scores[0]
-    angle = angles[int(vertical)]
-    return (0.0 if abs(angle) < 3 else angle), vertical
+    angle, axis_x, axis_y = axes[int(vertical)]
+    size = None
+    if measure_size:
+        # Bin from the first ink pixel before snapping small tilts for OCR.
+        # The interpolated angle histogram spreads each edge over two bins.
+        across = x * axis_x + y * axis_y
+        across -= across.min()
+        size = _source_breadth(np.bincount(across.astype(np.intp)))
+    return (0.0 if abs(angle) < 3 else angle), vertical, size
 
 
 def _tilted_line(mask: np.ndarray, angle: float) -> List[float]:
-    """Fit a line around the text of the mask along the axes of ``_mask_angle``.
+    """Fit a line around the text of the mask along the axes of ``_mask_typography``.
 
     Return the xywh to tilt around its center.
 
@@ -195,6 +230,12 @@ class KoharuDetector(TextDetectorBase):
                 'Unchecked types add no blocks or cleanup masks.'
             ),
         },
+        # Older configs stored a nonzero 'mask dilate size' even when it was inactive.
+        'extra mask dilation': {
+            'type': 'int_slider', 'value': 0, 'minimum': 0, 'maximum': 100,
+            'display_name': 'Mask dilation',
+            'description': 'Expand the cleaned mask by this many pixels. Set to 0 to disable.',
+        },
         'font size multiplier': {
             'value': 1.0, 'display_name': 'Font size multiplier',
             'description': 'Scales the fallback size. Auto layout instead fits translated text to the flow area.',
@@ -242,6 +283,11 @@ class KoharuDetector(TextDetectorBase):
                 raise ValueError(f'{key} must be a non-empty string')
             if key == 'device' and value not in {'cpu', 'cuda', 'mps'}:
                 raise ValueError('Device must be cpu, cuda or mps')
+            return value
+        if key == 'extra mask dilation':
+            maximum = self.params[key]['maximum']
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError(f'Mask dilation must be an integer from 0 to {maximum}')
             return value
         if isinstance(value, bool):
             raise ValueError(f'{key} must be numeric')
@@ -404,9 +450,10 @@ class KoharuDetector(TextDetectorBase):
             projected = F.interpolate(instance[None, None], image_shape, mode='bilinear', align_corners=False)
             foreground = projected[0, 0].numpy() > 0
             mask[foreground] = 255
-            angle, vertical = _mask_angle(foreground, box)
+            angle, vertical, source_size = _mask_typography(foreground, box, measure_size=label == _TEXT)
             block = TextBlock(
                 xyxy=[x1, y1, x2, y2], src_is_vertical=vertical,
+                _source_font_size=source_size,
                 label=('text', 'onomatopoeia')[label],
             )
             line, tilt = [x1, y1, x2 - x1, y2 - y1], 0
@@ -478,4 +525,5 @@ class KoharuDetector(TextDetectorBase):
             distance = cv2.distanceTransform(255 - mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
             mask = (distance <= radius).astype(np.uint8) * 255
         distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-        return (distance > radius).astype(np.uint8) * 255
+        mask = (distance > radius).astype(np.uint8) * 255
+        return dilate_mask(mask, self.get_param_value('extra mask dilation'))

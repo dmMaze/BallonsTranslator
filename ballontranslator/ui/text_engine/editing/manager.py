@@ -687,7 +687,8 @@ class SceneTextManager(QObject):
     def on_inline_format_changed(self) -> None:
         item = self.sender()
         if item is self.formatpanel.textblk_item:
-            self.formatpanel.sync_inline_format(item.get_fontformat())
+            multi_size = not item.isEditing() and item.isMultiFontSize()
+            self.formatpanel.sync_inline_format(item.get_fontformat(), multi_size)
 
     def onTextBlkItemBeginEdit(self, blk_id: int) -> None:
         blk_item = self.textblk_item_list[blk_id]
@@ -883,7 +884,12 @@ class SceneTextManager(QObject):
                     return True
                 return self.layout_textblk(item)
 
-            self.canvas.push_undo_command(AutoLayoutCommand(selected_blks, editors, apply))
+            command = AutoLayoutCommand(selected_blks, editors, apply)
+            # Repeating an already balanced selection should leave the clean
+            # marker and redo branch intact. Other layout paths retain their
+            # existing undo boundary, including fixed-size and legacy edits.
+            if len(fits) != len(selected_blks) or command.has_changes():
+                self.canvas.push_undo_command(command)
 
     def onResetAngle(self) -> None:
         self.formatpanel.resolve_text_transform_edits_for_history_change()

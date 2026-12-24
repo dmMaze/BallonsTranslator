@@ -32,7 +32,7 @@ from ballontranslator.utils.fontformat import (
     font_weight_from_qt,
     font_weight_to_qt,
 )
-from ballontranslator.utils.font_registry import FontEntry, FontFace, FontRegistry
+from ballontranslator.utils.font_registry import FontEntry, FontFace, FontRegistry, build_font_registry
 from ballontranslator.utils.textblock import TextBlock
 from ballontranslator.utils.text_effects import SyntheticBoldEffect, TextEffectStack
 
@@ -396,6 +396,110 @@ class FontWeightUiTest(unittest.TestCase):
             font_weight_from_qt(restored.charFormat().fontWeight()),
             FontWeight.Light,
         )
+
+    def _sample_weight_registry(self, combined: bool) -> FontRegistry:
+        styles = {'Light': 300, 'Bold': 700, 'Heavy': 950, 'Ultra': 950}
+        families = ['Sample' + style for style in styles]
+        if combined:
+            families.append('Sample')
+        database = SimpleNamespace(
+            styles=lambda f: list(styles) if f == 'Sample' else [f[6:]],
+            weight=lambda f, s: styles[s],
+            isScalable=lambda *_: True,
+        )
+        with patch(
+            'ballontranslator.utils.font_registry._system_font_names',
+            side_effect=lambda db, f, s: [
+                {'name_id': 1, 'value': f}, {'name_id': 16, 'value': 'Sample'},
+            ],
+        ):
+            registry = build_font_registry(database, [], families)
+            registry.entries()
+        return registry
+
+    def test_group_selection_preserves_each_fragments_weight(self) -> None:
+        panel = self._make_panel()
+        panel.global_format = FontFormat()
+        combo = panel.familybox
+        for combined in (True, False):
+            shared.FONT_REGISTRY = registry = self._sample_weight_registry(combined)
+            block = TextBlock([0, 0, 300, 100], translation='AB')
+            block._bounding_rect = [0, 0, 300, 100]
+            block.font_family = 'Other'
+            block.rich_text = ('<span style="font-family:Other;font-weight:300">A</span>'
+                               '<span style="font-family:Other;font-weight:700">B</span>')
+            item = TextBlkItem(block)
+            self.addCleanup(item.deleteLater)
+            panel.set_textblk_item(item)
+            panel.update_font_entries(registry.entries())
+            with patch('ballontranslator.ui.text_engine.formatting.commands.restore_canvas_view_focus'):
+                combo.setCurrentIndex(0)
+                combo.activated.emit(0)
+            cursor = QTextCursor(item.document())
+            for pos, style, weight in ((1, 'Light', FontWeight.Light), (2, 'Bold', FontWeight.Bold)):
+                cursor.setPosition(pos)
+                font = cursor.charFormat().font()
+                self.assertEqual(font.family(), 'Sample' if combined else 'Sample' + style)
+                self.assertEqual(font_weight_from_qt(font.weight()), weight)
+            item.document().undo()
+            for pos in (1, 2):
+                cursor.setPosition(pos)
+                self.assertEqual(cursor.charFormat().font().family(), 'Other')
+
+    def test_named_weights_switch_concrete_family_and_undo_together(self) -> None:
+        base = 'Sample'
+        shared.FONT_REGISTRY = registry = self._sample_weight_registry(combined=True)
+        entries = registry.entries()
+        block = TextBlock([0, 0, 300, 100], translation='AB')
+        block._bounding_rect = [0, 0, 300, 100]
+        block.font_family = 'SampleUltra'
+        block.font_weight = FontWeight.Black
+        item = TextBlkItem(block)
+        self.addCleanup(item.deleteLater)
+        item.startEdit()
+        cursor = item.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        item.setTextCursor(cursor)
+        panel = self._make_panel()
+        panel.global_format = FontFormat()
+        panel.textblk_item = item
+        panel.familybox.update_font_entries(entries)
+        active = item.get_fontformat()
+        panel.set_active_format(active)
+        selector = panel.fontWeightBox
+        self.assertEqual(panel.familybox.count(), 1)
+        self.assertEqual(panel.familybox.currentText(), base)
+        self.assertEqual(selector.currentText(), 'Ultra')
+        self.assertEqual(panel.familybox.current_storage_family(), 'SampleUltra')
+        heavy = selector.findText('Heavy')
+        self.assertGreaterEqual(heavy, 0)
+        self.assertEqual(selector.itemData(heavy), int(FontWeight.Black))
+        with patch('ballontranslator.ui.text_engine.formatting.commands.restore_canvas_view_focus'):
+            selector.setCurrentIndex(heavy)
+            selector.activated.emit(heavy)
+        self.assertEqual(active.font_family, 'SampleHeavy')
+        self.assertIs(active.font_weight, FontWeight.Black)
+        panel.update_font_entries(registry.entries())
+        self.assertEqual(selector.currentText(), 'Heavy')
+        self.assertEqual(panel.familybox.current_storage_family(), 'SampleHeavy')
+        html = to_rich_text_html(item.document())
+        restored = QTextDocument()
+        load_rich_text_html(restored, html)
+        self.assertEqual(QTextCursor(restored).charFormat().font().family(), 'SampleHeavy')
+        item.document().undo()
+        self.assertEqual(QTextCursor(item.document()).charFormat().font().family(), 'SampleUltra')
+
+        # A saved base at the shared weight has no explicit face selection.
+        panel.set_active_format(FontFormat(font_family=base, font_weight=FontWeight.Black))
+        self.assertEqual(selector.currentText(), selector.tr('Black'))
+        self.assertEqual(panel.familybox.current_storage_family(), base)
+        panel.global_format = active = FontFormat(font_family='Other')
+        panel.textblk_item = None
+        panel.set_active_format(active)
+        panel.familybox.on_fontfamily_edited('SampleUltra')
+        panel.familybox.apply_fontfamily()
+        self.assertEqual(active.font_family, 'SampleUltra')
+        self.assertEqual(active.font_weight, FontWeight.Normal)
 
     def test_editable_family_resolves_display_name_and_rejects_unknowns(self):
         combo = FontFamilyComboBox()

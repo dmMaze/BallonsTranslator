@@ -624,6 +624,13 @@ class FontFamilyResolutionTests(unittest.TestCase):
         self.assertIn("font-family:'Example Bold'", restored)
         self.assertNotIn("font-family:'Example'", restored)
 
+    def test_html_preserves_spaces_in_legacy_family_names(self) -> None:
+        name = '示例（简繁）Medium  '
+        entry = FontEntry(name, name, name, 'system', weights=[500])
+        html = f"""<span style="font-family:'{name}', serif">x</span>"""
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(system_entries=[entry])):
+            self.assertEqual(restore_project_font_families_in_html(html), html)
+
     def test_html_exports_canonical_system_alias_name(self):
         face = FontFace(
             '바탕', '바탕', '바탕', 'Regular', 400, aliases={'Batang'}

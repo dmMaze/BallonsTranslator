@@ -234,6 +234,61 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertTrue(reloaded.pages['01.png'][0].bubble_layout)
         self.assertEqual(reloaded.pages['01.png'][0].translation, 'Hello\nworld')
 
+    @patch.multiple(C.pcfg, let_fntsize_flag=0, bubble_margin_ratio=.75)
+    def test_sparse_dialogue_selection_and_page_agree_after_undo_and_reload(self) -> None:
+        self.item.setSelected(False)
+        items = []
+        for frame in [(0, 0, 110, 65), (0, 80, 110, 65), (120, 0, 275, 195)]:
+            item = self.manager.addTextBlock(TextBlock(
+                _bounding_rect=list(frame), det_model='koharu', translation='Hi',
+                bubble_layout=True, bubble_shape=BubbleShape.rectangle(frame),
+                fontformat=FontFormat(font_family='DejaVu Sans', font_size=9, alignment=1),
+            ))
+            item.setSelected(True)
+            items.append(item)
+        before = [item.toHtml() for item in items]
+        history = self.canvas.text_undo_stack.index()
+        self.manager.onAutoLayoutTextblks()
+        self.assertEqual(self.canvas.text_undo_stack.index(), history + 1)
+        sizes = [item.layout.max_font_size(to_px=True) for item in items]
+        self.assertGreater(sizes[0], 9)
+        self.assertGreater(sizes[-1], sizes[0])
+        self.canvas.undo_textedit()
+        self.assertEqual([item.toHtml() for item in items], before)
+        self.canvas.redo_textedit()
+        self._save_page()
+        # A single-block refit can grow further. Undo it, then repeat the
+        # page-sized selection without discarding the pending redo.
+        for item in items[:-1]:
+            item.setSelected(False)
+        cursor = items[-1].textCursor()
+        cursor.setPosition(1)
+        items[-1].setTextCursor(cursor)
+        self.manager.onAutoLayoutTextblks()
+        single_size = items[-1].layout.max_font_size(to_px=True)
+        self.assertGreater(single_size, sizes[-1])
+        self.assertEqual(items[-1].textCursor().position(), 1)
+        self.assertAlmostEqual(C.active_format.font_size, single_size)
+        self.canvas.undo_textedit()
+        self.assertAlmostEqual(C.active_format.font_size, sizes[-1])
+        for item in items[:-1]:
+            item.setSelected(True)
+        self.manager.onAutoLayoutTextblks()
+        self.assertEqual(self.canvas.text_undo_stack.index(), history + 1)
+        self.assertFalse(self.canvas.text_change_unsaved())
+        self.canvas.redo_textedit()
+        self.assertAlmostEqual(items[-1].layout.max_font_size(to_px=True), single_size)
+        reloaded = ProjImgTrans(self.directory.name)
+        for block, size in zip(reloaded.pages['01.png'][1:], sizes):
+            self.assertAlmostEqual(block.font_size, size, delta=.1)
+        self.project.pages['01.png'] = reloaded.pages['01.png'][1:]
+        self.manager.auto_textlayout_flag = True
+        self.manager.updateSceneTextitems()
+        self.manager.auto_textlayout_flag = False
+        for item, size in zip(self.manager.textblk_item_list, sizes):
+            self.assertAlmostEqual(item.layout.max_font_size(to_px=True), size, delta=.1)
+            self.assertEqual(item.toPlainText(), 'Hi')
+
     def test_koharu_pipeline_fit_keeps_source_frame_and_obeys_auto_flag(self) -> None:
         block = TextBlock(
             [20, 20, 160, 80], _bounding_rect=[20, 20, 140, 60],
@@ -886,6 +941,81 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertTrue(self.canvas.draw_change_unsaved())
         np.testing.assert_array_equal(self.project.inpainted_array[150:160, 10:20], 80)
 
+    def test_last_save_during_worker_exit_is_written_without_another_enqueue(self) -> None:
+        image = np.full((8, 8, 3), 80, np.uint8)
+        # Pause on either side of ThreadBase.run clearing job, before Qt finishes.
+        for method, batch_end in product(('_save_img', 'run'), (False, True)):
+            with self.subTest(method=method, batch_end=batch_end), patch.object(shared, 'HEADLESS', True):
+                writer = ImgSaveThread(self.host)
+                first = os.path.join(self.directory.name, 'first.png')
+                last = os.path.join(self.directory.name, f'last-{method}-{batch_end}.png')
+                drained, release = threading.Event(), threading.Event()
+                timed_out = threading.Event()
+                original = getattr(writer, method)
+
+                def finish_later() -> None:
+                    original()
+                    drained.set()
+                    if not release.wait(5):
+                        timed_out.set()
+
+                with patch.object(writer, method, finish_later):
+                    try:
+                        writer.saveImg(first, image)
+                        self.assertTrue(drained.wait(5))
+                        writer.saveImg(last, image + 1)
+                    finally:
+                        release.set()
+                        self.assertTrue(writer.wait(5000))
+                self.assertFalse(timed_out.is_set(), 'Enqueue blocked on the exiting worker')
+
+                if batch_end:
+                    # The terminal prompt blocks delivery of the queued finished signal.
+                    self.host.imsave_thread = writer
+                    self.host.exec_dirs = []
+                    self.host.app = Mock()
+
+                    def exit_at_prompt() -> str:
+                        self.assertTrue(os.path.exists(last))
+                        return 'exit'
+
+                    with patch('builtins.input', exit_at_prompt):
+                        MainWindow.run_next_dir(self.host)
+                    self.host.app.quit.assert_called_once()
+                else:
+                    # Normal event delivery alone must resume the queue.
+                    self.app.processEvents()
+                    self.assertTrue(writer.wait(5000))
+                self.assertTrue(os.path.exists(last))
+                np.testing.assert_array_equal(imread(last), image + 1)
+
+    def test_shutdown_joins_writer_during_finished_delivery(self) -> None:
+        writer = ImgSaveThread(self.host)
+        finishing, release = threading.Event(), threading.Event()
+
+        def hold_exit() -> None:
+            finishing.set()
+            release.wait(5)
+
+        # A direct connection keeps the native thread alive after Qt marks it idle.
+        writer.finished.connect(hold_exit, Qt.ConnectionType.DirectConnection)
+        try:
+            writer.saveImg(os.path.join(self.directory.name, 'final.png'), self.project.img_array)
+            self.assertTrue(finishing.wait(5))
+            self.assertFalse(writer.wait(0))
+            wait = writer.wait
+
+            def release_on_join() -> bool:
+                release.set()
+                return wait(5000)
+
+            with patch.object(writer, 'wait', release_on_join):
+                self.assertTrue(writer.wait_for_saves(None))
+            self.assertTrue(writer.wait(0))
+        finally:
+            release.set()
+            self.assertTrue(writer.wait(5000))
+
     def test_render_save_wait_drains_queue_and_releases_dialog(self) -> None:
         image = np.full((8, 8, 3), 80, np.uint8)
         first = os.path.join(self.directory.name, 'saved.png')
@@ -893,6 +1023,7 @@ class CanvasSaveStateTests(unittest.TestCase):
         for headless in (False, True):
             with self.subTest(headless=headless):
                 writer = ImgSaveThread(self.host)
+                receivers = writer.receivers(writer.finished)
                 drained, release = threading.Event(), threading.Event()
                 save = writer._save_img
                 dialogs = []
@@ -930,7 +1061,7 @@ class CanvasSaveStateTests(unittest.TestCase):
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 gc.collect()
                 self.assertTrue(all(ref() is None for ref in dialogs))
-                self.assertEqual(writer.receivers(writer.finished), 0)
+                self.assertEqual(writer.receivers(writer.finished), receivers)
 
     def test_explicit_transform_edits_exit_eraser(self) -> None:
         session = self.panel.formatpanel.text_transform_session

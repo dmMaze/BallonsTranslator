@@ -223,14 +223,14 @@ class CodexRuntimeTest(unittest.TestCase):
             backup_blkstyles=[], module_manager=SimpleNamespace(
                 imgtrans_thread=SimpleNamespace(isStopRequested=lambda: True),
             ),
-            imsave_thread=SimpleNamespace(wait=Mock()),
+            imsave_thread=SimpleNamespace(wait_for_saves=Mock()),
             app=SimpleNamespace(quit=Mock()), run_next_dir=Mock(),
         )
         with patch.object(shared, 'HEADLESS', True), patch.object(shared, 'args', SimpleNamespace(
             export_translation_txt=False, export_source_txt=False,
         )):
             MainWindow.on_imgtrans_pipeline_finished(window)
-        window.imsave_thread.wait.assert_called_once()
+        window.imsave_thread.wait_for_saves.assert_called_once_with(None)
         window.app.quit.assert_called_once()
         window.run_next_dir.assert_not_called()
 

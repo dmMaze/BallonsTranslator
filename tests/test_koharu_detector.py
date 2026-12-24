@@ -374,6 +374,22 @@ class KoharuTests(unittest.TestCase):
             self.assertEqual(after.font_size, before.font_size * 1.5)
             self.assertEqual(after._detected_font_size, -1)
 
+    def test_extra_dilation_expands_only_the_cleaned_mask(self) -> None:
+        # A narrow gap makes dilation before and after closing give different results.
+        self.output['pred_masks'][0, 0, 0, 1] = 2
+        original, blocks = self.detector.detect(self.img)
+        self.detector.updateParam('extra mask dilation', 2)
+        expanded, updated = self.detector.detect(self.img)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        np.testing.assert_array_equal(expanded, cv2.dilate(original, kernel))
+        self.assertGreater(np.count_nonzero(expanded), np.count_nonzero(original))
+        self.assertEqual([(b.xyxy, b.lines, b.angle, b.bubble_shape) for b in updated],
+                         [(b.xyxy, b.lines, b.angle, b.bubble_shape) for b in blocks])
+
+        self.detector.updateParam('extra mask dilation', 0)
+        restored, _ = self.detector.detect(self.img)
+        np.testing.assert_array_equal(restored, original)
+
     def test_cleanup_matches_disk_morphology_at_edges_and_overlaps(self) -> None:
         for shape, radius in [((40, 80), 1), ((100, 256), 2), ((100, 768), 5),
                               ((100, 1024), 6), ((200, 2048), 12)]:
@@ -395,6 +411,7 @@ class KoharuTests(unittest.TestCase):
                 self.assertEqual(mask[-1, -1], 255)
 
     def test_cleanup_preserves_empty_instance_masks(self) -> None:
+        self.detector.updateParam('extra mask dilation', 2)
         self.output['pred_masks'].fill_(-2.)
         mask, blocks = self.detector.detect(self.img)
         self.assertEqual(len(blocks), 2)
@@ -427,6 +444,8 @@ class KoharuTests(unittest.TestCase):
                 np.testing.assert_array_equal(mask, expected_cleanup(foreground.astype(np.uint8) * 255))
                 self.assertEqual(block.src_is_vertical, vertical)
                 self.assertEqual(block.vertical, vertical)
+                self.assertAlmostEqual(block._source_font_size, 4, delta=1)
+                self.assertEqual(block._detected_font_size, -1)
                 expected_angle = 0 if abs(angle) < 3 else angle
                 self.assertAlmostEqual(block.angle, expected_angle, delta=.75)
                 line = block.lines_array()[0]
@@ -437,6 +456,7 @@ class KoharuTests(unittest.TestCase):
                 self.assertGreater(crop.shape[1], 0)
                 self.assertTrue(np.any(crop < 128))
                 restored = TextBlock(**json.loads(json_dump_nested_obj(block.to_dict())))
+                self.assertEqual(restored._source_font_size, block._source_font_size)
                 self.assertEqual((restored.angle, restored.src_is_vertical, restored.vertical),
                                  (block.angle, vertical, vertical))
 
@@ -468,6 +488,19 @@ class KoharuTests(unittest.TestCase):
                 region = cv2.fillPoly(np.zeros((160, 160), np.uint8), [line.astype(np.int32)], 1)
                 self.assertGreater(region[foreground].mean(), covered)
 
+    def test_source_measurement_weights_ink_across_strokes_and_small_readings(self) -> None:
+        mask = np.zeros((100, 200), bool)
+        # Disconnected glyph parts in two lines, with narrow readings and
+        # sparse noise between the lines.
+        mask[12:16, 15:155] = mask[51:55, 15:155] = True
+        mask[20:40, 10:190:2] = mask[60:80, 10:190:2] = True
+        mask[40:60, 99] = True
+        for vertical, ink in ((False, mask), (True, mask.T)):
+            with self.subTest(vertical=vertical):
+                _, direction, size = detector_koharu._mask_typography(ink, np.array([0, 0, *ink.shape[::-1]]))
+                self.assertEqual(direction, vertical)
+                self.assertAlmostEqual(size, 20, delta=1)
+
     def test_each_instance_uses_its_own_mask_before_cleanup(self) -> None:
         self.detector.num_select = 2
         self.detector.model.return_value = {
@@ -481,6 +514,7 @@ class KoharuTests(unittest.TestCase):
         _, blocks = self.detector.detect(image)
         self.assertEqual({block.label: block.src_is_vertical for block in blocks},
                          {'text': False, 'onomatopoeia': True})
+        self.assertIsNone(next(b for b in blocks if b.label == 'onomatopoeia')._source_font_size)
 
     def test_ambiguous_or_empty_masks_fall_back_to_box_shape(self) -> None:
         mask = np.zeros((80, 80), bool)
@@ -490,22 +524,24 @@ class KoharuTests(unittest.TestCase):
             for box, vertical in (([10, 0, 50, 80], True), ([0, 10, 80, 50], False),
                                   ([0, 0, 80, 80], False)):
                 with self.subTest(populated=populated, box=box):
-                    self.assertEqual(detector_koharu._mask_angle(mask, np.array(box)), (0., vertical))
+                    angle, direction, size = detector_koharu._mask_typography(mask, np.array(box))
+                    self.assertEqual((angle, direction), (0., vertical))
+                    self.assertEqual(size, 20 if populated else None)
         # A nearly square mask uses the box inside the 2% tie margin, but not beyond it.
         for width, vertical in ((49, False), (48, True)):
             mask = np.zeros((160, 160), bool)
             mask[30:80, 30:30 + width] = True
-            self.assertEqual(detector_koharu._mask_angle(mask, np.array([10, 20, 150, 100])),
+            self.assertEqual(detector_koharu._mask_typography(mask, np.array([10, 20, 150, 100]))[:2],
                              (0., vertical))
 
     def test_direction_samples_only_the_box_margin_and_clips_page_edges(self) -> None:
         foreground = np.zeros((160, 160), bool)
         foreground[1:4, :35] = foreground[25:28, :35] = foreground[49:52, :35] = True
         box = np.array([-1.25, -1.5, 36.25, 54.5])
-        expected = detector_koharu._mask_angle(foreground, box)
-        self.assertEqual(expected, (0., False))
+        expected = detector_koharu._mask_typography(foreground, box)
+        self.assertEqual(expected, (0., False, 3.))
         foreground[:, 45:150] = True
-        self.assertEqual(detector_koharu._mask_angle(foreground, box), expected)
+        self.assertEqual(detector_koharu._mask_typography(foreground, box), expected)
 
     def test_rgba_and_inference_failures_use_shared_entrypoint(self) -> None:
         mask, blocks = self.detector.detect(np.dstack((self.img, np.full((40, 80), 255, np.uint8))))
@@ -516,8 +552,11 @@ class KoharuTests(unittest.TestCase):
 
     def test_invalid_edits_keep_previous_value_and_loaded_model(self) -> None:
         model = self.detector.model
+        self.detector.updateParam('extra mask dilation', 3)
         for key, value in [('text threshold', float('nan')), ('text threshold', 1.1),
                            ('onomatopoeia threshold', -.1), ('detect size', 1024),
+                           ('extra mask dilation', -1), ('extra mask dilation', 101),
+                           ('extra mask dilation', 1.5), ('extra mask dilation', True),
                            ('font size multiplier', 0), ('device', 'bad'),
                            ('label', {'text': 'false'}), ('model path', None)]:
             with self.subTest(key=key, value=value):
@@ -539,6 +578,7 @@ class KoharuTests(unittest.TestCase):
         self.assertTrue(warning.called)
         self.assertEqual(detector.get_param_value('text threshold'), .6)
         self.assertEqual(detector.get_param_value('onomatopoeia threshold'), .3)
+        self.assertEqual(detector.get_param_value('extra mask dilation'), 0)
         self.assertNotIn('mask dilate size', detector.params)
         self.assertNotIn('mask postprocessing', detector.params)
         self.assertEqual(detector.get_param_value('label'), {'text': False, 'onomatopoeia': True})
@@ -608,6 +648,7 @@ spec = TEXTDETECTORS.get_spec('koharu')
 assert spec is not None and not validate_lazy_module_specs([spec])
 assert spec.params['label']['value'] == {'text': True, 'onomatopoeia': True}
 assert spec.params['detect size']['value'] == 1152
+assert spec.params['extra mask dilation']['value'] == 0
 assert 'mask postprocessing' not in spec.params
 assert 'mask dilate size' not in spec.params
 assert 'transformers>=5.1,<6' in spec.dependencies
@@ -633,8 +674,21 @@ assert not any(name in sys.modules for name in ('torch', 'transformers', 'rfdetr
         self.assertEqual(saved['ctd']['mask dilate size'], 4)
         self.assertEqual(saved['koharu']['text threshold']['value'], .7)
         self.assertEqual(saved['koharu']['detect size']['value'], 1152)
+        self.assertEqual(saved['koharu']['extra mask dilation']['value'], 0)
         self.assertNotIn('mask postprocessing', saved['koharu'])
         self.assertNotIn('mask dilate size', saved['koharu'])
+
+    def test_saved_extra_dilation_is_validated_before_loading(self) -> None:
+        for value, expected in [(0, 0), (3, 3), ({'value': 100}, 100),
+                                (True, None), (2.5, None), (-1, None), (101, None)]:
+            with self.subTest(value=value):
+                saved = {'koharu': {'extra mask dilation': value, 'text threshold': .6}}
+                with patch('ballontranslator.modules.base.LOGGER.warning') as warning:
+                    merge_config_module_params(saved, ['koharu'], TEXTDETECTORS.get)
+                self.assertEqual(warning.called, expected is None)
+                detector = KoharuDetector(**saved['koharu'])
+                self.assertEqual(detector.get_param_value('extra mask dilation'), expected or 0)
+                self.assertEqual(detector.get_param_value('text threshold'), .6)
 
     def test_doctest(self) -> None:
         self.assertEqual(doctest.testmod(detector_koharu).failed, 0)
