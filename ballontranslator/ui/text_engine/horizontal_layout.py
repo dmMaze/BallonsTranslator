@@ -928,7 +928,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             new_height = self.shrink_height
         else:
             new_height = doc_margin
-        if new_height > self.available_height and self.flow_profile is None:
+        # The empty line still positions the caret, but must not resize the box.
+        if (
+            not doc.isEmpty()
+            and new_height > self.available_height
+            and self.flow_profile is None
+        ):
             self.max_height = new_height + doc_margin * 2
             self.available_height = new_height
             self._emit_size_enlarged()
