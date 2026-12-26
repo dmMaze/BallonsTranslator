@@ -9,6 +9,7 @@ from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QBrush,
     QFont,
+    QGlyphRun,
     QPainter,
     QTextBlock,
     QTextCharFormat,
@@ -29,10 +30,12 @@ from .annotations import (
     text_combine_upright_ranges,
 )
 from .cache import KeyedLruCache
+from .koharu_unicode import is_chinese_script_text, vertical_orientation
 from .layout import (
     CharFontFormat,
     SceneTextLayout,
     _block_cursor_position,
+    normalized_koharu_char_format,
     paint_context_without_selection_ranges,
 )
 from .rendering.emphasis import (
@@ -93,6 +96,12 @@ PUNSET_NONBRACKET = {
     '〜', '‐', '゠', 'ー', '〰', '‑', '‒', '－', 'ｰ', '⸻', '⹀',
 }
 PUNSET_JAPANESE_SIDEWAYS = {'：', '；'}
+_KOHARU_CENTRED_VERTICAL = frozenset((
+    '‐', '〜', '゠', '–', '!', '?', '！', '？', '‼', '⁇', '⁈', '⁉',
+    '・', '：', '；', '—', '―', '…', '‥', '·', '⋯', '～',
+))
+_KOHARU_CHINESE_STOPS = frozenset('，、。．')
+_KOHARU_LATIN_BRACKETS = frozenset('()[]{}')
 # Orientation additions must not change bearing or compact-spacing classes.
 PUNSET_VERNEEDROTATE = (
     PUNSET_NONBRACKET
@@ -131,6 +140,80 @@ Miscellaneous_Symbols_Pattern = r'\u2600-\u26FF'  # align center in vertical mod
 vertical_force_aligncentel_pattern = re.compile('[' + Dingbats_vertical_aligncenter + Miscellaneous_Symbols_Pattern + r'⁁⁂⁇⁈⁉⁊⁋⁎※⁑⁒⁕⁖⁘⁙⁛⁜‼‽]')
 
 
+class _KoharuLine(QTextLine):
+    """Keep Qt's text positions and expose the vertical glyph to every ink consumer.
+
+    >>> issubclass(_KoharuLine, QTextLine)
+    True
+    """
+
+    def __init__(self, line: QTextLine, glyph: int, size: float) -> None:
+        super().__init__(line)
+        self.glyph = glyph
+        self.size = size
+
+    def glyphRuns(self, from_: int = -1, length: int = -1) -> List[QGlyphRun]:
+        runs = super().glyphRuns(from_, length)
+        for run in runs:
+            raw = run.rawFont()
+            if self.size > 0 and raw.pixelSize() != self.size:
+                raw.setPixelSize(self.size)
+                run.setRawFont(raw)
+            if self.glyph and len(runs) == 1 and from_ <= self.textStart() and len(run.glyphIndexes()) == 1:
+                run.setGlyphIndexes([self.glyph])
+        return runs
+
+
+def koharu_vertical_groups(block: QTextBlock) -> Tuple[Tuple[Tuple[int, int, str], ...], set]:
+    """Merge authored cells with itemize.rs's automatic TCY and upright words.
+
+    >>> doc = QTextDocument('甲12乙!?')
+    >>> koharu_vertical_groups(doc.firstBlock())[0]
+    ((1, 2, ''), (4, 2, ''))
+    """
+    from .rendering.indexing import _utf16_boundaries
+
+    text = block.text()
+    offsets = _utf16_boundaries(text)
+    groups = list(text_combine_upright_ranges(block))
+    occupied = {pos for start, length, _ in groups for pos in range(start, start + length)}
+    upright = set()
+    for match in re.finditer(r'[!?！？]{2,3}|[A-Za-z0-9]+', text):
+        word = match.group()
+        start, end = offsets[match.start()], offsets[match.end()]
+        if any(pos in occupied for pos in range(start, end)):
+            continue
+        if word[0] in '!?！？' or (word.isdigit() and len(word) <= 2):
+            groups.append((start, end - start, ''))
+        elif not word.isdigit() and (len(word) == 1 or word.isupper()):
+            before = text[:match.start()].rstrip(' ')[-1:]
+            after = text[match.end():].lstrip(' ')[:1]
+            if not any('!' <= ch <= '~' and ch not in '!?' for ch in (before, after)):
+                upright.update(range(start, end))
+    return tuple(sorted(groups)), upright
+
+
+def koharu_vertical_cell(fmt: CharFontFormat, text: str, upright: bool) -> Tuple[float, int, bool]:
+    """Resolve a grapheme's advance, alternate glyph and direction together."""
+    char = text[0]
+    if char.isspace():
+        return fmt.space_width, 0, False
+    orientation = vertical_orientation(char)
+    transformed = orientation in ('Tr', 'Tu') or char in '!?！？…‥⋯'
+    alternate = fmt.vertical_glyph(char) if transformed else 0
+    if upright or char in '!?！？' or '\ufe0f' in text or '\u20e3' in text:
+        rotate = False
+    elif orientation == 'Tr' or char in '…‥⋯':
+        rotate = not alternate
+    else:
+        rotate = orientation == 'R'
+    glyph = fmt.koharu_glyph_metrics(char, alternate)
+    if glyph is None:
+        return (fmt.font_metrics.horizontalAdvance(text) if rotate else fmt.em_px), 0, rotate
+    advance = glyph.horizontal_advance if rotate else glyph.vertical_advance
+    return advance, alternate, rotate
+
+
 def _is_hangul(char: str) -> bool:
     """Identify Hangul bases, including decomposed and compatibility jamo.
 
@@ -146,6 +229,26 @@ def _is_hangul(char: str) -> bool:
         or 0xD7B0 <= code <= 0xD7FF
         or 0xFFA0 <= code <= 0xFFDC
     )
+
+
+def _koharu_centred_character(
+    text: str,
+    char_index: int,
+    char: str,
+    chinese: bool,
+) -> bool:
+    """Mirror Koharu ``arrange::centred`` for one UTF-16 glyph cluster."""
+    if not char:
+        return False
+    if chinese and char[0] in _KOHARU_CHINESE_STOPS:
+        return True
+    if char[0] == '.' and (
+        _utf16_char_at(text, char_index + 1) == '.'
+        or (char_index > 0
+            and _utf16_char_at(text, char_index - 1) == '.')
+    ):
+        return True
+    return char[0] in _KOHARU_CENTRED_VERTICAL
 
 
 @lru_cache(maxsize=512)
@@ -398,7 +501,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         True
         """
         cached = self._plain_column_cache.get(block.blockNumber())
-        if cached is None or self.render_delegate is not None or self.flow_profile is not None:
+        if cached is None or self.render_delegate is not None or self.has_flow:
             return False
         # Transient outline ranges can make Qt announce a whole-document edit
         # for one changed character. Validate actual block inputs and live lines
@@ -544,7 +647,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         return max(0.0, self.x_offset_lst[0] - self.layout_left)
 
     def _alignment_column_shift(self) -> float:
-        if self.flow_profile is not None:
+        if self.has_flow:
             return 0.0
         slack = max(0.0, self.available_width - self._column_content_width())
         if self.fontformat.alignment == TextAlignment.Left:
@@ -557,7 +660,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
     def apply_alignment(self) -> bool:
         """Translate settled columns without reshaping or resizing the box."""
-        if self.flow_profile is not None:
+        if self.has_flow:
             return False
         x_shift = self._alignment_column_shift()
         if abs(x_shift) <= 1e-9:
@@ -627,7 +730,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 record = self._line_record(block, line_number)
                 spacing_unit = record.get(
                     'text_combine_height',
-                    char_format.tbr.height(),
+                    (char_format.em_px if self.koharu_plan is not None
+                     else char_format.tbr.height()),
                 )
                 final_line_delta = 0.0
                 final_positive_spacing = max(
@@ -674,7 +778,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         context = (
             doc.blockCount(), QFont(doc.defaultFont()),
             self.available_height, self._effect_padding,
-            self.line_spacing, self.linespacing_type, self.letter_spacing,
+            self.line_spacing, self.linespacing_type,
+            self.layout_letter_spacing(),
             self.fontformat.standard_vertical_roman_alignment,
             pcfg.compact_vertical_punctuation_spacing,
             option.alignment(), option.textDirection(), option.flags(),
@@ -706,12 +811,12 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
         enlarged = False
         x_shift = 0
-        if self.layout_left < doc_margin and self.flow_profile is None:
+        if self.layout_left < doc_margin and not self.has_flow and self.allow_frame_growth:
             x_shift = doc_margin - self.layout_left
             self.max_width += x_shift
             self.available_width = self.max_width - 2*doc_margin
             enlarged = True
-        if self.min_height - doc_margin > self.available_height and self.flow_profile is None:
+        if self.min_height - doc_margin > self.available_height and not self.has_flow and self.allow_frame_growth:
             self.available_height = self.min_height - doc_margin
             self.max_height = self.available_height + doc_margin * 2
             enlarged = True
@@ -724,7 +829,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._refresh_base_ink_bounds()
         self._refresh_annotation_ink_bounds()
         # A contour layout cannot seed the rectangular resize shortcut after disabling it.
-        self._resize_layout_max_width = self.max_width if self.flow_profile is None else None
+        self._resize_layout_max_width = self.max_width if not self.has_flow else None
         self._resize_layout_available_height = self.available_height
         self._resize_layout_padding = self._effect_padding
         self.documentSizeChanged.emit(QSizeF(self.max_width, self.max_height))
@@ -736,8 +841,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         True
         """
         alignment = self.fontformat.vertical_alignment
+        # Koharu slots already bake inline alignment into each column's top.
+        if self.koharu_plan is not None:
+            return
         # Overset columns remain editable and must follow the selected alignment.
-        if self.flow_profile is None and alignment == VerticalAlignment.Top:
+        if not self.has_flow and alignment == VerticalAlignment.Top:
             return
         columns: dict[float, list[tuple[QTextBlock, int]]] = {}
         bounds: dict[float, QRectF] = {}
@@ -756,7 +864,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         bounds[x] = bounds.get(x, QRectF()).united(ink)
             block = block.next()
         fraction = int(alignment) / 2
-        if self.flow_profile is None:
+        if not self.has_flow:
             anchor = self._effect_padding + self.available_height * fraction
         else:
             # Iterate in document order so empty columns still consume their band.
@@ -764,7 +872,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         for x, entries in columns.items():
             ink = bounds.get(x)
             if ink is None:
-                if self.flow_profile is None:
+                if not self.has_flow:
                     continue
                 block, number = entries[0]
                 shift = anchor - block.layout().lineAt(number).y()
@@ -788,7 +896,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def reLayoutForResize(self):
         """Translate a width-only resize; height changes still reflow columns."""
         if (
-            self.flow_profile is not None
+            self.has_flow
             or self._resize_layout_max_width is None
             or self.available_height
             != self._resize_layout_available_height
@@ -823,6 +931,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         doc = self.document()
         block = doc.firstBlock()
         custom_rendering = self.render_delegate is not None
+        koharu_metrics = self.koharu_plan is not None
+        if koharu_metrics:
+            chinese = is_chinese_script_text(doc.toPlainText())
+        else:
+            chinese = False
 
         while block.isValid():
             blk_no = block.blockNumber()
@@ -878,7 +991,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     else blk_text[char_idx]
                 )
                 cfmt = self.get_char_fontfmt(blk_no, char_idx)
-
+                cell_height = cfmt.tbr.height()
                 record = char_records.get(char_idx, {})
                 # IME preedit can leave punctuation metrics without a settled column width.
                 line_width = record.get('line_width', -1)
@@ -895,6 +1008,82 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 space_shift = 0
                 if num_lspaces > 0:
                     space_shift = num_lspaces * cfmt.space_width
+                if koharu_metrics:
+                    font_metrics = cfmt.koharu_metrics()
+                    glyph_metrics = cfmt.koharu_glyph_metrics(char, record.get('vertical_glyph', 0))
+                    slot_width = float(record.get('koharu_slot_width', 0.0))
+                    if (
+                        font_metrics is not None
+                        and glyph_metrics is not None
+                        and slot_width > 0.0
+                    ):
+                        column_centre = line.x() + slot_width * 0.5
+                        pen = line.y() + space_shift
+                        ascent = font_metrics.ascent
+                        descent = font_metrics.descent
+                        centre = (ascent - descent) * 0.5
+                        ink = glyph_metrics.ink
+                        centred = _koharu_centred_character(
+                            blk_text, char_idx, char, chinese,
+                        )
+                        middle = chinese and bool(
+                            char and char[0] in _KOHARU_CHINESE_STOPS
+                        )
+                        if record.get('sideways'):
+                            bracket = bool(
+                                char and char[0] in _KOHARU_LATIN_BRACKETS
+                            )
+                            if ink is not None and (centred or bracket):
+                                target_x = (
+                                    column_centre
+                                    - (ink[2] + ink[3]) * 0.5
+                                )
+                            else:
+                                target_x = (
+                                    column_centre - font_metrics.em_centre
+                                )
+                            target_y = pen
+                            # The orientation transform rotates around the
+                            # QTextLine anchor. Solve its inverse so the glyph
+                            # baseline origin lands on Koharu's (x, pen).
+                            xy_offsets[0] = target_y - line.y()
+                            xy_offsets[1] = (
+                                line.x() - target_x - line.ascent()
+                            )
+                        else:
+                            if ink is not None and centred:
+                                ink_centre_x = (ink[0] + ink[1]) * 0.5
+                                ink_centre_up = (ink[2] + ink[3]) * 0.5
+                                target_x = (
+                                    column_centre
+                                    - ink_centre_x
+                                    - ink_centre_up * font_metrics.lean
+                                )
+                                target_y = (
+                                    pen
+                                    + glyph_metrics.vertical_advance * 0.5
+                                    + ink_centre_up
+                                    if middle
+                                    else pen + glyph_metrics.vertical_origin
+                                )
+                            else:
+                                # vmtx/VORG supply the vertical origin; a
+                                # font without vertical metrics falls back to
+                                # the horizontal advance midpoint at hhea
+                                # ascent. HarfBuzz's offsets negate both axes.
+                                target_x = (
+                                    column_centre
+                                    - glyph_metrics.horizontal_advance * 0.5
+                                    - centre * font_metrics.lean
+                                )
+                                target_y = (
+                                    pen + glyph_metrics.vertical_origin
+                                )
+                            xy_offsets[0] = target_x - line.x()
+                            xy_offsets[1] = (
+                                target_y - line.y() - line.ascent()
+                            )
+                        continue
                 # Whitespace owns vertical cells, never horizontal ink
                 # centering, even if its raw font exposes a glyph outline.
                 ink_start = line.textStart() + num_lspaces
@@ -951,6 +1140,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 else:
                     standard_roman = (
                         self.fontformat.standard_vertical_roman_alignment
+                        and not koharu_metrics
                         and _is_non_fullwidth_roman(char)
                     )
                     if standard_roman:
@@ -967,7 +1157,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                                 (
                                     compact_advance
                                     if compact_advance is not None
-                                    else cfmt.tbr.height()
+                                    else cell_height
                                 )
                                 - tight_rect.height()
                             ) / 2
@@ -987,7 +1177,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                                     (
                                         compact_advance
                                         if compact_advance is not None
-                                        else cfmt.tbr.height()
+                                        else cell_height
                                     )
                                     - act_rect.height()
                                 ) / 2
@@ -1159,7 +1349,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 char = self._line_record(block, line_number).get(
                     'orientation_char', char
                 )
-                if len(graphemes) > 1 and self.needs_vertical_rotation(char):
+                if (len(graphemes) > 1 and self.koharu_plan is None
+                        and self.needs_vertical_rotation(char)):
                     char_format = self.get_char_fontfmt(
                         block.blockNumber(), content_start
                     )
@@ -1309,6 +1500,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         if cell_width is None or cell_height is None:
             return None
         line = block.layout().lineAt(line_number)
+        if 'koharu_slot_width' in record:
+            left = line.x() + (record['koharu_slot_width'] - cell_width) * .5
+            return QRectF(left, line.y(), cell_width, cell_height)
         base_width = record.get('base_width', cell_width)
         left_margin = record.get('left_margin', 0.0)
         line_width = record.get('line_width', base_width)
@@ -1355,7 +1549,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 if placement is None:
                     continue
                 line, offset, orientation = placement
-                if self.flow_profile is None and orientation.isIdentity() and not _is_hangul(
+                if not self.has_flow and orientation.isIdentity() and not _is_hangul(
                     _utf16_slice(
                         block_text, line.textStart(), line.textLength()
                     ).lstrip()
@@ -1739,12 +1933,16 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         if char_offset < 0:
             return line, QPointF(), QTransform()
         char = _utf16_char_at(block_text, char_offset)
-        char = self._line_record(block, line_number).get(
-            'orientation_char', char
-        )
+        record = self._line_record(block, line_number)
+        char = record.get('orientation_char', char)
         x_offset, y_offset = self._draw_offset[block_number][line_number]
         orientation = QTransform()
-        if self.needs_vertical_rotation(char):
+        if 'sideways' in record:
+            line = _KoharuLine(line, record['vertical_glyph'], record['em_px'])
+            rotate = record['sideways']
+        else:
+            rotate = self.needs_vertical_rotation(char)
+        if rotate:
             line_x, line_y = line.x(), line.y()
             orientation = QTransform(
                 0,
@@ -2048,6 +2246,18 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         (self.layout_generation, blk_no, ii),
                         background_overlays=selection_backgrounds,
                     )
+                elif placement is not None and self.koharu_plan is not None:
+                    placed_line, offset, orientation = placement
+                    draw_slanted_line(
+                        painter,
+                        block,
+                        placed_line,
+                        offset,
+                        orientation,
+                        0.0,
+                        line_context,
+                        self._report_render_failure,
+                    )
                 elif placement is not None and not placement[2].isIdentity():
                     _placed_line, offset, orientation = placement
                     inverse, _invertible = orientation.inverted()
@@ -2202,7 +2412,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             for range_start, range_end, source_format in source_ranges:
                 char_format = QTextCharFormat()
                 if abs(letter_spacing_value(
-                    source_format, self.letter_spacing
+                    source_format, self.layout_letter_spacing()
                 ) - 1.0) > 1e-9:
                     char_format.setFontLetterSpacingType(
                         QFont.SpacingType.PercentageSpacing
@@ -2288,24 +2498,31 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
     def layoutBlock(self, block: QTextBlock) -> None:
         doc = self.document()
-        compact_punctuation = pcfg.compact_vertical_punctuation_spacing
+        koharu_metrics = self.koharu_plan is not None
+        compact_punctuation = (
+            pcfg.compact_vertical_punctuation_spacing and not koharu_metrics
+        )
 
         blk_text = block.text()
         if self._reuse_plain_column(block, blk_text):
             return
         self._plain_column_cache.pop(block.blockNumber(), None)
         block.clearLayout()
+        self._prepare_koharu_letter_spacing_formats(block)
         clear_horizontal_ruby_layout(block)
         doc_margin = self._effect_padding
         line_y_offset = doc_margin
-        if self.flow_profile is not None:
+        if self.has_flow:
             line_y_offset += self.flow_rect(self.flow_line).top()
         blk_char_yoffset = []
         blk_line_spaces = []
 
         block_no = block.blockNumber()
         custom_rendering = self.render_delegate is not None
-        text_combine_ranges = text_combine_upright_ranges(block)
+        if koharu_metrics:
+            text_combine_ranges, upright = koharu_vertical_groups(block)
+        else:
+            text_combine_ranges = text_combine_upright_ranges(block)
         self.text_combine_ranges.append(text_combine_ranges)
         text_combine_formats = self._prepare_tate_chu_yoko_layout_formats(
             block, blk_text, text_combine_ranges
@@ -2313,7 +2530,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         ruby_metrics = vertical_ruby_metrics(
             block,
             self.needs_vertical_rotation,
-            self.letter_spacing,
+            self.layout_letter_spacing(),
         )
         self._ruby_metrics.append(ruby_metrics)
         inline_unit_boundaries = None
@@ -2345,7 +2562,14 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         if blk_text_len != 0:
             block_width = self.block_ideal_width[block_no]
         else:
-            block_width = CharFontFormat(block.charFormat()).tbr.width()
+            empty_format = block.charFormat()
+            if self.koharu_active:
+                empty_format = normalized_koharu_char_format(
+                    empty_format, vertical=True
+                )
+            block_width = CharFontFormat(
+                empty_format, self.layout_letter_spacing()
+            ).tbr.width()
         block_line_spacing, block_line_spacing_type = (
             self.block_line_spacing(block)
         )
@@ -2407,7 +2631,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     line.setNumColumns(columns)
             else:
                 line.setNumColumns(1)
-                punctuation_run = _inseparable_punctuation_run(
+                punctuation_run = None if koharu_metrics else _inseparable_punctuation_run(
                     blk_text, char_idx
                 )
                 if punctuation_run is not None:
@@ -2449,7 +2673,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         inseparable_run_range = (run_start, run_end)
 
             available_height = self.available_height + doc_margin
-            if self.flow_profile is not None:
+            if self.has_flow:
                 available_height = doc_margin + self.flow_rect(self.flow_line).bottom()
             text_len = line.textLength()
             end_char = char_idx + text_len >= blk_text_len
@@ -2535,7 +2759,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 self.min_height = max(
                     self.min_height, doc_margin + ruby_flow_extent
                 )
-            if self.flow_profile is None:
+            if not self.has_flow:
                 available_height = max(available_height, doc_margin + ruby_flow_extent)
             force_ruby_wrap = (
                 ruby_metric is not None
@@ -2567,11 +2791,12 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     space_shift = num_lspaces * cfmt.space_width
                 line_char_ids.append(char_idx)
                 space_w = cfmt.space_width
+                spacing_unit = cfmt.em_px if koharu_metrics else cfmt.tbr.height()
                 spacing_advance = (
-                    cfmt.tbr.height() * (cfmt.letter_spacing - 1)
+                    spacing_unit * (cfmt.letter_spacing - 1)
                 )
 
-                tbr_h = cfmt.tbr.height() + spacing_advance
+                tbr_h = spacing_unit + spacing_advance
                 source_char = (
                     _utf16_char_at(blk_text, char_idx)
                     if utf16_indexing
@@ -2589,7 +2814,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         'orientation_char'
                     ] = char
                 is_first_lbracket = (
-                    not compact_punctuation
+                    not compact_punctuation and not koharu_metrics
                     and char_idx - num_lspaces == 0
                     and char in PUNSET_BRACKETL
                     and self.needs_vertical_rotation(char)
@@ -2610,13 +2835,15 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     right_margin, left_margin = emphasis_margins(
                         block, line, vertical=True
                     )
-                    text_combine_width = cfmt.tbr.width()
-                    if self.fontformat.standard_vertical_roman_alignment:
+                    text_combine_width = cfmt.em_px if koharu_metrics else cfmt.tbr.width()
+                    if not koharu_metrics and self.fontformat.standard_vertical_roman_alignment:
                         text_combine_width = max(
                             text_combine_width,
                             tate_chu_yoko_natural_bounds(shaped_line).width(),
                         )
-                    text_combine_height = cfmt.tbr.height()
+                    text_combine_height = (
+                        cfmt.em_px if koharu_metrics else cfmt.tbr.height()
+                    )
                     spacing_advance = 0.0
                     tbr_h = text_combine_height
                     text_combine_line_metrics = (
@@ -2628,6 +2855,13 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         'text_combine_height': text_combine_height,
                         'text_combine_width': text_combine_width,
                     }
+                elif koharu_metrics:
+                    tbr_h, glyph, sideways = koharu_vertical_cell(
+                        cfmt, text.strip() or char, char_idx in upright,
+                    )
+                    char_records.setdefault(char_idx, {}).update(
+                        vertical_glyph=glyph, sideways=sideways, em_px=cfmt.em_px,
+                    )
                 elif self.needs_vertical_rotation(char):
                     tbr, br = cfmt.punc_rect(char)
                     single_char_h = tbr.width()
@@ -2702,9 +2936,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             out_of_vspace = (
                 force_ruby_wrap or planned_break
                 or (
-                    not group_ruby
+                    not group_ruby and not koharu_metrics
                     and char_bottom + ruby_space_gap + ruby_trailing
-                    - max(spacing_advance, 0) > available_height
+                    - max(spacing_advance, 0)
+                    > available_height
                 )
             )
             cfmt = self.get_char_fontfmt(block_no, char_idx)
@@ -2733,7 +2968,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     self.min_height = doc_margin + tbr_h
 
                 line_y_offset = doc_margin
-                if self.flow_profile is not None:
+                if self.has_flow:
                     line_y_offset += self.flow_rect(self.flow_line + 1).top()
                 line_position_y = line_y_offset + ruby_leading
                 if ruby_metric is not None and num_lspaces:
@@ -2760,7 +2995,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
             ypos_list.append(line_position_y)
             line_not_set.append(line)
-            if self.flow_profile is not None and out_of_vspace and len(line_not_set) == 1:
+            if self.has_flow and out_of_vspace and len(line_not_set) == 1:
                 self.flow_overflow = True  # A planned column must hold at least one unit.
             if out_of_vspace or end_char:
                 if is_first_line:
@@ -2800,13 +3035,20 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 if len(line_char_ids) == 0:
                     line_char_ids = [char_idx]
                 end_char_id = line_char_ids[-1]
+                flow_slot = (
+                    self.flow_rect(self.flow_line)
+                    if self.has_flow else None
+                )
                 for cidx in line_char_ids:
-                    char_records.setdefault(cidx, {}).update({
+                    metrics_record = {
                         'line_width': idea_line_width,
                         'base_width': idea_base_width,
                         'right_margin': idea_right_margin,
                         'left_margin': idea_left_margin,
-                    })
+                    }
+                    if flow_slot is not None and self.koharu_plan is not None:
+                        metrics_record['koharu_slot_width'] = flow_slot.width()
+                    char_records.setdefault(cidx, {}).update(metrics_record)
                 line_char_ids = []
 
                 column_advance = self.calculate_line_spacing(
@@ -2815,10 +3057,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     block_line_spacing_type,
                 )
                 x_offset -= column_advance
-                if self.flow_profile is not None:
-                    slot = self.flow_rect(self.flow_line)
+                if self.has_flow:
+                    slot = flow_slot
                     x_offset = doc_margin + slot.left()
-                    if idea_line_width > slot.width() + .1:
+                    if not koharu_metrics and idea_line_width > slot.width() + .1:
                         self.flow_overflow = True
                     self.flow_line += 1
                     self.flow_actual_ends.append(block.position() + end_line.textStart()
@@ -2842,10 +3084,15 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                                 block_line_spacing,
                                 block_line_spacing_type,
                             )
-                        if self.flow_profile is not None:
-                            x_offset = doc_margin + self.flow_rect(self.flow_line).left()
+                        if self.has_flow:
+                            end_slot = self.flow_rect(self.flow_line)
+                            x_offset = doc_margin + end_slot.left()
                             self.flow_line += 1
                             self.flow_actual_ends.append(block.position() + end_line.textStart() + end_line.textLength())
+                            if self.koharu_plan is not None:
+                                char_records.setdefault(end_char_id, {})[
+                                    'koharu_slot_width'
+                                ] = end_slot.width()
                         end_line.setPosition(QPointF(x_offset, end_ypos))
                         char_records.setdefault(end_char_id, {}).update({
                             'line_width': end_width,
@@ -2898,7 +3145,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self.line_spaces_lst.append(blk_line_spaces)
         self.per_char_records.append(char_records)
         if (
-            not custom_rendering and self.flow_profile is None and 0 < blk_text_len <= 128
+            not custom_rendering and not self.has_flow and 0 < blk_text_len <= 128
             and '\ufffc' not in blk_text
             and not column_overflow and not text_combine_ranges
             and not ruby_metrics and not tl.preeditAreaText()

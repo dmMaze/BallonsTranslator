@@ -90,6 +90,26 @@ class KoharuTests(unittest.TestCase):
             self.assertEqual(restored.lines, block.lines)
             self.assertEqual(restored.xyxy, block.xyxy)
 
+    def test_source_font_size_uses_the_winning_mask_axis(self) -> None:
+        mask = np.zeros((90, 60), bool)
+        mask[10:14, 10:50] = mask[40:44, 10:50] = mask[70:74, 10:50] = True
+        for image, vertical in ((mask, False), (mask.T, True)):
+            box = np.array([0, 0, image.shape[1], image.shape[0]])
+            self.assertEqual(detector_koharu._mask_typography(image, box), (0., vertical, 4.))
+            self.assertIsNone(detector_koharu._mask_typography(np.zeros_like(image), box)[2])
+
+    def test_free_text_keeps_the_inner_panel_without_erasing_it(self) -> None:
+        self.output['pred_logits'][0, 2, 2] = -20
+        self.output['pred_logits'][0, 2, 3] = 5.
+        self.output['pred_boxes'][0, 2] = torch.tensor([.5, .5, 1., 1.])
+        self.output['pred_boxes'][0, 3] = torch.tensor([.25, .5, .5, .75])
+        mask, blocks = self.detector.detect(self.img)
+        self.assertEqual(len(blocks), 2)
+        np.testing.assert_array_equal(mask, expected_cleanup(self.expected_mask(0) | self.expected_mask(1)))
+        panels = {block.label: block.koharu_panel_rect for block in blocks}
+        self.assertEqual(panels['text'], [0, 5, 40, 30])
+        self.assertEqual(panels['onomatopoeia'], [0, 0, 80, 40])
+
     def test_bubble_association_chooses_smallest_containing_mask(self) -> None:
         self.detector.num_select = 4
         masks = np.zeros((4, 80, 120), np.uint8)
@@ -486,7 +506,7 @@ class KoharuTests(unittest.TestCase):
         _, blocks = self.detector.detect(image)
         self.assertEqual({block.label: block.src_is_vertical for block in blocks},
                          {'text': False, 'onomatopoeia': True})
-        self.assertIsNone(next(b for b in blocks if b.label == 'onomatopoeia')._source_font_size)
+        self.assertTrue(all(block._source_font_size > 0 for block in blocks))
 
     def test_ambiguous_or_empty_masks_fall_back_to_box_shape(self) -> None:
         mask = np.zeros((80, 80), bool)

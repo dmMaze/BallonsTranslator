@@ -18,7 +18,7 @@ from ballontranslator.utils.bubble_shape import partition_bubble, trace_bubble
 if TYPE_CHECKING:
     import torch
 
-_TEXT, _SFX, _BUBBLE = 0, 1, 2
+_TEXT, _SFX, _BUBBLE, _PANEL = 0, 1, 2, 3
 _NMS_IOU = 0.5
 _NESTED_COVERAGE = 0.8
 
@@ -34,9 +34,10 @@ def _suppress_duplicates(
     """
     # Koharu's one_label_per_query prefers text even over a higher-scoring
     # class. Keep the text score's position for the subsequent greedy NMS.
+    # A panel supplies bounds only and must never displace a mask.
     chosen = {}
     for index, (query, label) in enumerate(zip(queries, labels)):
-        if label == _TEXT or query not in chosen:
+        if label == _TEXT or query not in chosen or labels[chosen[query]] == _PANEL:
             chosen[query] = index
     keep = np.zeros(len(labels), dtype=bool)
     keep[list(chosen.values())] = True
@@ -48,11 +49,11 @@ def _suppress_duplicates(
     visible = ((np.minimum(right, width) > np.maximum(left, 0))
                & (np.minimum(bottom, height) > np.maximum(top, 0)))
     keep &= visible | (labels == _BUBBLE)
-    if not np.any(keep & (labels != _BUBBLE)):
+    if not np.any(keep & (labels < _BUBBLE)):
         return np.empty(0, dtype=np.intp)
 
     area = np.maximum(0, right - left) * np.maximum(0, bottom - top)
-    for label in (_TEXT, _SFX, _BUBBLE):
+    for label in (_TEXT, _SFX, _BUBBLE, _PANEL):
         ranked = np.flatnonzero(keep & visible & (labels == label))
         while len(ranked) > 1:
             best, rest = ranked[0], ranked[1:]
@@ -62,7 +63,7 @@ def _suppress_duplicates(
             duplicate = intersection >= _NMS_IOU * (area[best] + area[rest] - intersection)
             # Nested bubbles are valid. Use Koharu's text rule for SFX too,
             # in place of its separate glyph-mask merging pass.
-            if label != _BUBBLE:
+            if label in (_TEXT, _SFX):
                 duplicate |= intersection >= _NESTED_COVERAGE * np.minimum(area[best], area[rest])
             duplicate &= intersection > 0
             keep[rest[duplicate]] = False
@@ -94,9 +95,7 @@ def _source_breadth(profile: np.ndarray) -> Optional[float]:
     return float(middle) if middle > 1 else None
 
 
-def _mask_typography(
-    mask: np.ndarray, box: np.ndarray, *, measure_size: bool = True,
-) -> Tuple[float, bool, Optional[float]]:
+def _mask_typography(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool, Optional[float]]:
     """Infer rotation, writing direction and ink size from the same projections.
 
     >>> mask = np.zeros((90, 60), bool)
@@ -140,13 +139,11 @@ def _mask_typography(
     close = abs(scores[0] - scores[1]) <= max(scores) * 0.02
     vertical = fallback_vertical if close else scores[1] > scores[0]
     angle, axis_x, axis_y = axes[int(vertical)]
-    size = None
-    if measure_size:
-        # Bin from the first ink pixel before snapping small tilts for OCR.
-        # The interpolated angle histogram spreads each edge over two bins.
-        across = x * axis_x + y * axis_y
-        across -= across.min()
-        size = _source_breadth(np.bincount(across.astype(np.intp)))
+    # Bin from the first ink pixel before snapping small tilts for OCR.
+    # Sound effects need their own source size for the page placement pass.
+    across = x * axis_x + y * axis_y
+    across -= across.min()
+    size = _source_breadth(np.bincount(across.astype(np.intp)))
     return (0.0 if abs(angle) < 3 else angle), vertical, size
 
 
@@ -386,7 +383,7 @@ class KoharuDetector(TextDetectorBase):
         thresholds = scores.new_tensor([
             self.get_param_value('text threshold') if enabled['text'] else float('inf'),
             self.get_param_value('onomatopoeia threshold') if enabled['onomatopoeia'] else float('inf'),
-            .5, float('inf'), float('inf'),
+            .5, .4, float('inf'),
         ])
         pairs = torch.stack((queries, labels), dim=1)[scores > thresholds[labels]]
         if not len(pairs):
@@ -399,7 +396,7 @@ class KoharuDetector(TextDetectorBase):
         queries, labels = pairs.cpu().numpy().T
         invalid = ~np.isfinite(boxes).all(axis=1)
         if invalid.any():
-            if np.any(labels[invalid] != _BUBBLE):
+            if np.any(labels[invalid] < _BUBBLE):
                 raise ValueError('Koharu returned non-finite box coordinates')
             # Bubble association uses only the mask. Exclude an unusable
             # bubble box from NMS without losing its layout constraint.
@@ -407,6 +404,15 @@ class KoharuDetector(TextDetectorBase):
         kept = _suppress_duplicates(queries, labels, boxes, image_shape)
         if not len(kept):
             return mask, []
+        # Placement needs only the panel bounds. Exclude their masks from
+        # the device transfer and the cleanup mask.
+        panels = boxes[kept[labels[kept] == _PANEL]]
+        if len(panels):
+            panels[:, [0, 2]] = panels[:, [0, 2]].clip(0, width)
+            panels[:, [1, 3]] = panels[:, [1, 3]].clip(0, height)
+            panel_areas = np.prod(panels[:, 2:] - panels[:, :2], axis=1)
+            panels = panels[panel_areas.argsort()]
+            kept = kept[labels[kept] != _PANEL]
         labels, boxes = labels[kept], boxes[kept]
         # Transfer native masks once; projecting one at a time avoids an N-by-page allocation.
         pred_masks = output['pred_masks'][0]
@@ -427,12 +433,21 @@ class KoharuDetector(TextDetectorBase):
             projected = F.interpolate(instance[None, None], image_shape, mode='bilinear', align_corners=False)
             foreground = projected[0, 0].numpy() > 0
             mask[foreground] = 255
-            angle, vertical, source_size = _mask_typography(foreground, box, measure_size=label == _TEXT)
+            angle, vertical, source_size = _mask_typography(foreground, box)
             block = TextBlock(
                 xyxy=[x1, y1, x2, y2], src_is_vertical=vertical,
                 _source_font_size=source_size,
                 label=('text', 'onomatopoeia')[label],
             )
+            if len(panels):
+                # Pick the most covering panel, preferring the inner panel on
+                # ties. Only substantial overlap can constrain a free box.
+                spans = np.minimum(panels[:, 2:], box[2:]) - np.maximum(panels[:, :2], box[:2])
+                overlap = np.prod(spans.clip(min=0), axis=1)
+                best = overlap.argmax()
+                if overlap[best] >= .25 * np.prod(box[2:] - box[:2]):
+                    left, top, right, bottom = panels[best].tolist()
+                    block.koharu_panel_rect = [left, top, right - left, bottom - top]
             block.set_lines_by_xywh([x1, y1, x2 - x1, y2 - y1], angle=-angle)
             block.vertical = vertical
             examine_textblk(block, width, height)

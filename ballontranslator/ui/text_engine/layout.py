@@ -1,6 +1,8 @@
 from bisect import bisect_right
 from functools import cached_property, lru_cache
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
+import math
+import struct
+from typing import Callable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from qtpy.QtCore import QPointF, QRectF, Signal, QSizeF
 from qtpy.QtGui import (
@@ -15,15 +17,39 @@ from qtpy.QtGui import (
     QTextDocument,
     QTextFormat,
     QTextFrame,
+    QTextLayout,
 )
 
 from ballontranslator.utils.fontformat import FontFormat, LineSpacingType, TextAlignment, pt2px, px2pt
 from ballontranslator.utils.bubble_shape import BubbleShape
 from .font_family import qfont_with_family
-from .annotations import AnnotationProperty, emphasis_values, letter_spacing_value, line_spacing_values
+from .annotations import (
+    AnnotationProperty,
+    FONT_FEATURES_AVAILABLE,
+    emphasis_values,
+    letter_spacing_value,
+    line_spacing_values,
+    sync_native_ligature_shaping,
+)
 
 if TYPE_CHECKING:
+    from ballontranslator.utils.textblock import TextBlock
     from .bubble_layout import BubbleProfile
+
+
+KOHARU_LETTER_SPACING_FORMAT_PROPERTY = 0x100000 + 1244
+
+
+def normalized_koharu_char_format(
+    char_format: QTextCharFormat,
+    *,
+    vertical: bool,
+) -> QTextCharFormat:
+    """Return a derived format with identity tracking for Koharu metrics."""
+    normalized = QTextCharFormat(char_format)
+    normalized.setProperty(AnnotationProperty.LETTER_SPACING, 1.0)
+    sync_native_ligature_shaping(normalized, vertical=vertical)
+    return normalized
 
 
 def selection_segments_excluding(
@@ -153,10 +179,249 @@ def get_char_width(char: str, ffamily: str, size: float, weight: int, italic: bo
     return fm.horizontalAdvance(char)
 
 
+# HarfRust falls back to Unicode presentation forms in faces without vert.
+_VERTICAL_FORMS = dict(zip(
+    '–—‥…、。〈〉《》「」『』【】〔〕〖〗﹏！（），：；？［］＿｛｝',
+    '︲︱︰︙︑︒︿﹀︽︾﹁﹂﹃﹄︻︼︹︺︗︘︴︕︵︶︐︓︔︖﹇﹈︳︷︸',
+))
+
+
+class KoharuFontMetrics(NamedTuple):
+    """Unhinted vertical-unit metrics used by Koharu's arrange pass."""
+
+    ascent: float
+    descent: float
+    em_centre: float
+    lean: float
+
+
+class KoharuGlyphMetrics(NamedTuple):
+    """Metric and outline points for one glyph at the laid-out pixel size."""
+
+    horizontal_advance: float
+    vertical_advance: float
+    vertical_origin: float
+    ink: Optional[Tuple[float, float, float, float]]
+
+
+@lru_cache(maxsize=128)
+def _koharu_font_tables(
+    ffamily: str, weight: int, italic: bool,
+) -> Optional[tuple[
+    bool, QRawFont, float, bytes, bytes, bytes, bytes, bytes, bytes,
+]]:
+    raw_font = QRawFont.fromFont(_metrics_font(ffamily, 16.0, weight, italic))
+    if not raw_font.isValid():
+        return None
+    # Layout sizes may collapse to an integer pixel value inside QRawFont.
+    # Measure outlines once at a large size and scale them by the exact
+    # requested pixel size, matching Koharu's unhinted HarfRust metrics.
+    vector_font = _metrics_font(ffamily, px2pt(1024.0), weight, italic)
+    vector_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    vector_raw = QRawFont.fromFont(vector_font)
+    if not vector_raw.isValid():
+        return None
+    try:
+        hhea = bytes(raw_font.fontTable(b'hhea'))
+        os2 = bytes(raw_font.fontTable(b'OS/2'))
+        hmtx = bytes(raw_font.fontTable(b'hmtx'))
+        vhea = bytes(raw_font.fontTable(b'vhea'))
+        vmtx = bytes(raw_font.fontTable(b'vmtx'))
+        vorg = bytes(raw_font.fontTable(b'VORG'))
+        has_vert = FONT_FEATURES_AVAILABLE and b'vert' in bytes(raw_font.fontTable(b'GSUB'))
+    except (AttributeError, TypeError):
+        return None
+    units_per_em = float(raw_font.unitsPerEm())
+    if len(hhea) < 36 or len(hmtx) < 4 or units_per_em <= 0.0:
+        return None
+    return (
+        has_vert, vector_raw, units_per_em, hhea, os2, hmtx, vhea, vmtx, vorg,
+    )
+
+
+@lru_cache(maxsize=256)
+def get_koharu_font_metrics(
+    ffamily: str, size: float, weight: int, italic: bool,
+) -> Optional[KoharuFontMetrics]:
+    """Return hhea/OS2 metrics in layout pixels, matching skrifa metadata."""
+    tables = _koharu_font_tables(ffamily, weight, italic)
+    if tables is None:
+        return None
+    _has_vert, _vector_raw, units_per_em, hhea, os2, _hmtx, _vhea, _vmtx, _vorg = tables
+    ascent_units, descent_units = struct.unpack_from('>hh', hhea, 4)
+    em_centre_units = float(ascent_units + descent_units) * 0.5
+    if len(os2) >= 72:
+        typo_ascent, typo_descent = struct.unpack_from('>hh', os2, 68)
+        if typo_ascent != 0 or typo_descent != 0:
+            em_centre_units = float(typo_ascent + typo_descent) * 0.5
+    scale = float(pt2px(size)) / units_per_em
+    # fontique synthesises a 14-degree oblique when an upright face is asked
+    # for italic text. A real italic face already carries its own slant.
+    lean = math.tan(math.radians(14.0)) if italic else 0.0
+    return KoharuFontMetrics(
+        ascent=float(ascent_units) * scale,
+        descent=float(-descent_units) * scale,
+        em_centre=em_centre_units * scale,
+        lean=lean,
+    )
+
+
+def _vertical_metric(
+    vhea: bytes,
+    vmtx: bytes,
+    glyph_id: int,
+) -> Optional[tuple[float, float]]:
+    """Return one glyph's ``vmtx`` advance and top side bearing in units.
+
+    >>> _vertical_metric(b'', b'', 0) is None
+    True
+    """
+    if len(vhea) < 36 or len(vmtx) < 4:
+        return None
+    long_count = struct.unpack_from('>H', vhea, 34)[0]
+    if long_count <= 0 or len(vmtx) < long_count * 4:
+        return None
+    if glyph_id < long_count:
+        advance, bearing = struct.unpack_from('>Hh', vmtx, glyph_id * 4)
+        return float(advance), float(bearing)
+    last_advance = struct.unpack_from('>H', vmtx, (long_count - 1) * 4)[0]
+    short = long_count * 4 + (glyph_id - long_count) * 2
+    if short + 2 <= len(vmtx):
+        bearing = struct.unpack_from('>h', vmtx, short)[0]
+    else:
+        bearing = 0
+    return float(last_advance), float(bearing)
+
+
+def _vorg_origin(vorg: bytes, glyph_id: int) -> Optional[float]:
+    """Return an explicit CFF vertical origin from the ``VORG`` table."""
+    if len(vorg) < 8:
+        return None
+    default = float(struct.unpack_from('>h', vorg, 4)[0])
+    count = struct.unpack_from('>H', vorg, 6)[0]
+    if len(vorg) < 8 + count * 4:
+        return None
+    low = 0
+    high = count
+    while low < high:
+        middle = (low + high) // 2
+        index, origin = struct.unpack_from('>Hh', vorg, 8 + middle * 4)
+        if index < glyph_id:
+            low = middle + 1
+        elif index > glyph_id:
+            high = middle
+        else:
+            return float(origin)
+    return default
+
+
+@lru_cache(maxsize=1024)
+def _vertical_glyph(char: str, family: str, weight: int, italic: bool) -> int:
+    tables = _koharu_font_tables(family, weight, italic)
+    if tables is None:
+        return 0
+    raw = tables[1]
+    if not raw.supportsCharacter(ord(char)):
+        return 0
+    base = raw.glyphIndexesForString(char)[0]
+    full = {'!': '！', '?': '？'}.get(char, char)
+    if not raw.supportsCharacter(ord(full)):
+        full = char
+    glyph = raw.glyphIndexesForString(full)[0]
+    if tables[0]:
+        font = _metrics_font(family, 16., weight, italic)
+        font.setFeature(QFont.Tag.fromString('vert'), 1)
+        shaped = QTextLayout(full, font)
+        shaped.beginLayout()
+        line = shaped.createLine()
+        line.setNumColumns(1)
+        shaped.endLayout()
+        for run in line.glyphRuns():
+            if run.glyphIndexes():
+                glyph = run.glyphIndexes()[0]
+                break
+    elif full in _VERTICAL_FORMS:
+        alternate = raw.glyphIndexesForString(_VERTICAL_FORMS[full])[0]
+        if alternate:
+            glyph = alternate
+    if glyph and glyph != base and not raw.pathForGlyph(glyph).isEmpty():
+        return glyph
+    return 0
+
+
+@lru_cache(maxsize=4096)
+def get_koharu_glyph_metrics(
+    char: str, ffamily: str, size: float, weight: int, italic: bool, glyph_id: int = 0,
+) -> Optional[KoharuGlyphMetrics]:
+    """Return hmtx/vmtx advances and the control-point ink of one glyph."""
+    if not char:
+        return None
+    tables = _koharu_font_tables(ffamily, weight, italic)
+    if tables is None:
+        return None
+    _has_vert, vector_raw, units_per_em, hhea, _os2, hmtx, vhea, vmtx, vorg = tables
+    if not glyph_id:
+        glyphs = vector_raw.glyphIndexesForString(char[0])
+        if not glyphs or not glyphs[0]:
+            return None
+        glyph_id = int(glyphs[0])
+    horizontal_count = struct.unpack_from('>H', hhea, 34)[0]
+    metric_index = min(glyph_id, max(0, horizontal_count - 1))
+    if len(hmtx) < (metric_index + 1) * 4:
+        return None
+    horizontal_units = struct.unpack_from('>H', hmtx, metric_index * 4)[0]
+    ascent_units, descent_units = struct.unpack_from('>hh', hhea, 4)
+    pixel_size = float(pt2px(size))
+    scale = pixel_size / units_per_em
+    vector_size = float(vector_raw.pixelSize())
+    vector_scale = pixel_size / vector_size
+    vertical = _vertical_metric(vhea, vmtx, glyph_id)
+    if vertical is None:
+        vertical_units = float(ascent_units - descent_units)
+    else:
+        vertical_units, top_bearing = vertical
+    ink = None
+    y_max_units = None
+    try:
+        path = vector_raw.pathForGlyph(glyph_id)
+        if not path.isEmpty():
+            control = path.controlPointRect()
+            if control.width() > 0.0 or control.height() > 0.0:
+                # QPainterPath is y-down; Koharu's outline pen is y-up.
+                ink = (
+                    float(control.left()) * vector_scale,
+                    float(control.right()) * vector_scale,
+                    float(-control.bottom()) * vector_scale,
+                    float(-control.top()) * vector_scale,
+                )
+                y_max_units = (
+                    float(-control.top()) * units_per_em / vector_size
+                )
+    except (AttributeError, RuntimeError, TypeError):
+        ink = None
+    origin_units = _vorg_origin(vorg, glyph_id)
+    if origin_units is None:
+        origin_units = (
+            (y_max_units + (top_bearing if vertical is not None else 0.0))
+            if y_max_units is not None
+            else float(ascent_units)
+        )
+    return KoharuGlyphMetrics(
+        horizontal_advance=float(horizontal_units) * scale,
+        vertical_advance=float(vertical_units) * scale,
+        vertical_origin=float(origin_units) * scale,
+        ink=ink,
+    )
+
+
 def clear_font_metrics_cache() -> None:
     """Discard metrics that may have been measured using a fallback font."""
     get_char_width.cache_clear()
     get_punc_rect.cache_clear()
+    _vertical_glyph.cache_clear()
+    _koharu_font_tables.cache_clear()
+    get_koharu_font_metrics.cache_clear()
+    get_koharu_glyph_metrics.cache_clear()
 
 
 def _block_cursor_position(block: QTextBlock, cursor_position: int) -> int:
@@ -229,6 +494,26 @@ class CharFontFormat:
     def size(self) -> float:
         return font_point_size(self.font)
 
+    @property
+    def em_px(self) -> float:
+        """The face's em in layout pixels at the format's current point size."""
+        return float(pt2px(self.size))
+
+    def koharu_metrics(self) -> Optional[KoharuFontMetrics]:
+        """Return the unhinted metrics used by Koharu's vertical arrangement."""
+        return get_koharu_font_metrics(
+            self.family, self.size, self.weight, self.font.italic(),
+        )
+
+    def koharu_glyph_metrics(self, char: str, glyph_id: int = 0) -> Optional[KoharuGlyphMetrics]:
+        return get_koharu_glyph_metrics(
+            char, self.family, self.size, self.weight, self.font.italic(), glyph_id,
+        )
+
+    def vertical_glyph(self, char: str) -> int:
+        """A drawable vertical alternate in this face, or 0 for the base glyph."""
+        return _vertical_glyph(char, self.family, self.weight, self.font.italic())
+
 
 class DocumentFontSizes:
     """Original point sizes at Qt document positions, including blank paragraphs.
@@ -280,6 +565,12 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.available_width = 0
         self.available_height = 0
         self.flow_profile = None
+        self.flow_margin: Optional[float] = None
+        self.koharu_box = False
+        self.koharu_active = False
+        self.allow_frame_growth = True
+        self.koharu_plan = None
+        self.koharu_plan_override = None
         self.flow_slots: List[QRectF] = []
         self.flow_line = 0
         self.flow_overflow = False
@@ -349,6 +640,104 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         if observer is not None:
             observer(context)
 
+    def layout_letter_spacing(self) -> float:
+        """Return semantic tracking as seen by the active layout mode."""
+        return 1.0 if self.koharu_active else self.letter_spacing
+
+    @property
+    def has_flow(self) -> bool:
+        """Box placement uses slots without turning on the bubble editing tools."""
+        return self.flow_profile is not None or self.koharu_plan is not None
+
+    def koharu_margin(self) -> float:
+        from ballontranslator.utils.config import pcfg
+
+        if self.koharu_box:
+            return 0.
+        return self.flow_margin if self.flow_margin is not None else pcfg.bubble_margin_ratio
+
+    def set_block_flow(self, block: 'TextBlock', profile: Optional['BubbleProfile']) -> None:
+        """Bind the current room, including a transient contour while dragging."""
+        from .koharu_layout import koharu_box
+
+        self.flow_profile = profile
+        self.flow_margin = block.bubble_margin if profile is not None else None
+        self.koharu_box = koharu_box(block)
+
+    def copy_flow_from(self, source: 'SceneTextLayout') -> None:
+        """Effect clones use the live slots and the same tracking and margin rules."""
+        self.flow_profile = source.flow_profile
+        self.flow_margin = source.flow_margin
+        self.koharu_box = source.koharu_box
+        self.koharu_plan_override = source.koharu_plan
+        self._draw_offset = source._draw_offset
+        self.setMaxSize(source.max_width, source.max_height, False)
+
+    def uses_koharu(self) -> bool:
+        from .koharu_layout import koharu_eligible
+
+        return (self.flow_profile is not None or self.koharu_box) and koharu_eligible(self.document())
+
+    def _prepare_koharu_letter_spacing_formats(
+        self,
+        block: QTextBlock,
+    ) -> None:
+        """Neutralize native Qt tracking without editing document formats."""
+        layout = block.layout()
+        previous = layout.formats()
+        formats = [
+            entry for entry in previous
+            if not bool(entry.format.property(
+                KOHARU_LETTER_SPACING_FORMAT_PROPERTY
+            ))
+        ]
+        changed = len(formats) != len(previous)
+        if not self.koharu_active:
+            if changed:
+                layout.setFormats(formats)
+            return
+        block_number = block.blockNumber()
+        ends = self._block_fragment_ends[block_number]
+        source_formats = self.block_qcharfmt_lst[block_number]
+        vertical = bool(self.fontformat.vertical)
+        start = 0
+        for end, source in zip(ends, source_formats):
+            length = end - start
+            if length <= 0:
+                continue
+            neutral = QTextCharFormat()
+            neutral.setProperty(AnnotationProperty.LETTER_SPACING, 1.0)
+            if source.hasProperty(
+                AnnotationProperty.FONT_VARIANT_LIGATURES
+            ):
+                neutral.setProperty(
+                    AnnotationProperty.FONT_VARIANT_LIGATURES,
+                    source.property(
+                        AnnotationProperty.FONT_VARIANT_LIGATURES
+                    ),
+                )
+            if FONT_FEATURES_AVAILABLE:
+                features = source.fontFeatures()
+                if features:
+                    neutral.setFontFeatures(features)
+            sync_native_ligature_shaping(neutral, vertical=vertical)
+            # Clearing a property on an overlay exposes the authored value
+            # beneath it. Override it explicitly, including horizontal text.
+            neutral.setFontLetterSpacingType(QFont.SpacingType.PercentageSpacing)
+            neutral.setFontLetterSpacing(100.)
+            neutral.setProperty(
+                KOHARU_LETTER_SPACING_FORMAT_PROPERTY, True
+            )
+            entry = QTextLayout.FormatRange()
+            entry.start = start
+            entry.length = length
+            entry.format = neutral
+            formats.append(entry)
+            start = end
+            changed = True
+        if changed:
+            layout.setFormats(formats)
+
     def source_cursor_rect(self, cursor_position: int):
         """Return a layout-owned caret rectangle, or defer to Qt.
 
@@ -404,15 +793,28 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         True
         """
         from .bubble_layout import BubbleFlow, measure_flow_units
+        from .koharu_layout import koharu_flow_plan
 
         self.flow_overflow = False
         self.flow_breaks = None
         self.flow_ink = None
-        if self.flow_profile is None:
-            self.flow_slots = []
+        self.flow_vertical = vertical
+        self.koharu_plan = plan = koharu_flow_plan(self, vertical)
+        if plan is not None:
+            self.flow_slots = plan.slots
+            self.flow_axis = plan.axis
+            self.flow_breaks = plan.breaks
+            self.flow_line = 0
+            self.flow_actual_ends = []
+            self.flow_overflow = plan.overflowed
+            self.flow_step = plan.pitch or 1.0
             yield
             return
-        self.flow_vertical = vertical
+        if self.flow_profile is None:
+            self.flow_slots = []
+            self.flow_actual_ends = []
+            yield
+            return
         if not vertical:
             ink = QRectF()
             block = self.document().firstBlock()
@@ -615,6 +1017,8 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         # only in this rebuild, so font and layout changes cannot leave stale
         # measurements behind across generations.
         format_metrics = {}
+        self.koharu_active = self.uses_koharu()
+        vertical = bool(self.fontformat.vertical)
         while block.isValid():
             charfmt_lst, qcharfmt_lst, ideal_width, char_idx = [], [], -1, 0
             ideal_height = 0
@@ -626,7 +1030,14 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
                 metrics = format_metrics.get(format_index)
                 if metrics is None:
                     fcmt = fragment.charFormat()
-                    cfmt = CharFontFormat(fcmt, self.letter_spacing)
+                    if self.koharu_active:
+                        fcmt = normalized_koharu_char_format(
+                            fcmt, vertical=vertical
+                        )
+                    cfmt = CharFontFormat(
+                        fcmt,
+                        self.layout_letter_spacing(),
+                    )
                     width = cfmt.br.width() if self.need_ideal_width else -1
                     height = (
                         cfmt.punc_rect('木fg')[0].height()

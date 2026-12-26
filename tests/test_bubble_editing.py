@@ -17,6 +17,7 @@ from qtpy.QtWidgets import QApplication, QHBoxLayout, QMenu, QWidget
 from ballontranslator.ui import shared_widget as SW
 from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.configpanel import ConfigPanel
+from ballontranslator.ui.text_engine.editing.commands import MoveBlkItemsCommand
 from ballontranslator.ui.mainwindow import MainWindow
 from ballontranslator.ui.text_engine.bubble_layout import fit_text_in_shape
 from ballontranslator.ui.text_engine.item import TextBlkItem
@@ -641,6 +642,123 @@ class BubbleEditingTests(unittest.TestCase):
             self.addCleanup(item.deleteLater)
             self.assertEqual(item.absBoundingRect(qrect=True).getRect(), expected)
             self.assertEqual(block.xyxy, [100, 80, 180, 160])
+
+    @patch.object(C.pcfg, 'koharu_font_sizing_flag', True)
+    @patch.object(C.pcfg, 'let_fntsize_flag', 0)
+    def test_koharu_move_undo_fixed_layout_and_project_reload(self) -> None:
+        item = self.item
+        frame = (20.25, 30.75, 180.375, 140.625)
+        item.set_bubble_shape(BubbleShape.rectangle(frame), True, QRectF(*frame))
+        self.manager.onAutoLayoutTextblks()
+        original = item.blk.bubble_shape
+        start = item.logical_position()
+        delta = QPointF(100.5, 40.25)
+        # A drag moves the live item before its undo command is pushed.
+        item.setPos(item.pos() + delta)
+        self.canvas.push_text_command(MoveBlkItemsCommand([item], [start], [start + delta]))
+        moved = original.translated(delta.x(), delta.y())
+        self.assertEqual(item.blk.bubble_shape, moved)
+        self.canvas.undo_textedit()
+        self.assertEqual(item.blk.bubble_shape, original)
+        self.canvas.redo_textedit()
+        self.assertEqual(item.layout.flow_profile.shape, moved)
+        size = item.layout.max_font_size(to_px=True)
+        with patch.object(C.pcfg, 'let_fntsize_flag', 1):
+            self.manager.onAutoLayoutTextblks()
+        self.assertEqual(item.layout.max_font_size(to_px=True), size)
+        self.assertIsNotNone(item.layout.koharu_plan)
+        self.manager.updateTextBlkList()
+        self.project.save()
+        block = ProjImgTrans(self.directory.name).pages['01.png'][0]
+        loaded = TextBlkItem(block, 0)
+        self.addCleanup(loaded.deleteLater)
+        self.assertEqual(loaded.absBoundingRect(qrect=True), QRectF(*moved.frame))
+        self.assertEqual(loaded.layout.flow_actual_ends, item.layout.flow_actual_ends)
+        self.assertEqual(loaded.layout.flow_margin, item.layout.flow_margin)
+        self.assertAlmostEqual(loaded.layout.max_font_size(to_px=True), size, delta=.01)
+
+    @patch.object(C.pcfg, 'koharu_font_sizing_flag', False)
+    @patch.object(C.pcfg, 'let_autolayout_flag', True)
+    def test_koharu_checkbox_reflows_open_page_at_current_size(self) -> None:
+        self.enable()
+        panel = ConfigPanel(self.host)
+        panel.bubble_margin_changed.connect(self.manager.refresh_bubble_layouts)
+        size = self.item.layout.max_font_size(to_px=True)
+        html = self.item.toHtml()
+        free = self.manager.addTextBlock(TextBlock(
+            [200, 20, 380, 75], _bounding_rect=[200, 20, 180, 55], det_model='koharu',
+            translation='Hello world', label='text', _source_font_size=24.,
+            fontformat=FontFormat(font_family='Arial', font_size=24, alignment=1),
+        ))
+        for enabled in (True, False, True, False):
+            panel.koharu_font_sizing_checker.click()
+            if enabled:
+                fit_text_in_shape(free, auto_size=True, sheet=QRectF(0, 0, 600, 400))
+                frame = free.absBoundingRect(qrect=True)
+            else:
+                self.assertEqual(free.absBoundingRect(qrect=True), frame)
+            self.assertEqual(free.layout.koharu_plan is not None, enabled)
+            self.assertEqual(C.pcfg.koharu_font_sizing_flag, enabled)
+            self.assertEqual(self.item.layout.koharu_plan is not None, enabled)
+            self.assertEqual(self.item.layout.max_font_size(to_px=True), size)
+            self.assertEqual(self.item.toHtml(), html)
+        self.manager.updateTextBlkList()
+        self.project.save()
+        loaded = TextBlkItem(ProjImgTrans(self.directory.name).pages['01.png'][1], 1)
+        self.addCleanup(loaded.deleteLater)
+        self.assertEqual(loaded.absBoundingRect(qrect=True), frame)
+        loaded.setPlainText('An ordinary edit can grow the text frame. ' * 4)
+        self.assertGreater(loaded.absBoundingRect(qrect=True).height(), frame.height())
+
+    def test_koharu_single_auto_layout_uses_page_dialogues_as_baseline(self) -> None:
+        self.manager.clearSceneTextitems()
+
+        def block(text: str, frame: tuple[int, int, int, int]) -> TextBlock:
+            return TextBlock(
+                list(frame), _bounding_rect=list(frame), det_model='koharu',
+                bubble_shape=BubbleShape.rectangle(frame), bubble_layout=True,
+                translation=text,
+                fontformat=FontFormat(
+                    font_family='DejaVu Sans', font_size=24, alignment=1,
+                ),
+            )
+
+        blocks = [
+            block('A small balloon holds a relatively long translation that must shrink.',
+                  (20, 20, 100, 80)),
+            block('Another small balloon also needs much smaller lettering than its neighbour.',
+                  (150, 20, 100, 80)),
+            block('Short text', (280, 20, 280, 160)),
+        ]
+        self.project.pages['01.png'] = blocks
+        items = [self.manager.addTextBlock(entry) for entry in blocks]
+        self.canvas.clearSelection()
+        items[-1].setSelected(True)
+
+        singleton = TextBlkItem(deepcopy(blocks[-1]), 2)
+        self.addCleanup(singleton.deleteLater)
+        with patch.object(C.pcfg, 'koharu_font_sizing_flag', True), \
+                patch.object(C.pcfg, 'let_fntsize_flag', 0), \
+                patch.object(C.pcfg, 'let_autolayout_flag', True):
+            fit_text_in_shape(singleton, auto_size=True, use_bubble_frame=True)
+            singleton_px = singleton.layout.max_font_size(to_px=True)
+            untouched = [item.toHtml() for item in items[:-1]]
+            self.manager.onAutoLayoutTextblks()
+            self.assertTrue(all(item.blk.koharu_base_px is None for item in items[:-1]))
+            chosen = items[-1]
+            planned = (chosen.blk.koharu_base_px, chosen.blk.bubble_margin, chosen.layout.koharu_plan.breaks)
+            self.assertIsNotNone(planned[0])
+            self.assertIsNotNone(planned[1])
+            self.canvas.undo_textedit()
+            self.assertIsNone(chosen.blk.koharu_base_px)
+            self.assertIsNone(chosen.blk.bubble_margin)
+            self.canvas.redo_textedit()
+            self.assertEqual((chosen.blk.koharu_base_px, chosen.blk.bubble_margin,
+                              chosen.layout.koharu_plan.breaks), planned)
+
+        selected_px = items[-1].layout.max_font_size(to_px=True)
+        self.assertLess(selected_px, singleton_px - 1.0)
+        self.assertEqual([item.toHtml() for item in items[:-1]], untouched)
 
     @staticmethod
     def dialogue(width: int, *, bubble: bool = True, label: str = 'text') -> TextBlock:

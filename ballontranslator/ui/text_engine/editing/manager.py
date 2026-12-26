@@ -425,7 +425,7 @@ class SceneTextManager(QObject):
 
     def refresh_bubble_layouts(self) -> None:
         for item in self.textblk_item_list:
-            if item.layout.flow_profile is not None:
+            if item.layout.flow_profile is not None or item.layout.koharu_box:
                 item.refresh_layout()
 
     def refresh_vertical_layouts(self, _enabled: bool) -> None:
@@ -526,6 +526,13 @@ class SceneTextManager(QObject):
             self.textEditList.removeWidget(textwidget)
         self.pairwidget_list.clear()
 
+    def _page_bounds(self) -> Optional[QRectF]:
+        image = self.imgtrans_proj.img_array
+        if image is None:
+            return None
+        height, width = image.shape[:2]
+        return QRectF(0, 0, width, height)
+
     def populateSceneTextitems(self) -> None:
         """Create scene items for the project's already-selected current page."""
         self.hovering_transwidget = None
@@ -541,7 +548,9 @@ class SceneTextManager(QObject):
                 self.addTextBlock(textblock)
         if fit_page:
             # Fit before connecting the scene's editing and undo signals.
-            limit_dialogue_sizes(fits)
+            limit_dialogue_sizes(
+                fits, page_items=prepared, sheet=self._page_bounds(),
+            )
             for fit in fits:
                 fit.apply()
             for item in prepared:
@@ -567,18 +576,20 @@ class SceneTextManager(QObject):
         translation = ''
         measured_layout = self.auto_textlayout_flag and (blk.det_model == 'koharu' or blk.bubble_layout)
         use_bubble_frame = measured_layout and blk._bounding_rect is None
-        fit_rect = blk.bounding_rect() if measured_layout else None
+        fit_rect = QRectF(*blk.bounding_rect()) if measured_layout else None
         if self.auto_textlayout_flag and self.auto_textlayout_legacy and not blk.vertical and not measured_layout:
             translation = blk.translation
             blk.translation = ''
         item = TextBlkItem(blk, idx, show_rect=self.canvas.textblock_mode)
         if measured_layout and item.toPlainText().strip():
-            fit = TextFit(item, auto_size=pcfg.let_fntsize_flag == 0, bounding_rect=QRectF(*fit_rect),
-                          use_bubble_frame=use_bubble_frame)
+            auto_size = pcfg.let_fntsize_flag == 0
             if fits is None:
-                fit.apply()
+                fit_text_in_shape(item, auto_size=auto_size, bounding_rect=fit_rect,
+                                  use_bubble_frame=use_bubble_frame, page_items=self.textblk_item_list,
+                                  sheet=self._page_bounds())
             else:
-                fits.append(fit)
+                fits.append(TextFit(item, auto_size=auto_size, bounding_rect=fit_rect,
+                                    use_bubble_frame=use_bubble_frame))
         elif translation:
             blk.translation = translation
             if self.layout_textblk(item, text=translation) is None:
@@ -663,7 +674,7 @@ class SceneTextManager(QObject):
             self.textblk_item_list.insert(blkitem.idx, blkitem)
             self.canvas.attach_text_item(blkitem)
             # Detached undo items miss changes to the global bubble margin.
-            if blkitem.layout.flow_profile is not None:
+            if blkitem.layout.flow_profile is not None or blkitem.layout.koharu_box:
                 blkitem.refresh_layout()
             self.pairwidget_list.insert(p_widget.idx, p_widget)
             self.textEditList.insertPairWidget(p_widget, p_widget.idx)
@@ -873,10 +884,12 @@ class SceneTextManager(QObject):
         if len(selected_blks) > 0:
             editors = [self.pairwidget_list[item.idx].e_trans for item in selected_blks]
             fits = {}
-            if pcfg.let_fntsize_flag == 0 and len(selected_blks) > 1:
-                fits = {item: TextFit(item, auto_size=True) for item in selected_blks
-                        if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip()}
-                limit_dialogue_sizes(list(fits.values()))
+            if pcfg.let_fntsize_flag == 0 and (pcfg.koharu_font_sizing_flag or len(selected_blks) > 1):
+                for item in selected_blks:
+                    if (item.blk.det_model == 'koharu' or item.blk.bubble_layout) and item.toPlainText().strip():
+                        fits[item] = TextFit(item, auto_size=True)
+                limit_dialogue_sizes(list(fits.values()), page_items=self.textblk_item_list,
+                                     sheet=self._page_bounds())
 
             def apply(item: TextBlkItem) -> Optional[bool]:
                 if item in fits:
@@ -946,7 +959,8 @@ class SceneTextManager(QObject):
             if not blkitem.toPlainText().strip():
                 return None
             fit_text_in_shape(blkitem, auto_size=pcfg.let_fntsize_flag == 0,
-                              bounding_rect=QRectF(*bounding_rect) if bounding_rect is not None else None)
+                              bounding_rect=QRectF(*bounding_rect) if bounding_rect is not None else None,
+                              page_items=self.textblk_item_list, sheet=self._page_bounds())
             return True
 
         img = self.imgtrans_proj.img_array
@@ -1385,7 +1399,7 @@ class SceneTextManager(QObject):
                 blk_item.blk.rich_text = ''
                 blk_item.blk.translation = ''
             blk_item.blk.text = [trans_pair.e_source.toPlainText()]
-            blk_item.blk._bounding_rect = blk_item.absBoundingRect()
+            blk_item.blk._bounding_rect = blk_item.saved_rect()
             blk_item.updateBlkFormat()
             updated_blocks.append(blk_item.blk)
         # Translation workers read this list while Qt exports the scene. Publish

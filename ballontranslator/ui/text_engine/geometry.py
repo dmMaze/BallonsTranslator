@@ -637,9 +637,7 @@ class TextItemGeometryController:
         delta = point - self.logical_position()
         if delta.isNull():
             return False
-        item = self.item
-        item.setPos(item.pos() + delta)
-        item.blk._bounding_rect = self.absolute_rect()
+        self.item.setPos(self.item.pos() + delta)
         return True
 
     def set_rect(
@@ -648,7 +646,6 @@ class TextItemGeometryController:
         *,
         padding: bool = True,
         repaint: bool = True,
-        update_blk_rect: bool = True,
     ) -> None:
         """Set logical geometry while keeping paint padding derived."""
         item = self.item
@@ -667,8 +664,6 @@ class TextItemGeometryController:
         self.sync_origin()
         if repaint:
             item.repaint_background()
-        if update_blk_rect:
-            item.blk._bounding_rect = self.absolute_rect()
 
     def _size_alignment_anchor(self, rect: QRectF) -> QPointF:
         item = self.item
@@ -733,7 +728,7 @@ class TextItemGeometryController:
         )
         item.setPos(item.pos() + old_anchor_parent - new_anchor_parent)
         if item.blk is not None and set_blk_size:
-            item.blk._bounding_rect = self.absolute_rect()
+            item.blk._bounding_rect = item.saved_rect()
 
     def _resize_transformed(
         self,
@@ -777,7 +772,7 @@ class TextItemGeometryController:
                 item.setPos(item.pos() + old_anchor_parent - new_anchor_parent)
 
             if item.blk is not None and set_blk_size:
-                item.blk._bounding_rect = self.absolute_rect()
+                item.blk._bounding_rect = item.saved_rect()
         finally:
             if set_layout_maxsize:
                 item.layout.blockSignals(signals_were_blocked)

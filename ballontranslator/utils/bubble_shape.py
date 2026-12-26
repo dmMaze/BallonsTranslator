@@ -7,7 +7,8 @@ from typing import Iterator, Mapping, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
-from shapely.geometry import LinearRing
+from shapely.geometry import LinearRing, Polygon
+from shapely.ops import unary_union
 from qtpy.QtCore import QPointF, QRectF
 from qtpy.QtGui import QPainterPath, QPainterPathStroker, QPolygonF, QTransform
 
@@ -366,6 +367,92 @@ def _fit_bubble_curve(contour: np.ndarray, tolerance: float) -> Optional[np.ndar
                       for index, segment in enumerate(segments)])
     outline = _sample_bubble_nodes(nodes)[:, :-1].reshape(-1, 2)
     return nodes if LinearRing(outline).is_simple else None
+
+
+def _fitted_shape(polygon: Polygon) -> Optional[BubbleShape]:
+    """Fit one simplified page-space polygon back into a normalized contour."""
+    if polygon.is_empty or polygon.area <= 0.0:
+        return None
+    contour = np.asarray(polygon.exterior.coords[:-1], dtype=np.float32)
+    if len(contour) < 3:
+        return None
+    low, high = polygon.bounds[:2], polygon.bounds[2:]
+    extent = np.asarray(high, dtype=float) - np.asarray(low, dtype=float)
+    if np.any(extent <= 0.0):
+        return None
+    tolerance = max(.8, float(np.min(extent)) * .035)
+    nodes = _fit_bubble_curve(contour, tolerance)
+    if nodes is None:
+        epsilon = tolerance
+        anchors = cv2.approxPolyDP(contour, epsilon, True).reshape(-1, 2)
+        while len(anchors) > 64:
+            epsilon *= 1.5
+            anchors = cv2.approxPolyDP(contour, epsilon, True).reshape(-1, 2)
+        if len(anchors) < 3:
+            return None
+        nodes = np.tile(anchors, (1, 3)).astype(float)
+    points = np.asarray(nodes, dtype=float).reshape(-1, 2)
+    low, high = points.min(axis=0), points.max(axis=0)
+    extent = high - low
+    if np.any(extent <= 0.0):
+        return None
+    frame = tuple(float(value) for value in (*low, *extent))
+    normalized = np.round(((points - low) / extent).reshape(-1, 6), 5)
+    try:
+        return BubbleShape(frame, tuple(tuple(node) for node in normalized))
+    except ValueError:
+        return None
+
+
+def _largest_polygon(geometry) -> Optional[Polygon]:
+    """Return the largest polygon from a shapely result."""
+    if geometry is None or geometry.is_empty:
+        return None
+    if isinstance(geometry, Polygon):
+        return geometry
+    polygons = [
+        part for part in getattr(geometry, 'geoms', ())
+        if isinstance(part, Polygon) and not part.is_empty
+    ]
+    return max(polygons, key=lambda part: part.area) if polygons else None
+
+
+def expand_shared_bubble_shapes(
+    shapes: Sequence[BubbleShape], reach: float,
+) -> list[BubbleShape]:
+    """Expand initially partitioned rooms into a shared balloon.
+
+    Koharu adds ``0.5 * page_size`` beyond the dividing lines of a shared
+    balloon, but not beyond its outer outline.  The stored BT shapes are those
+    initial rooms; their union reconstructs the balloon's outer boundary.
+    Parties keep their original contour when no positive reach is requested.
+
+    >>> left = BubbleShape.rectangle((0, 0, 50, 100))
+    >>> right = BubbleShape.rectangle((50, 0, 50, 100))
+    >>> expanded = expand_shared_bubble_shapes([left, right], 10.)
+    >>> len(expanded), expanded[0].frame[2] > 50.
+    (2, True)
+    """
+    rooms = list(shapes)
+    if len(rooms) < 2 or not math.isfinite(reach) or reach <= 0.0:
+        return rooms
+    polygons = []
+    for shape in rooms:
+        path = bubble_path(shape.nodes, QRectF(*shape.frame))
+        points = [(point.x(), point.y()) for point in path.toFillPolygon(QTransform())]
+        polygon = Polygon(points)
+        if not polygon.is_valid:
+            polygon = polygon.buffer(0)
+        polygons.append(polygon)
+    outline = unary_union(polygons)
+    if outline.is_empty:
+        return rooms
+    expanded: list[BubbleShape] = []
+    for polygon, fallback in zip(polygons, rooms):
+        room = polygon.buffer(float(reach), quad_segs=8).intersection(outline)
+        fitted = _fitted_shape(_largest_polygon(room))
+        expanded.append(fitted if fitted is not None else fallback)
+    return expanded
 
 
 def _text_mask_path(mask: np.ndarray) -> QPainterPath:

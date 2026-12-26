@@ -155,13 +155,16 @@ caret cells move with the glyphs.
 **Typesetting → Auto layout bubble margin** is visible when **Auto layout** is
 checked. The saved margin also applies to manual bubble wrapping. It ranges from
 0 to 1 and defaults to 0.75 of the measured ink height (horizontal) or width (vertical).
-The four-pixel minimum applies even at 0. Changing the setting reflows constrained
-text at its current font size.
+BT's native layout keeps a four-pixel minimum even at 0 and reflows constrained
+text at its current font size. Koharu uses the setting as the minimum adaptive
+margin on the next automatic sizing pass. A value of 0.8 gives stops of 1.0,
+0.875 and 0.8 em.
 
 Automatic font sizing balances dialogue around the upper median of successful fits
-on the page, or within the selection for manual Auto Layout. Active bubbles take
-precedence over free Koharu text. Sound effects, blank text, legacy layouts
-and failed fits do not contribute. Short dialogue in an independent bubble
+on the page, or within the selection for manual Auto Layout on the legacy
+BallonsTranslator path. Active bubbles take precedence over free Koharu text.
+Sound effects, blank text, legacy layouts and failed fits do not contribute.
+Short dialogue in an independent bubble
 can exceed the median if the ink leaves both dimensions less than half full.
 Growth requires extra clearance and a stable center. It preserves the configured
 margin and never changes the contour. Punctuation alone and distinctly smaller
@@ -174,7 +177,58 @@ a common size capped at the median. Smaller measured lettering is also capped
 at the size fitted for larger lettering. Unmeasured sources form a separate group.
 The fitter checks smaller sizes against each contour and lowers the shared
 target again if needed. Single-block Auto Layout still fits that block alone.
-Opening a page keeps the saved sizes.
+This legacy selection scope does not apply when the Koharu layout logic below
+is enabled. Opening a page keeps the saved sizes.
+
+Changing **Use Koharu layout logic** reflows open text at its current size.
+Auto Layout with automatic font sizing measures the page and commits the
+selected items in one undo step. Both operations use the same flow in
+[`koharu_growth.py`](../../ballontranslator/ui/text_engine/koharu_growth.py)
+and [`koharu_layout.py`](../../ballontranslator/ui/text_engine/koharu_layout.py).
+The solver follows Koharu 0.128.0's `room.rs`, `lines.rs` and `fit.rs`. It flattens
+cubic contours with kurbo's subdivision, samples padded bands and searches
+line counts. Best fit grows until a line count, word break, sunk or drift
+limit is reached. Shrinking tries whole words down to half the set size,
+then half the inset at that floor. Best fit can shrink further. A held size
+can extend beyond its room when it clears nearby text and balloons.
+
+The source em is the upper median of measured dialogue sources, including
+untranslated blocks. Older projects use the upper median of saved first-run
+sizes (`koharu_base_px`) and require held text to fit its contour. The page size
+is the upper median of Best-fit draws in the initial balloon rooms at 1 em
+inset. A saved contour counts even with wrapping disabled. On pages without
+balloon dialogue the widest available free-text boxes supply this median.
+
+Horizontal free text can widen along the lines and then across them within
+page, source and balloon bounds. A detected panel (`koharu_panel_rect`)
+limits growth when it covers over 80% of the starting box. The optional `koharu_source_rect` preserves
+the starting box across refits until a manual resize. Sound effects start at
+the smaller of their source size and the page size. Clearance considers sound
+effects first, then free text, then held or lifted dialogue. Fixed translations
+also bound the available space. Moves translate the stored rooms with the
+logical rectangle. Saving preserves their fractional coordinates.
+
+Shared rooms expand past the partition by half the page size. The editable
+`bubble_shape` stores the resulting contour and `koharu_initial_shape` retains
+the initial partition for subsequent measurements. Editing the contour starts
+a new partition. Placement tries the configured margin stops (by default
+1, 0.875 and 0.75 em), lifts short text toward its source size and checks
+held or lifted lines against page edges, other text, sources and balloons.
+Shared dialogue with source sizes within 15% uses the smallest comparable draw.
+Undo restores the room, page reference and margin with the text size.
+
+Chinese word interiors use Jieba precise segmentation with HMM and UTF-16
+boundaries. The packaged dictionary in `assets/koharu/jieba.dat` loads by
+character range. If missing, a warning identifies the resource and Qt break
+opportunities remain available. Vertical placement uses Unicode vertical
+orientation, the face's vertical forms and unhinted OpenType metrics. Short
+numbers and punctuation groups can share a Tate-chu-yoko cell. Authored
+tracking stays in the document and is neutralized for Koharu layout.
+
+Qt verifies the breaks and ink at the editor's rounded point size. The live
+layout uses the verified plan during application and recomputes it on edits
+and reload. Ruby, emphasis and bidi use the editor's own flow. English words
+use existing break opportunities without automatic hyphenation.
 
 Horizontal flow also uses the measured ink for baseline placement. Balanced line
 breaks reuse Qt advances and legal boundaries and preserve mandatory paragraphs.

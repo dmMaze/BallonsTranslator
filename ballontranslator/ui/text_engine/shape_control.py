@@ -885,7 +885,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
             new_local.height(),
         )
         # Publish only the settled geometry after restoring the visual anchor.
-        item.setRect(new_abs, notify=False)
+        item.setRect(new_abs, update_blk_rect=False, notify=False)
 
         # Resizing changes nonlinear geometry, so restore the untouched visual
         # handle to the scene position captured at drag start.
@@ -901,7 +901,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
                 - parent.mapFromScene(moved_anchor)
             )
         item.setPos(item.pos() + parent_delta)
-        item.blk._bounding_rect = item.absBoundingRect()
+        item._sync_block_xyxy()
         item.visual_geometry_changed.emit()
 
     @property

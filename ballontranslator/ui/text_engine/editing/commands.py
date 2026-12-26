@@ -1,5 +1,5 @@
 from difflib import SequenceMatcher
-from typing import Callable, List, Optional, Sequence, Tuple, Union
+from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from qtpy.QtGui import QTextCharFormat, QTextCursor, QTextDocument
 from qtpy.QtCore import QPointF, QRectF
@@ -157,6 +157,7 @@ class SetBubbleShapeCommand(QUndoCommand):
         self.items, self.before, self.after = tuple(items), tuple(before), tuple(after)
         if len(self.items) != len(self.before) or len(self.items) != len(self.after):
             raise ValueError('bubble edit state must match its targets')
+        self.initial_shapes = [item.blk.koharu_initial_shape for item in items]
 
     def _apply(self, states: Sequence[BubbleShapeState]) -> None:
         for item, (shape, enabled, rect) in zip(self.items, states):
@@ -167,6 +168,8 @@ class SetBubbleShapeCommand(QUndoCommand):
 
     def undo(self) -> None:
         self._apply(self.before)
+        for item, initial in zip(self.items, self.initial_shapes):
+            item.blk.koharu_initial_shape = initial
 
 
 class SetTextTransformCommand(QUndoCommand):
@@ -340,16 +343,16 @@ class MoveBlkItemsCommand(QUndoCommand):
         if self.old_pos_lst == self.new_pos_lst:
             self.setObsolete(True)
 
-    def _apply(self, positions: Sequence[QPointF]):
-        for item, position in zip(self.items, positions):
-            item.set_logical_position(position)
+    def _apply(self, previous: Sequence[QPointF], positions: Sequence[QPointF]) -> None:
+        for item, start, position in zip(self.items, previous, positions):
+            item.set_logical_position(position, previous=start)
             item._old_pos = item.pos()
 
-    def redo(self):
-        self._apply(self.new_pos_lst)
+    def redo(self) -> None:
+        self._apply(self.old_pos_lst, self.new_pos_lst)
 
-    def undo(self):
-        self._apply(self.old_pos_lst)
+    def undo(self) -> None:
+        self._apply(self.new_pos_lst, self.old_pos_lst)
 
 
 class MoveByKeyCommand(QUndoCommand):
@@ -454,16 +457,20 @@ class ReshapeItemCommand(QUndoCommand):
         super(ReshapeItemCommand, self).__init__()
         self.item = item
         self._old_rect = item._old_rect
+        self._source_rect = item.blk.koharu_source_rect
         self._new_rect = item.absBoundingRect(qrect=True)
         self.idx = -1
 
-    def redo(self):
+    def redo(self) -> None:
+        # A manual resize establishes the next free-text search frame.
+        self.item.blk.koharu_source_rect = None
         if self.idx < 0:
             self.idx += 1
             return
         self.item.setRect(self._new_rect)
 
-    def undo(self):
+    def undo(self) -> None:
+        self.item.blk.koharu_source_rect = self._source_rect
         self.item.setRect(self._old_rect)
 
     def mergeWith(self, command: QUndoCommand):
@@ -491,6 +498,23 @@ class RotateItemCommand(QUndoCommand):
             item.setAngle(original)
 
 
+class _LayoutState(NamedTuple):
+    rect: QRectF
+    size: float
+    shape: Optional[BubbleShape]
+    initial_shape: Optional[BubbleShape]
+    margin: Optional[float]
+    reference: Optional[float]
+    source_rect: Optional[list[float]]
+
+    @classmethod
+    def capture(cls, item: TextBlkItem) -> '_LayoutState':
+        block = item.blk
+        return cls(item.absBoundingRect(qrect=True), item.fontformat.font_size,
+                   block.bubble_shape, block.koharu_initial_shape, block.bubble_margin,
+                   block.koharu_base_px, block.koharu_source_rect)
+
+
 class AutoLayoutCommand(QUndoCommand):
     """Group layout edits in native document history and restore their frames.
 
@@ -502,8 +526,8 @@ class AutoLayoutCommand(QUndoCommand):
                  layout: Callable[[TextBlkItem], Optional[bool]]) -> None:
         super().__init__()
         self.items, self.editors = tuple(items), tuple(editors)
-        self.before = [(item.absBoundingRect(qrect=True), item.fontformat.font_size) for item in items]
-        self.after: list[tuple[QRectF, float]] = []
+        self.before = [_LayoutState.capture(item) for item in items]
+        self.after: list[_LayoutState] = []
         self.changed: list[tuple[bool, bool]] = []
         for item, editor in zip(self.items, self.editors):
             old_steps = (item.document().availableUndoSteps(), editor.document().availableUndoSteps())
@@ -521,26 +545,34 @@ class AutoLayoutCommand(QUndoCommand):
                 item.updateUndoSteps()
                 editor.updateUndoSteps()
             self.changed.append((item.old_undo_steps != old_steps[0], editor.old_undo_steps != old_steps[1]))
-            self.after.append((item.absBoundingRect(qrect=True), item.fontformat.font_size))
+            self.after.append(_LayoutState.capture(item))
         self.initial_redo = True
 
     def has_changes(self) -> bool:
         return self.before != self.after or any(item or editor for item, editor in self.changed)
 
-    def _restore(self, states: Sequence[tuple[QRectF, float]], redo: bool) -> None:
-        for item, editor, (rect, size), changes in zip(self.items, self.editors, states, self.changed):
+    def _restore(self, states: Sequence[_LayoutState], redo: bool) -> None:
+        for item, editor, state, changes in zip(self.items, self.editors, states, self.changed):
             replaying = item.in_redo_undo, editor.in_redo_undo
             item.in_redo_undo = editor.in_redo_undo = True
             try:
-                size_changed = item.fontformat.font_size != size
-                item.fontformat.font_size = size
+                size_changed = item.fontformat.font_size != state.size
+                item.fontformat.font_size = state.size
+                block = item.blk
+                block.koharu_base_px = state.reference
+                block.bubble_margin = state.margin
+                block.koharu_initial_shape = state.initial_shape
+                block.bubble_shape = state.shape
+                block.koharu_source_rect = state.source_rect
+                profile = item.layout.profile_for_shape(state.shape if block.bubble_layout else None)
+                item.layout.set_block_flow(block, profile)
                 for target, changed in zip((item, editor), changes):
                     if changed:
                         if redo:
                             target.document().redo()
                         else:
                             target.document().undo()
-                item.setRect(rect)
+                item.setRect(state.rect)
                 if size_changed:
                     # The format panel writes its active format back when the
                     # selection changes. Keep it in sync with restored sizes.

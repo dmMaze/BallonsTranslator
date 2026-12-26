@@ -153,7 +153,7 @@ class SpacingDragSession(QObject):
         for item in self.items:
             block = deepcopy(item.blk)
             block.rich_text = item.toHtml()
-            block._bounding_rect = item.absBoundingRect()
+            block._bounding_rect = item.saved_rect()
             block.angle = item.rotation()
             preview = TextBlkItem(block, item.idx)
             self.previews.append(preview)

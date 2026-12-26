@@ -5,7 +5,6 @@ from copy import copy
 from dataclasses import dataclass
 from itertools import accumulate
 import math
-from numbers import Real
 import re
 from statistics import median, median_high
 from typing import Optional, Sequence, TYPE_CHECKING
@@ -21,13 +20,14 @@ from ballontranslator.utils.fontformat import TextAlignment
 from ballontranslator.utils.logger import logger as LOGGER
 from .rendering.glyph import glyph_geometry
 from .rendering.indexing import _grapheme_ranges, _utf16_slice
+from .koharu_growth import ALIKE
+from .koharu_layout import (
+    KOHARU_ROLE_TEXT_LABELS, SOUND_LABELS, adapt_koharu_fits, koharu_box, koharu_eligible, koharu_source_size,
+)
 
 if TYPE_CHECKING:
     from .item import TextBlkItem
     from .layout import DocumentFontSizes, SceneTextLayout
-
-
-_ALIKE = .85  # Minimum smaller/larger source size ratio for comparable lettering.
 
 
 class BubbleProfile:
@@ -470,7 +470,11 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
     # Font metrics and raw glyph paths can disagree by a fractional pixel at
     # the baseline; this must not reject every size in an otherwise roomy box.
     frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
-    if layout.flow_profile is not None:
+    if layout.koharu_plan is not None:
+        # The vector solver already inset the em bands, including the
+        # half-inset overflow trial. Check ink against the actual contour.
+        inset = 0.
+    elif layout.flow_profile is not None:
         slot = layout.flow_slots[0]
         inset = _bubble_inset(slot.width() if layout.fontformat.vertical else slot.height())
     # Native shaping can split a word anywhere to keep it editable. In
@@ -485,7 +489,7 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
             first = bisect_right(native_ends, start)
             last = bisect_left(native_ends, start + block.length() - 1, first)
             ends = [end - start for end in native_ends[first:last]]
-        elif layout.flow_profile is None and not layout.fontformat.vertical:
+        elif not layout.has_flow and not layout.fontformat.vertical:
             ends = [text_layout.lineAt(i).textStart() for i in range(1, text_layout.lineCount())]
         else:
             ends = ()
@@ -510,7 +514,7 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
                 return False
             if bounds is not None:
                 bounds |= ink
-            if layout.flow_profile is not None:
+            if layout.flow_profile is not None and not (layout.koharu_plan and layout.koharu_box):
                 local = ink.translated(-padding, -padding)
                 if layout.fontformat.vertical:
                     low, high = layout.flow_profile.band(local.left() / rect.width(), local.right() / rect.width(), vertical=True)
@@ -520,7 +524,8 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
                     first, last, extent = local.left(), local.right(), rect.width()
                 # A negative bearing can place ink beyond the advance used
                 # to wrap the line, even when the slot itself fits.
-                if first < low * extent + inset - .1 or last > high * extent - inset + .1:
+                tolerance = .75 if layout.koharu_plan is not None else .1
+                if first < low * extent + inset - tolerance or last > high * extent - inset + tolerance:
                     return False
         block = block.next()
     annotations = layout.annotation_ink_bounds()
@@ -693,7 +698,11 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
 
 
 class TextFit:
-    """A measured layout ready to apply once, inside the caller's undo boundary.
+    """A measured layout ready to apply once inside the caller's undo boundary.
+
+    The page pass measures Koharu fits once all items are available. Explicitly
+    unsupported content uses the editor fitter. A failed Koharu measurement
+    leaves the existing layout intact.
 
     >>> callable(TextFit.apply)
     True
@@ -705,32 +714,78 @@ class TextFit:
 
         self.item = item
         block = item.blk
-        self.rect = QRectF(*block.bubble_shape.frame) if use_bubble_frame and block.bubble_layout else (
-            QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
-        )
-        self.original = self.target = item.layout.max_font_size(to_px=True)
-        self.fitted = 0.
-        self.sizes = None
+        self.original = item.layout.max_font_size(to_px=True)
+        self.auto_size = auto_size and self.original > 0.
         self.profile = item.layout.profile_for_shape(block.bubble_shape if block.bubble_layout else None)
-        if auto_size and self.original > 0:
+        self.box = koharu_box(block)
+        self.koharu = (self.profile is not None or self.box) and koharu_eligible(item.document())
+        self.sound = self.box and block.label in SOUND_LABELS
+        self.rect = QRectF(bounding_rect) if bounding_rect is not None else item.absBoundingRect(qrect=True)
+        self.source_rect = block.koharu_source_rect
+        if self.koharu and self.box:
+            if self.auto_size and self.source_rect:
+                self.rect = QRectF(*self.source_rect)
+            elif self.auto_size and bounding_rect is None and block._bounding_rect:
+                self.rect = QRectF(*block._bounding_rect)
+            # Older fits could fill the enclosing balloon with a sound effect.
+            if self.sound and self.auto_size and block.bubble_shape and len(block):
+                frame = block.bubble_shape.frame
+                if all(abs(a - b) < 1 for a, b in zip(self.rect.getRect(), frame)):
+                    bounds = block.min_rect(rotate_back=False)[0]
+                    self.rect = QRectF(*bounds[0], *(bounds[2] - bounds[0]))
+        elif block.bubble_layout and (use_bubble_frame or (self.koharu and self.auto_size)):
+            self.rect = QRectF(*block.bubble_shape.frame)
+            # Older moves changed only the logical rectangle. Keep its
+            # position when it still has the dimensions of the contour.
+            saved = block._bounding_rect
+            if (self.koharu and saved and abs(saved[2] - self.rect.width()) < 1
+                    and abs(saved[3] - self.rect.height()) < 1
+                    and (abs(saved[0] - self.rect.x()) >= 1 or abs(saved[1] - self.rect.y()) >= 1)):
+                self.rect.moveTo(saved[0], saved[1])
+        self.target = self.original
+        self.fitted = 0.
+        self.plan = None
+        self.reference_px: Optional[float] = None
+        self.margin_ratio = item.layout.koharu_margin()
+        self.sizes = None
+        if self.auto_size and not self.koharu:
             self.sizes = DocumentFontSizes(item.document())
             self.target, self.fitted = _maximum_size(item, self.rect, self.sizes, self.profile)
 
     def limit(self, cap: float, *, grow_to: Optional[float] = None) -> None:
-        # A smaller size can move a row into a notch. Keep the individual
-        # fit if there is no valid size at or below the requested cap.
-        if self.fitted > cap:
-            target, fitted = _maximum_size(self.item, self.rect, self.sizes, self.profile, cap, grow_to)
-            if fitted:
-                self.target, self.fitted = target, fitted
+        # A smaller size can move a row into a notch. Keep the individual fit
+        # if there is no valid size at or below the requested cap.
+        if self.fitted <= cap:
+            return
+        target, fitted = _maximum_size(
+            self.item, self.rect, self.sizes, self.profile, cap, grow_to,
+        )
+        if fitted:
+            self.target, self.fitted = target, fitted
 
     def apply(self) -> FitResult:
         item = self.item
-        item.layout.flow_profile = self.profile
+        block = item.blk
+        if self.koharu and self.auto_size:
+            if self.plan is None:
+                return FitResult(self.original, item.layout.flow_overflow, self.original < 8.9)
+            if self.reference_px is not None:
+                block.koharu_base_px = self.reference_px
+            if self.box:
+                block.koharu_source_rect = self.source_rect
+            else:
+                if block.bubble_group and self.profile.shape != block.bubble_shape:
+                    block.koharu_initial_shape = block.koharu_initial_shape or block.bubble_shape
+                    block.bubble_shape = self.profile.shape
+                block.bubble_margin = self.margin_ratio
+            item.layout.koharu_plan_override = self.plan
+        elif not self.koharu and block.bubble_layout:
+            block.bubble_margin = None
+        item.layout.set_block_flow(block, self.profile)
         was_repainting = item.repaint_on_changed
         item.repaint_on_changed = False
         try:
-            if self.target != self.original:
+            if self.auto_size and (self.fitted if self.koharu else self.target) != self.original:
                 item.setRelFontSize(self.target / self.original, sizes=self.sizes)
                 # A cursor left at the start can retain Qt's initial insertion
                 # format across a resize. Follow the first run through undo too.
@@ -739,13 +794,15 @@ class TextFit:
                     item.setTextCursor(QTextCursor(item.document()))
                 elif item.isSelected():
                     item.inline_format_changed.emit()
+            elif item.layout.koharu_active != self.koharu:
+                item.layout.reLayoutEverything()
             item.setRect(self.rect, repaint=False)
         finally:
+            item.layout.koharu_plan_override = None
             item.repaint_on_changed = was_repainting
         item.repaint_background()
         actual = item.layout.max_font_size(to_px=True)
         item.fontformat.font_size = item.minFontSize()
-        # Qt rounds rich-text sizes independently; diagnose the applied layout.
         result = FitResult(actual, not _ink_fits(item.layout, self.rect), actual < 9 - .1)
         if result.overflow:
             LOGGER.warning('Text block %s does not fit its flow area at %.1f px.', item.idx, actual)
@@ -754,12 +811,20 @@ class TextFit:
         return result
 
 
-def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
+def limit_dialogue_sizes(
+    fits: Sequence[TextFit], *,
+    page_items: Optional[Sequence['TextBlkItem']] = None,
+    sheet: Optional[QRectF] = None,
+) -> None:
     """Balance successful dialogue fits on one page or in one selection.
 
     >>> limit_dialogue_sizes([])
     """
-    dialogue = [fit for fit in fits if fit.fitted and fit.item.blk.label in (None, '', 'text', 'balloon', 'qipao')]
+    if pcfg.koharu_font_sizing_flag:
+        adapt_koharu_fits(fits, page_items=page_items, sheet=sheet)
+        return
+    candidates = [fit for fit in fits if fit.item.blk.label in KOHARU_ROLE_TEXT_LABELS]
+    dialogue = [fit for fit in candidates if fit.fitted]
     bubbles = [fit for fit in dialogue if fit.item.blk.bubble_layout]
     dialogue = bubbles or dialogue
     if len(dialogue) < 2:
@@ -777,18 +842,16 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
                 # smaller asides and give larger source lettering more room.
                 source = block._source_font_size
                 ratio = source / typical if source and typical else 1.
-                if ratio >= _ALIKE:
+                if ratio >= ALIKE:
                     # A merged mask can overstate the original lettering.
                     # Use it as a bounded emphasis cue, never as a target size.
-                    reference = min(fit.fitted, page_size * min(1. / _ALIKE, max(1., ratio)))
+                    reference = min(fit.fitted, page_size * min(1. / ALIKE, max(1., ratio)))
                     grow_to = math.sqrt(reference * fit.fitted)
             fit.limit(page_size, grow_to=grow_to)
             continue
         # Old projects can have only a detector estimate or no measurement.
         # A previously fitted translation must never become the source size.
-        source = block._source_font_size or block._detected_font_size
-        if not isinstance(source, Real) or isinstance(source, bool) or not 0 < source <= np.finfo(float).max:
-            source = 0.
+        source = koharu_source_size(block)
         groups.setdefault(block.bubble_group, []).append((source, fit))
 
     for members in groups.values():
@@ -797,7 +860,7 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
         first = 0
         while first < len(members):
             last = first + 1
-            while last < len(members) and members[last][0] >= _ALIKE * members[first][0]:
+            while last < len(members) and members[last][0] >= ALIKE * members[first][0]:
                 last += 1
             alike = [fit for _, fit in members[first:last]]
             # A short aside can have much more room than the main dialogue.
@@ -819,11 +882,16 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
 
 
 def fit_text_in_shape(item: 'TextBlkItem', *, auto_size: bool, use_bubble_frame: bool = False,
-                      bounding_rect: Optional[QRectF] = None) -> FitResult:
+                      bounding_rect: Optional[QRectF] = None,
+                      sheet: Optional[QRectF] = None,
+                      page_items: Optional[Sequence['TextBlkItem']] = None) -> FitResult:
     """Fit text in its flow area, preserving authored breaks and rich ranges.
 
     >>> FitResult(8, False, True).below_readability_floor
     True
     """
-    return TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
-                   bounding_rect=bounding_rect).apply()
+    fit = TextFit(item, auto_size=auto_size, use_bubble_frame=use_bubble_frame,
+                  bounding_rect=bounding_rect)
+    if fit.koharu and auto_size:
+        limit_dialogue_sizes([fit], page_items=page_items, sheet=sheet)
+    return fit.apply()

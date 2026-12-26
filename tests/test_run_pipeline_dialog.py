@@ -274,6 +274,25 @@ class RunPipelineDialogTests(unittest.TestCase):
         panel.let_autolayout_checker.click()
         self.assertEqual(panel.bubble_margin_spin.value(), 0.6)
 
+    @patch.object(pcfg, 'let_autolayout_flag', False)
+    @patch.object(pcfg, 'bubble_margin_ratio', 0.75)
+    @patch.object(pcfg, 'koharu_font_sizing_flag', False)
+    def test_koharu_keeps_bubble_margin_editable_for_shrink_floor(self) -> None:
+        panel = ConfigPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.setupConfig()
+        panel.showSection('typesetting')
+        panel.let_autolayout_checker.click()
+        panel.koharu_font_sizing_checker.click()
+        self.assertTrue(pcfg.koharu_font_sizing_flag)
+        self.assertTrue(panel.bubble_margin_spin.isEnabled())
+        self.assertTrue(panel.bubble_margin_spin.isVisibleTo(panel))
+        panel.bubble_margin_spin.setValue(0.8)
+        self.assertEqual(pcfg.bubble_margin_ratio, 0.8)
+        panel.koharu_font_sizing_checker.click()
+        self.assertFalse(pcfg.koharu_font_sizing_flag)
+        self.assertTrue(panel.bubble_margin_spin.isEnabled())
+
     def test_retired_dialogue_option_is_dropped_without_losing_other_settings(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'config.json')

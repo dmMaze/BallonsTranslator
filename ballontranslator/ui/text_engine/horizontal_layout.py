@@ -99,7 +99,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         True
         """
         cached = self._plain_line_cache.get(block.blockNumber())
-        if cached is None or self.render_delegate is not None or self.flow_profile is not None:
+        if cached is None or self.render_delegate is not None or self.has_flow:
             return False
         layout = block.layout()
         if (
@@ -289,7 +289,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         extra_aligned_width = max(0.0, fitted_width - native_space_width)
         # A trailing separator does not lengthen a bubble line. Keep its Qt
         # cells attached when aligning the preceding visible content.
-        hanging = self.flow_profile is not None and bool(line_content)
+        hanging = self.has_flow and bool(line_content)
         if hanging:
             extra_aligned_width = -native_space_width
         if abs(extra_aligned_width) > 1e-6:
@@ -330,7 +330,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         while start < len(spaces):
             content_left = self._effect_padding
             available_width = self.available_width
-            if self.flow_profile is not None:
+            if self.has_flow:
                 slot = self.flow_rect(self.flow_line)
                 content_left += slot.left()
                 available_width = slot.width()
@@ -342,7 +342,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 end += 1
             row_spaces = spaces[start:end]
             start = end
-            if self.flow_profile is not None:
+            if self.has_flow:
                 self._flow_widths.append(row_width)
                 self.flow_line += 1
             # The native line height already uses the largest fragment in its
@@ -898,7 +898,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         )
         context = (
             doc.blockCount(), QFont(doc.defaultFont()), self.available_width,
-            self.line_spacing, self.linespacing_type, self.letter_spacing,
+            self.line_spacing, self.linespacing_type,
+            self.layout_letter_spacing(),
             option.alignment(), option.textDirection(), option.flags(),
             option.useDesignMetrics(), option.tabStopDistance(),
             tuple((tab.position, tab.type, tab.delimiter) for tab in option.tabs()),
@@ -928,14 +929,15 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             new_height = self.shrink_height
         else:
             new_height = doc_margin
-        if new_height > self.available_height and self.flow_profile is None:
+        if new_height > self.available_height and not self.has_flow and self.allow_frame_growth:
             self.max_height = new_height + doc_margin * 2
             self.available_height = new_height
             self._emit_size_enlarged()
 
-        if self.flow_profile is not None:
+        if self.has_flow:
             alignment = self.fontformat.alignment
-            if alignment != TextAlignment.Center:
+            # Koharu slots already carry each line's settled start and room.
+            if self.koharu_plan is None and alignment != TextAlignment.Center:
                 first = self.flow_slots[0]
                 edge = first.left() if alignment == TextAlignment.Left else first.right()
                 self._translate_rows(self._flow_anchor(self._flow_widths) - doc_margin - edge, 0.)
@@ -1031,6 +1033,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         tl = block.layout()
 
         ruby_metrics = prepare_horizontal_ruby_layout(block)
+        self._prepare_koharu_letter_spacing_formats(block)
         self._ruby_metrics.append(ruby_metrics)
 
         option = doc.defaultTextOption()
@@ -1090,7 +1093,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 )
             ):
                 shared_space_row = None
-                width = max(self.flow_rect(self.flow_line).width(), 1.) if self.flow_profile else self.available_width
+                width = max(self.flow_rect(self.flow_line).width(), 1.) if self.has_flow else self.available_width
                 line.setLineWidth(width)
                 if self.flow_breaks and self.flow_line < len(self.flow_breaks):
                     end = self.flow_breaks[self.flow_line] - block.position()
@@ -1109,7 +1112,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                             else:
                                 high = columns - 1
                             columns = (low + high) // 2
-            elif self.flow_profile is not None:
+            elif self.has_flow:
                 # This Qt line completes the last continuation band.
                 self.flow_line -= 1
                 self._flow_widths.pop()
@@ -1161,11 +1164,16 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             )
             line_y_offset += over_margin
             line_x_offset = doc_margin
-            if self.flow_profile is not None:
+            if self.has_flow:
                 slot = self.flow_rect(self.flow_line)
                 line_x_offset += slot.left()
                 line_y_offset = doc_margin + slot.top() + over_margin
-                if idea_height + over_margin + under_margin > slot.height() + .1:
+                if self.koharu_plan is not None and nchar:
+                    fmt = self.largest_font_format(blk_no, char_idx, char_idx + nchar)
+                    metrics = fmt.koharu_metrics() if fmt is not None else None
+                    if metrics is not None:
+                        dy = (slot.height() + metrics.ascent - metrics.descent) * .5 - line.ascent()
+                elif idea_height + over_margin + under_margin > slot.height() + .1:
                     self.flow_overflow = True
                 self.flow_line += 1
                 self.flow_actual_ends.append(block.position() + line.textStart() + line.textLength())
@@ -1204,10 +1212,10 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     )
                 )
                 tw += ruby_gap
-                if self.flow_profile is not None and ruby_gap:
+                if self.has_flow and ruby_gap:
                     # Ruby adds space to the right of the shaped base line.
                     line.setPosition(QPointF(line.x() - ruby_gap * int(self.fontformat.alignment) / 2, line.y()))
-            if self.flow_profile is not None:
+            if self.has_flow:
                 if shared_space_row is not None:
                     tw += shared_space_row[0].width()
                 self._flow_widths.append(tw)
@@ -1267,7 +1275,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._last_row_advance = last_row_advance
         self.shrink_width = max(shrink_width, self.shrink_width)
         if (
-            self.render_delegate is None and self.flow_profile is None and block_text
+            self.render_delegate is None and not self.has_flow and block_text
             and not block_text[-1].isspace()
             and tl.lineCount() == 1 and not tl.preeditAreaText()
             and not tl.formats() and not ruby_metrics

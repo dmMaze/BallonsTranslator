@@ -21,4 +21,4 @@ include = ["ballontranslator*"]
 pythonpath = ["."]
 
 [tool.setuptools.package-data]
-ballontranslator = ["assets/font_refresh/*"]
+ballontranslator = ["assets/font_refresh/*", "assets/koharu/*"]

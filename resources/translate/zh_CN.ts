@@ -887,14 +887,24 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <translation>自动排版气泡边距</translation>
     </message>
     <message>
-        <location filename="../../ballontranslator/ui/configpanel.py" line="1117"/>
-        <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). The minimum margin is 4 pixels, even at 0.</source>
-        <translation>按字符大小的比例设置文字与气泡边缘的间距（0 到 1）。即使设为 0，也会保留至少 4 像素的边距。</translation>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1119"/>
+        <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). In Koharu layout mode this is the narrowest adaptive shrink margin (0.75 by default); legacy layout keeps a minimum margin of 4 pixels even at 0.</source>
+        <translation>按字符大小的比例设置文字与气泡边缘的间距（0 到 1）。在 Koharu 排版模式下，这是自适应收缩的最窄边距（默认 0.75）；BT 原生排版即使设为 0 也会保留至少 4 像素边距。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1108"/>
         <source>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one size.</source>
         <translation>自动调整字号时，以当前页面或选区内对白字号的中位数为基准。气泡内空间充足时，短对白可适当放大。同一气泡内原文字号相近的各段对白会统一字号。</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1134"/>
+        <source>Use Koharu layout logic</source>
+        <translation>沿用 Koharu 排版逻辑</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/configpanel.py" line="1138"/>
+        <source>Use Koharu wrapping at the current font size. Auto layout with automatic font sizing balances dialogue across the page, adjusts bubble margins, and makes room for free text and sound effects. Ruby, emphasis marks and right-to-left text use the editor layout.</source>
+        <translation>按当前字号使用 Koharu 换行。启用自动字号后，执行自动排版会协调全页对白字号、调整气泡边距，并为气泡外文字和拟声词留出空间。注音、着重号和从右到左的文字使用编辑器排版。</translation>
     </message>
     <message>
         <location filename="../../ballontranslator/ui/configpanel.py" line="1142"/>

@@ -128,6 +128,11 @@ class TextBlock:
     bubble_shape: Optional[BubbleShape] = None
     bubble_layout: bool = False
     bubble_group: Optional[str] = None
+    bubble_margin: Optional[float] = None
+    # Stable first-run page reference for projects created before Koharu's
+    # detector recorded `_source_font_size`.  It is a calibration input for
+    # repeatable fitting, never a replacement for the measured source size.
+    koharu_base_px: Optional[float] = None
 
     region_mask: np.ndarray = None
     region_inpaint_dict: Dict = None
@@ -144,6 +149,13 @@ class TextBlock:
     # Measured source ink in page pixels. Unlike _detected_font_size this is
     # evidence for dialogue comparisons, never a pipeline font override.
     _source_font_size: Optional[float] = None
+    # The editable shape is the final room. Keep the detector's partition
+    # for shared bubbles so repeated placement never expands it a second time.
+    koharu_initial_shape: Optional[BubbleShape] = None
+    # The unexpanded box is the starting point for subsequent free-text fits.
+    koharu_source_rect: Optional[List[float]] = None
+    # Page coordinates of the enclosing comic panel, independent of text moves.
+    koharu_panel_rect: Optional[List[float]] = None
 
     @property
     def vertical(self):
@@ -300,6 +312,33 @@ class TextBlock:
         if not self._valid_bubble_group():
             LOGGER.warning('Ignoring invalid shared bubble group %r', self.bubble_group)
             self.bubble_group = None
+        for field_name in ('koharu_source_rect', 'koharu_panel_rect'):
+            rect = getattr(self, field_name)
+            if not self._valid_koharu_rect(rect):
+                LOGGER.warning('Ignoring invalid %s %r', field_name, rect)
+                setattr(self, field_name, None)
+        self.koharu_initial_shape = load_bubble_shape(self.koharu_initial_shape)
+        if self.koharu_initial_shape is not None and self.bubble_group is None:
+            LOGGER.warning('Ignoring initial Koharu room without a shared bubble')
+            self.koharu_initial_shape = None
+        margin = self.bubble_margin
+        if margin is not None and (
+            isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0 <= margin <= 1
+        ):
+            LOGGER.warning('Ignoring invalid bubble margin %r', margin)
+            self.bubble_margin = None
+        elif margin is not None:
+            self.bubble_margin = float(margin)
+        base_px = self.koharu_base_px
+        if base_px is not None and (
+            isinstance(base_px, bool) or not isinstance(base_px, (int, float))
+            or not math.isfinite(base_px) or base_px <= 0 or base_px > 1e7
+        ):
+            LOGGER.warning('Ignoring invalid Koharu base size %r', base_px)
+            self.koharu_base_px = None
+        elif base_px is not None:
+            self.koharu_base_px = float(base_px)
         if not self._valid_source_font_size():
             LOGGER.warning('Ignoring invalid source font size %r', self._source_font_size)
             self._source_font_size = None
@@ -551,9 +590,10 @@ class TextBlock:
         return width_list, sum_width
 
     # equivalent to qt's boundingRect, ignore angle
-    def bounding_rect(self) -> List[int]:
+    def bounding_rect(self) -> List[float]:
         if self._bounding_rect is None:
-        # if True:
+            if not len(self.lines):
+                return self.xywh()
             min_bbox = self.min_rect(rotate_back=False)[0]
             x, y = min_bbox[0]
             w, h = min_bbox[2] - min_bbox[0]
@@ -578,6 +618,14 @@ class TextBlock:
             and re.fullmatch('[0-9a-f]{32}', self.bubble_group) is not None
         )
 
+    @staticmethod
+    def _valid_koharu_rect(rect: object) -> bool:
+        return rect is None or (
+            isinstance(rect, list) and len(rect) == 4
+            and all(type(v) in (int, float) and abs(v) <= 1e7 for v in rect)
+            and min(rect[2:]) > 0
+        )
+
     def _valid_source_font_size(self) -> bool:
         size = self._source_font_size
         return size is None or (type(size) in (int, float) and 0 < size <= 1e7)
@@ -589,6 +637,25 @@ class TextBlock:
             raise ValueError('bubble_layout requires a boolean and an attached shape when enabled')
         if not self._valid_bubble_group():
             raise ValueError('bubble_group requires a UUID hex string and an attached shape')
+        for field_name in ('koharu_source_rect', 'koharu_panel_rect'):
+            if not self._valid_koharu_rect(getattr(self, field_name)):
+                raise ValueError(f'{field_name} requires a finite xywh rectangle')
+        if self.koharu_initial_shape is not None and (
+            self.bubble_group is None or not isinstance(self.koharu_initial_shape, BubbleShape)
+        ):
+            raise ValueError('koharu_initial_shape requires a shared bubble and a valid shape')
+        margin = self.bubble_margin
+        if margin is not None and (
+            isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0 <= margin <= 1
+        ):
+            raise ValueError('bubble_margin must be between 0 and 1')
+        base_px = self.koharu_base_px
+        if base_px is not None and (
+            isinstance(base_px, bool) or not isinstance(base_px, (int, float))
+            or not math.isfinite(base_px) or base_px <= 0 or base_px > 1e7
+        ):
+            raise ValueError('koharu_base_px must be a positive finite page measurement')
         if not self._valid_source_font_size():
             raise ValueError('source font size must be a positive page measurement')
         blk_dict = vars(self)
@@ -764,8 +831,16 @@ class TextBlock:
         if self._bounding_rect is not None:
             self._bounding_rect[0] += dx
             self._bounding_rect[1] += dy
+        self.translate_layout_frames(dx, dy)
+
+    def translate_layout_frames(self, dx: float, dy: float) -> None:
+        if self.koharu_source_rect is not None:
+            x, y, width, height = self.koharu_source_rect
+            self.koharu_source_rect = [x + dx, y + dy, width, height]
         if self.bubble_shape is not None:
             self.bubble_shape = self.bubble_shape.translated(dx, dy)
+        if self.koharu_initial_shape is not None:
+            self.koharu_initial_shape = self.koharu_initial_shape.translated(dx, dy)
 
     def line_coord_valid(self, rect):
         if self.det_model is None:

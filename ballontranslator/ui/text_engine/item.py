@@ -21,6 +21,7 @@ from qtpy.QtGui import (QKeyEvent, QKeySequence, QFont, QTextCursor,
 
 from ballontranslator.utils.font_registry import FontEntry
 from ballontranslator.utils.textblock import TextBlock
+from ballontranslator.utils.config import pcfg
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.text_alpha_mask import TextAlphaMask
 from ballontranslator.utils.text_effects import (
@@ -553,9 +554,25 @@ class TextBlkItem(QGraphicsTextItem):
         self.geometry_controller.bind_model()
 
         self.setVertical(blk.vertical)
-        initial_rect = (list(blk.bubble_shape.frame)
-                        if blk.bubble_layout and blk._bounding_rect is None
-                        else blk.bounding_rect())
+        initial_rect = blk._bounding_rect
+        # A saved free box may have been fitted with the other layout mode.
+        # Intermediate HTML formats must not resize it while opening a page.
+        if initial_rect is not None and blk.rich_text and self.layout.koharu_box:
+            self.layout.allow_frame_growth = False
+        if blk.bubble_layout and not (pcfg.koharu_font_sizing_flag and self.layout.koharu_box):
+            frame = blk.bubble_shape.frame
+            # Older saves rounded xywh, and some stored integer corners.
+            # Retain explicit fractional edits and moved or resized frames.
+            if initial_rect is None:
+                initial_rect = list(frame)
+            elif pcfg.koharu_font_sizing_flag and all(isinstance(v, int) for v in initial_rect):
+                x, y, width, height = frame
+                corners = (x, y, x + width, y + height)
+                if any(all(abs(a - b) < 1 for a, b in zip(initial_rect, values))
+                       for values in (frame, corners)):
+                    initial_rect = list(frame)
+        if initial_rect is None:
+            initial_rect = blk.bounding_rect()
         self.setRect(initial_rect, update_blk_rect=False)
 
         if blk.angle != 0:
@@ -594,6 +611,7 @@ class TextBlkItem(QGraphicsTextItem):
                 self.setTextCursor(cursor)
             self.setStrokeWidth(font_fmt.stroke_width, repaint_background=False)
         finally:
+            self.layout.allow_frame_growth = True
             self.repainting = was_repainting
         self.repaint_background()
 
@@ -717,14 +735,28 @@ class TextBlkItem(QGraphicsTextItem):
         """Return the persistent logical rectangle's absolute top-left."""
         return self.geometry_controller.logical_position()
 
+    def saved_rect(self) -> list[float]:
+        """Keep fitted frames precise across project reload and movement."""
+        if self.blk.bubble_layout or self.layout.koharu_box:
+            return list(self.absBoundingRect(qrect=True).getRect())
+        return self.absBoundingRect()
+
     def _sync_block_xyxy(self) -> None:
         if self.blk is None:
             return
-        self.blk._bounding_rect = self.absBoundingRect()
+        self.blk._bounding_rect = self.saved_rect()
         self.blk.sync_xyxy_from_bounding_rect()
 
-    def set_logical_position(self, point: QPointF) -> bool:
-        """Move the logical top-left independently of paint padding."""
+    def set_logical_position(self, point: QPointF, *, previous: Optional[QPointF] = None) -> bool:
+        """Move the logical frame, its contour and the original placement room together."""
+        # A completed mouse drag has already moved the live item. Its undo
+        # command owns the exact starting position, even on an unsaved page.
+        delta = point - (previous if previous is not None else self.logical_position())
+        if not delta.isNull():
+            self.blk.translate_layout_frames(delta.x(), delta.y())
+            if self.layout.flow_profile is not None:
+                # A translation preserves the normalized scanlines.
+                self.layout.flow_profile.shape = self.blk.bubble_shape
         changed = self.geometry_controller.set_logical_position(point)
         # A mouse drag reaches the undo command at its final position, so this
         # must sync even when the setter itself observes a zero delta.
@@ -756,7 +788,6 @@ class TextBlkItem(QGraphicsTextItem):
             rect,
             padding=padding,
             repaint=repaint,
-            update_blk_rect=update_blk_rect,
         )
         if update_blk_rect:
             self._sync_block_xyxy()
@@ -775,11 +806,16 @@ class TextBlkItem(QGraphicsTextItem):
             raise ValueError('enabled bubble wrapping requires a shape')
         self.prepareGeometryChange()
         if not preview:
+            if self.blk.bubble_shape != shape:
+                self.blk.koharu_initial_shape = None
             self.blk.bubble_shape = shape
             self.blk.bubble_layout = enabled
             if shape is None:
                 self.blk.bubble_group = None
-        self.layout.flow_profile = self.layout.profile_for_shape(shape if enabled else None)
+                self.blk.bubble_margin = None
+        self.layout.set_block_flow(self.blk, self.layout.profile_for_shape(shape if enabled else None))
+        if self.layout.koharu_active != self.layout.uses_koharu():
+            self.layout.reLayoutEverything()
         self.setRect(rect, update_blk_rect=not preview)
         self.update()
 
@@ -977,7 +1013,8 @@ class TextBlkItem(QGraphicsTextItem):
                 layout = VerticalTextDocumentLayout(doc, self.fontformat)
             else:
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
-            layout.flow_profile = layout.profile_for_shape(self.blk.bubble_shape if self.blk.bubble_layout else None)
+            shape = self.blk.bubble_shape if self.blk.bubble_layout else None
+            layout.set_block_flow(self.blk, layout.profile_for_shape(shape))
             if valid_layout:
                 # setDocumentLayout() immediately announces the existing
                 # document. Defer that provisional zero-size layout and run
@@ -1041,22 +1078,8 @@ class TextBlkItem(QGraphicsTextItem):
         enabled = bool(enabled)
         if self.fontformat.standard_vertical_roman_alignment == enabled:
             return
-        vertical_layout = isinstance(
-            self.layout, VerticalTextDocumentLayout
-        )
-        if vertical_layout:
-            # Orientation changes can expose ink outside the logical box.
-            self.prepareGeometryChange()
         self.fontformat.standard_vertical_roman_alignment = enabled
-        if not vertical_layout:
-            return
-
-        self.layout.reLayout()
-        self.geometry_controller.flush_deferred_compilation()
-        if repaint_background:
-            self.repaint_background()
-        self.update()
-        self.visual_geometry_changed.emit()
+        self.refreshVerticalLayout(repaint_background)
 
     def refreshVerticalLayout(
         self,
@@ -1069,7 +1092,16 @@ class TextBlkItem(QGraphicsTextItem):
     def refresh_layout(self, repaint_background: bool = True) -> None:
         """Reflow existing text after a layout preference changes, preserving its frame."""
         self.prepareGeometryChange()
-        self.layout.reLayout()
+        layout = self.layout
+        allow_growth = layout.allow_frame_growth
+        layout.allow_frame_growth = False
+        try:
+            if layout.koharu_active != layout.uses_koharu():
+                layout.reLayoutEverything()
+            else:
+                layout.reLayout()
+        finally:
+            layout.allow_frame_growth = allow_growth
         self.geometry_controller.flush_deferred_compilation()
         if repaint_background:
             self.repaint_background()
@@ -1373,8 +1405,10 @@ class TextBlkItem(QGraphicsTextItem):
     def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        # After a whole-document resize the insertion format can still carry
-        # the previous size. Only use it when there are no formatted runs.
+        # Read the document's fragments, not the insertion cursor: after
+        # setRelFontSize() grows a saved block the cursor's char format can
+        # keep its old smaller point size, which then overwrote the saved
+        # font size in TextFit.apply() and made reloaded text tiny again.
         min_font_size = None
         while block.isValid():
             it = block.begin()
@@ -2209,7 +2243,7 @@ class TextBlkItem(QGraphicsTextItem):
             if self.effect_renderer.has_generated_effect_layers():
                 repaint_background = True
             # Active contours constrain the text; squeezing their frame would reshape them.
-            if clip_size and self.layout.flow_profile is None:
+            if clip_size and not self.layout.has_flow:
                 self.squeezeBoundingRect(True, repaint=False)
 
             self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
@@ -2232,7 +2266,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.layout.relayout_on_changed = True
         self.layout.reLayoutEverything()
         self._update_effect_padding()
-        if clip_size and self.layout.flow_profile is None:
+        if clip_size and not self.layout.has_flow:
             self.squeezeBoundingRect(cond_on_alignment=True)
 
         self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
