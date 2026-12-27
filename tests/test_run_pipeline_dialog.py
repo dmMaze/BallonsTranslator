@@ -1202,7 +1202,15 @@ class RunPipelineDialogTests(unittest.TestCase):
             FakeDialog.result = FakeDialog.RENDER
             FakeDialog.preserve_style = True
             MainWindow.run_imgtrans(owner)
-            self.assertEqual(calls, [{'render_only': True}])
+            self.assertEqual(
+                calls,
+                [
+                    {
+                        'render_only': True,
+                        'pages_to_process': ['page-2'],
+                    },
+                ],
+            )
             self.assertTrue(owner._run_imgtrans_wo_textstyle_update)
 
             calls.clear()
@@ -1554,6 +1562,224 @@ class RunPipelineDialogTests(unittest.TestCase):
         global_format.font_size = 12
         self.assertEqual(snapshot.font_size, 47)
         self.assertEqual(calls, [((None,), {'render_only': True})])
+
+    def test_render_workflow_shares_page_range_with_pipeline(self):
+        project = SimpleNamespace(
+            pages={
+                '001.png': [],
+                '002.png': [],
+                '003.png': [],
+                '004.png': [],
+            },
+            get_page_progress=lambda page: page in ('001.png', '003.png'),
+        )
+        dialog = RunPipelineDialog(project=project)
+        self.addCleanup(dialog.deleteLater)
+
+        dialog.workflow_selector.setCurrentIndex(1)
+        render_progress = dialog.render_page_range_progress
+        self.assertEqual(
+            render_progress.range_bar.finished_count,
+            dialog.page_range_progress.range_bar.finished_count,
+        )
+
+        render_progress.range_start.setValue(2)
+        render_progress.range_end.setValue(3)
+
+        self.assertEqual(dialog.selected_pages(), ['002.png', '003.png'])
+        self.assertEqual(
+            (
+                dialog.range_start.value(),
+                dialog.range_end.value(),
+            ),
+            (2, 3),
+        )
+        self.assertEqual(RunPipelineDialog._page_range, (2, 3))
+
+        dialog.range_start.setValue(4)
+        self.assertEqual(
+            (
+                render_progress.range_start.value(),
+                render_progress.range_end.value(),
+            ),
+            (4, 4),
+        )
+        dialog.close()
+
+    def test_render_only_snapshots_and_dispatches_only_selected_pages(self):
+        selected = TextBlock(text=['selected'], translation='selected')
+        selected.vertical = True
+        selected.rich_text = '<span style="font-weight: 700">selected</span>'
+        unselected = TextBlock(text=['unselected'], translation='unselected')
+        unselected.vertical = True
+        unselected.rich_text = '<span style="color: red">unselected</span>'
+        project = SimpleNamespace(
+            pages={
+                '001.png': [unselected],
+                '002.png': [selected],
+                '003.png': [unselected],
+            },
+        )
+        calls = []
+        owner = SimpleNamespace(
+            backup_blkstyles=[],
+            _run_imgtrans_wo_textstyle_update=False,
+            _render_only=False,
+            _render_global_format=None,
+            textPanel=SimpleNamespace(
+                formatpanel=SimpleNamespace(global_format=FontFormat())
+            ),
+            bottomBar=SimpleNamespace(
+                textblockChecker=SimpleNamespace(isChecked=lambda: False)
+            ),
+            imgtrans_proj=project,
+            st_manager=SimpleNamespace(updateTextBlkList=lambda: None),
+            _save_before_render=Mock(return_value=True),
+            module_manager=SimpleNamespace(
+                runImgtransPipeline=lambda *args, **kwargs: calls.append(
+                    (args, kwargs)
+                )
+            ),
+        )
+
+        MainWindow.on_run_imgtrans(
+            owner,
+            render_only=True,
+            pages_to_process=['002.png'],
+        )
+
+        self.assertEqual(
+            calls,
+            [((['002.png'],), {'render_only': True})],
+        )
+        self.assertEqual(len(owner.backup_blkstyles), 3)
+        self.assertEqual(owner.backup_blkstyles[0], [])
+        self.assertEqual(len(owner.backup_blkstyles[1]), 1)
+        self.assertEqual(owner.backup_blkstyles[2], [])
+        self.assertEqual(selected.rich_text, '')
+        self.assertEqual(
+            unselected.rich_text,
+            '<span style="color: red">unselected</span>',
+        )
+
+    def test_render_only_selected_page_preserves_its_saved_style(self):
+        first = TextBlock(translation='first')
+        first.font_size = 11
+        selected = TextBlock(translation='second')
+        selected.font_size = 18
+        last = TextBlock(translation='last')
+        last.font_size = 13
+        pages = {
+            '001.png': [first],
+            '002.png': [selected],
+            '003.png': [last],
+        }
+        global_format = FontFormat(
+            font_family='Render Font',
+            font_size=47,
+        )
+        project = SimpleNamespace(
+            pages=pages,
+            num_pages=len(pages),
+            get_blklist_byidx=lambda index: pages[list(pages)[index]],
+            set_current_img_byidx=lambda _index: None,
+            save=lambda: None,
+        )
+        calls = []
+        owner = SimpleNamespace(
+            backup_blkstyles=[],
+            _run_imgtrans_wo_textstyle_update=True,
+            _render_only=False,
+            _render_global_format=None,
+            textPanel=SimpleNamespace(
+                formatpanel=SimpleNamespace(global_format=global_format)
+            ),
+            bottomBar=SimpleNamespace(
+                textblockChecker=SimpleNamespace(isChecked=lambda: False)
+            ),
+            imgtrans_proj=project,
+            st_manager=SimpleNamespace(
+                auto_textlayout_flag=False,
+                textblk_item_list=[],
+                updateTextBlkList=lambda: None,
+                updateSceneTextitems=lambda: None,
+            ),
+            _save_before_render=Mock(return_value=True),
+            module_manager=SimpleNamespace(
+                runImgtransPipeline=lambda *args, **kwargs: calls.append(
+                    (args, kwargs)
+                )
+            ),
+            postprocess_translations=lambda _blocks: None,
+            llmContextEditor=SimpleNamespace(refresh_context=Mock()),
+            pageList=SimpleNamespace(
+                currentIndex=lambda: SimpleNamespace(row=lambda: 1)
+            ),
+            canvas=SimpleNamespace(updateCanvas=lambda: None),
+            saveCurrentPage=lambda *_args: None,
+        )
+
+        MainWindow.on_run_imgtrans(
+            owner,
+            render_only=True,
+            pages_to_process=['002.png'],
+        )
+        with patch.multiple(
+            pcfg,
+            let_fntsize_flag=1,
+            let_fntcolor_flag=0,
+            let_fntstroke_flag=0,
+            let_fnt_scolor_flag=0,
+            let_alignment_flag=0,
+            let_fnteffect_flag=0,
+            let_writing_mode_flag=0,
+            let_family_flag=0,
+            let_autolayout_flag=0,
+        ):
+            MainWindow.on_pagtrans_finished(owner, 1)
+
+        self.assertEqual(calls, [((['002.png'],), {'render_only': True})])
+        self.assertEqual(selected.font_size, 18)
+        self.assertEqual(global_format.font_size, 47)
+        self.assertEqual(first.font_size, 11)
+        self.assertEqual(last.font_size, 13)
+
+    def test_render_only_empty_explicit_selection_does_not_render_all_pages(self):
+        project = SimpleNamespace(
+            pages={'001.png': [TextBlock()], '002.png': [TextBlock()]},
+        )
+        calls = []
+        owner = SimpleNamespace(
+            backup_blkstyles=[],
+            _run_imgtrans_wo_textstyle_update=False,
+            _render_only=False,
+            _render_global_format=None,
+            textPanel=SimpleNamespace(
+                formatpanel=SimpleNamespace(global_format=FontFormat())
+            ),
+            bottomBar=SimpleNamespace(
+                textblockChecker=SimpleNamespace(isChecked=lambda: False)
+            ),
+            imgtrans_proj=project,
+            st_manager=SimpleNamespace(updateTextBlkList=lambda: None),
+            _save_before_render=Mock(return_value=True),
+            module_manager=SimpleNamespace(
+                runImgtransPipeline=lambda *args, **kwargs: calls.append(
+                    (args, kwargs)
+                )
+            ),
+        )
+
+        MainWindow.on_run_imgtrans(
+            owner,
+            render_only=True,
+            pages_to_process=['missing.png'],
+        )
+
+        self.assertEqual(calls, [])
+        owner._save_before_render.assert_not_called()
+        self.assertFalse(owner._render_only)
+        self.assertIsNone(owner._render_global_format)
 
     def test_render_only_applies_typesetting_flags_to_every_block(self):
         auto_layout_at_render = []
@@ -2117,6 +2343,35 @@ class RunPipelineDialogTests(unittest.TestCase):
         ModuleManager.runImgtransPipeline(owner, render_only=True)
 
         self.assertEqual(pages, [0, 1, 2])
+        self.assertEqual(finished, [True])
+
+    def test_render_only_finishes_only_selected_pages(self):
+        pages = []
+        finished = []
+        owner = SimpleNamespace(
+            imgtrans_proj=SimpleNamespace(
+                is_empty=False,
+                num_pages=3,
+                pages={'001.png': [], '002.png': [], '003.png': []},
+            ),
+            progress_msgbox=SimpleNamespace(hide=lambda: None),
+            terminateRunningThread=lambda: None,
+            page_trans_finished=SimpleNamespace(emit=pages.append),
+            imgtrans_pipeline_finished=SimpleNamespace(
+                emit=lambda: finished.append(True)
+            ),
+            _prepare_modules_then=lambda *args, **kwargs: self.fail(
+                'Rendering must not prepare pipeline modules'
+            ),
+        )
+
+        ModuleManager.runImgtransPipeline(
+            owner,
+            pages_to_process=['003.png', '001.png'],
+            render_only=True,
+        )
+
+        self.assertEqual(pages, [2, 0])
         self.assertEqual(finished, [True])
 
 

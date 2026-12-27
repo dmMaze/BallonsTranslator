@@ -2126,7 +2126,7 @@ class ModuleManager(QObject):
         self,
         pages_to_process=None,
         render_only=False,
-    ):
+    ) -> None:
         _reset_llm_key_required_dialogs()
         if self.imgtrans_proj.is_empty:
             LOGGER.info('proj file is empty, nothing to do')
@@ -2140,7 +2140,7 @@ class ModuleManager(QObject):
             # Rendering reuses the normal page-finished path without preparing
             # or running any pipeline module.
             page_indexes = range(self.imgtrans_proj.num_pages)
-            if not render_only and pages_to_process is not None:
+            if pages_to_process is not None:
                 page_index_by_name = {
                     page_name: index
                     for index, page_name in enumerate(self.imgtrans_proj.pages)
