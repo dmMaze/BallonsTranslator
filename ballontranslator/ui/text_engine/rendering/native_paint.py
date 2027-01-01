@@ -212,7 +212,7 @@ class _NativePathEngine(QPaintEngine):
     def __init__(self, painter: QPainter, probing: bool = False) -> None:
         super().__init__(QPaintEngine.PaintEngineFeature.AllFeatures)
         self.probing = probing
-        self.has_text_items = False
+        self.needs_native_paint = False
         self.painter = painter
         self.proxy: Optional[QPainter] = None
         world_inverse, _ = painter.worldTransform().inverted()
@@ -282,9 +282,15 @@ class _NativePathEngine(QPaintEngine):
             self.painter.drawImage(rect, image, source, flags)
 
     def drawPolygon(
-        self, points: Iterable[Union[QPoint, QPointF]],
-        mode: QPaintEngine.PolygonDrawMode,
+        self, points: Union[QPoint, QPointF, Iterable[Union[QPoint, QPointF]]],
+        mode: Union[int, QPaintEngine.PolygonDrawMode],
+        polygon_mode: Optional[QPaintEngine.PolygonDrawMode] = None,
     ) -> None:
+        # PySide exposes only the first element of a C++ array plus its
+        # count. Leave the whole paint to Qt when we cannot replay a batch.
+        if polygon_mode is not None:
+            self.needs_native_paint = True
+            return
         if self.probing:
             return
         if mode == QPaintEngine.PolygonDrawMode.PolylineMode:
@@ -297,18 +303,32 @@ class _NativePathEngine(QPaintEngine):
             )
             self.painter.drawPolygon(points, rule)
 
-    def drawRects(self, rectangles: Iterable[Union[QRect, QRectF]]) -> None:
-        if not self.probing:
+    def drawRects(
+        self, rectangles: Union[QRect, QRectF, Iterable[Union[QRect, QRectF]]],
+        count: Optional[int] = None,
+    ) -> None:
+        if count is not None:
+            self.needs_native_paint = True
+        elif not self.probing:
             self.painter.drawRects(rectangles)
 
-    def drawLines(self, lines: Iterable[Union[QLine, QLineF]]) -> None:
+    def drawLines(
+        self, lines: Union[QLine, QLineF, Iterable[Union[QLine, QLineF]]],
+        count: Optional[int] = None,
+    ) -> None:
+        if count is not None:
+            # Qt emits each underline, overline or strike as a single line.
+            if count != 1:
+                self.needs_native_paint = True
+                return
+            lines = (lines,)
         if not self.probing:
             self.painter.drawLines(lines)
 
     def drawTextItem(self, point: QPointF, item: QTextItem) -> None:
         # The dry run detects native glyph items before any target paint.
         # PyQt cannot forward them through QPainter without changing rendering.
-        self.has_text_items = True
+        self.needs_native_paint = True
 
 
 class _NativePathDevice(QPaintDevice):
@@ -443,6 +463,6 @@ def draw_native_layout(
             proxy.end()
             device.engine.proxy = None
             painter.restore()
-        if probing and device.engine.has_text_items:
+        if probing and device.engine.needs_native_paint:
             layout.draw(painter, QPointF(), selections, clip)
             return

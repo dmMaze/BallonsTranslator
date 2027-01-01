@@ -339,6 +339,15 @@ class TextTransformStack:
         return any(not transform.is_neutral() for transform in self.transforms)
 
     @property
+    def projection_depth(self) -> float:
+        """Perspective only changes depth when the plane tilts away from the viewer."""
+        return max((
+            abs(stage.perspective) for stage in self.transforms
+            if isinstance(stage, ProjectiveTextTransform)
+            and (stage.rotation_x or stage.rotation_y)
+        ), default=0.0)
+
+    @property
     def has_nonlinear(self) -> bool:
         return any(
             not transform.is_neutral() and transform.is_nonlinear

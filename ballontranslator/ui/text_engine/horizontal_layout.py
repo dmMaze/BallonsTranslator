@@ -1,4 +1,4 @@
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Iterator, List, NamedTuple, Optional, Tuple
 
 from qtpy.QtCore import QPointF, QRectF, QSizeF, Qt
 from qtpy.QtGui import (
@@ -30,11 +30,14 @@ from .rendering.emphasis import (
     emphasis_margins,
 )
 from .rendering.indexing import (
+    _document_offset,
+    visible_formats,
     _grapheme_ranges,
     _utf16_length,
     _utf16_slice,
 )
 from .rendering.glyph import draw_slanted_line
+from .rendering.native_document import line_glyph_bounds
 from .rendering.native_paint import draw_native_layout
 from .rendering.ruby import (
     RubyBlockMetrics,
@@ -56,6 +59,7 @@ class _PlainLineLayout(NamedTuple):
     dy: float
     advance: float
     width: float
+    ink: QRectF
 
 
 class HorizontalTextDocumentLayout(SceneTextLayout):
@@ -68,9 +72,11 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         # derived continuation-row geometry for editing and box growth.
         self._space_rows = []
         self._relocated_spaces = []
-        self._space_caret_rects = {}
+        # Overrides for relocated spaces and clamped glyph edges only.
+        self._caret_rects: dict[int, QRectF] = {}
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
+        self._preedit_block: Optional[int] = None
         self._annotation_ink_bounds = QRectF()
         self._plain_line_cache: dict[int, _PlainLineLayout] = {}
         self._plain_line_context: Optional[tuple] = None
@@ -362,7 +368,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             )
             cells = []
             cursor_x = row_left + row_width if right_to_left else row_left
-            self._space_caret_rects[
+            self._caret_rects[
                 block.position() + row_spaces[0][0]
             ] = QRectF(cursor_x - 0.5, y_offset, 1.0, row_height)
             for position, width in row_spaces:
@@ -381,7 +387,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     row_height,
                 )
                 cells.append((position, cell_rect))
-                self._space_caret_rects[
+                self._caret_rects[
                     block.position() + position + 1
                 ] = QRectF(caret_x - 0.5, y_offset, 1.0, row_height)
             block_rows.append((row_rect, cells, right_to_left))
@@ -452,7 +458,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             # at the start of the following text on this shared row.
             for position, cell in cells:
                 cell.translate(cells_shift, 0.0)
-                caret = self._space_caret_rects[block.position() + position]
+                caret = self._caret_rects[block.position() + position]
                 caret.translate(cells_shift, 0.0)
         _row_rect.setLeft(min(cell.left() for _position, cell in cells))
         _row_rect.setRight(max(cell.right() for _position, cell in cells))
@@ -486,19 +492,26 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 row_rect.translate(dx, dy)
                 for _position, cell_rect in cells:
                     cell_rect.translate(dx, dy)
-        for cursor_rect in self._space_caret_rects.values():
+        for cursor_rect in self._caret_rects.values():
             cursor_rect.translate(dx, dy)
 
     def source_cursor_rect(
         self, cursor_position: int
     ) -> Optional[QRectF]:
-        rect = self._space_caret_rects.get(cursor_position)
+        rect = self._caret_rects.get(cursor_position)
         if rect is not None:
             return QRectF(rect)
-        block = self.document().findBlock(cursor_position)
+        if cursor_position < -1:
+            if self._preedit_block is None:
+                return None
+            block = self.document().findBlockByNumber(self._preedit_block)
+        else:
+            block = self.document().findBlock(cursor_position)
         if not block.isValid() or block.blockNumber() >= len(self._ruby_metrics):
             return None
-        local_position = cursor_position - block.position()
+        local_position = _block_cursor_position(block, cursor_position)
+        if local_position < 0:
+            return None
         block_metrics = self._ruby_metrics[block.blockNumber()]
         if not block_metrics:
             return None
@@ -740,8 +753,65 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
     def annotation_ink_bounds(self) -> QRectF:
         return QRectF(self._annotation_ink_bounds)
 
+    def _place_overflow_caret(
+        self, block: QTextBlock, line: QTextLine, ink: QRectF, shift: float = 0.0,
+    ) -> None:
+        """Keep clamped edge carets clickable inside an oversized glyph.
+
+        >>> callable(HorizontalTextDocumentLayout._place_overflow_caret)
+        True
+        """
+        if line.horizontalAdvance() <= line.width() or ink.width() < 2 or block.layout().preeditAreaText():
+            return
+        # Qt clamps cursorToX to the wrapping width. Probe one pixel inside
+        # the glyph and leave shared wrap boundaries to the following row.
+        edges = (line.textStart(), block.length() - 1)
+        for x in (ink.left() + 1.0, ink.right() - 1.0):
+            pos = line.xToCursor(x)
+            if pos in edges and line.xToCursor(self._cursor_x(line, pos)) != pos:
+                self._caret_rects.setdefault(
+                    block.position() + pos,
+                    QRectF(x + shift - 0.5, ink.top(), 1.0, ink.height()),
+                )
+
+    def _line_ink(self) -> Iterator[QRectF]:
+        block = self.document().firstBlock()
+        while block.isValid():
+            layout = block.layout()
+            number = block.blockNumber()
+            cached = self._plain_line_cache.get(number)
+            has_background = any(
+                fmt.hasProperty(QTextFormat.Property.BackgroundBrush)
+                for fmt in self.block_qcharfmt_lst[number]
+            )
+            for index in range(layout.lineCount()):
+                line = layout.lineAt(index)
+                if self._ruby_metrics[number]:
+                    for start, end, shift, _ in self._ruby_line_segments(block, line):
+                        ink = line_glyph_bounds(line, start, end - start)
+                        self._place_overflow_caret(block, line, ink, shift)
+                        yield ink.translated(shift, 0)
+                    continue
+                ink = cached.ink.translated(line.position()) if cached else line_glyph_bounds(line)
+                self._place_overflow_caret(block, line, ink)
+                yield ink
+                if not has_background:
+                    continue
+                # Backgrounds use the full line height. cursorToX clamps to
+                # the wrapping width, so use the actual run extents instead.
+                start = line.textStart()
+                ranges = visible_formats(block, start, start + line.textLength())
+                for begin, end, fmt in ranges:
+                    if fmt.background().style() == Qt.BrushStyle.NoBrush:
+                        continue
+                    for run in line.glyphRuns(begin, end - begin):
+                        span = run.boundingRect()
+                        rect = QRectF(span.x(), line.y(), span.width(), line.height())
+                        yield QRectF(rect.toAlignedRect())
+            block = block.next()
+
     def _refresh_annotation_ink_bounds(self) -> None:
-        if not any(self._ruby_metrics):
+        if not self._emphasis_blocks and not any(self._ruby_metrics):
             self._annotation_ink_bounds = QRectF()
             return
         bounds = QRectF()
@@ -778,6 +848,14 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     )
             block = block.next()
         self._annotation_ink_bounds = bounds
+
+    def _document_position(self, block: QTextBlock, offset: int) -> int:
+        position = block.position() + offset
+        # Qt removes the preedit offset itself when processing a mouse press.
+        if self._preedit_block == block.blockNumber() and not self.native_mouse_input:
+            index = self._ruby_metrics[self._preedit_block].format_index
+            return _document_offset(position, index.preedit_start, index.preedit_length)
+        return position
 
     def _ruby_hit_test(self, point: QPointF) -> Optional[int]:
         block = self.document().firstBlock()
@@ -819,8 +897,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 local = int(line.xToCursor(
                     point.x() - shift
                 ))
-                return block.position() + max(
-                    local_start, min(local, local_end)
+                return self._document_position(
+                    block, max(local_start, min(local, local_end))
                 )
             block = block.next()
         return None
@@ -835,7 +913,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             if not cell.contains(point):
                 continue
             local = int(line.xToCursor(point.x() - shift))
-            return block.position() + max(start, min(local, end))
+            return self._document_position(block, max(start, min(local, end)))
         return None
 
     def _paint_ruby_selection_backgrounds(
@@ -915,8 +993,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self.shrink_width = 0
             self._space_rows = []
             self._relocated_spaces = []
-            self._space_caret_rects = {}
+            self._caret_rects = {}
             self._ruby_metrics = []
+            self._preedit_block = None
             self._annotation_ink_bounds = QRectF()
             self._last_row_advance = None
             block = doc.firstBlock()
@@ -928,7 +1007,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             new_height = self.shrink_height
         else:
             new_height = doc_margin
-        if new_height > self.available_height and self.flow_profile is None:
+        # A temporarily wrapped Ruby line must not grow the saved frame.
+        if (new_height > self.available_height and self.flow_profile is None
+                and self._preedit_block is None):
             self.max_height = new_height + doc_margin * 2
             self.available_height = new_height
             self._emit_size_enlarged()
@@ -943,6 +1024,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self._translate_rows(0., (self.max_height - new_height) / 2 - doc_margin)
 
         self._refresh_annotation_ink_bounds()
+        if not self._is_painting_stroke:
+            self._set_native_ink(self._line_ink())
 
         self.documentSizeChanged.emit(QSizeF(self.max_width, self.max_height))
 
@@ -989,9 +1072,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         x, y = point.x(), point.y()
         off = 0
         while blk.isValid():
-            rect = blk.layout().boundingRect()
-            if rect.top() <= y and rect.bottom() >= y:
-                layout = blk.layout()
+            layout = blk.layout()
+            rect = layout.boundingRect()
+            # Accents can paint above the first row's typographic bounds.
+            if y < rect.top() and blk.blockNumber() == 0 and self.native_ink.contains(point):
+                y = rect.top()
+            if rect.top() <= y <= rect.bottom():
                 for ii in range(layout.lineCount()):
                     line = layout.lineAt(ii)
                     ntr = line.naturalTextRect()
@@ -1002,7 +1088,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         )
                     if ruby_base_hit is not None:
                         return ruby_base_hit
-                    if ntr.top() < y and ntr.bottom() >= y:
+                    if ntr.top() <= y <= ntr.bottom():
                         off = line.xToCursor(point.x(), QTextLine.CursorBetweenCharacters)
                         relocated = self._relocated_spaces[
                             blk.blockNumber()
@@ -1016,7 +1102,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         off = max(off, line.textStart() + line.textLength())
                 break
             blk = blk.next()
-        return blk.position() + off
+        return self._document_position(blk, off)
 
     def layoutBlock(self, block: QTextBlock) -> int:
         doc = self.document()
@@ -1029,9 +1115,15 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._plain_line_cache.pop(block.blockNumber(), None)
         block.clearLayout()
         tl = block.layout()
+        # Keep Qt's shaped runs between repaints until the next clearLayout().
+        tl.setCacheEnabled(True)
 
         ruby_metrics = prepare_horizontal_ruby_layout(block)
         self._ruby_metrics.append(ruby_metrics)
+        if ruby_metrics and ruby_metrics.format_index.preedit_length:
+            self._preedit_block = block.blockNumber()
+            block_text = ruby_metrics.format_index.text
+            block_text_length = _utf16_length(block_text)
 
         option = doc.defaultTextOption()
         # maybe an option for it
@@ -1129,11 +1221,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 tgt_cfmt = self.largest_font_format(
                     blk_no, char_idx, char_idx + nchar
                 )
+                # An empty paragraph has no fragment until its IME text commits.
                 if tgt_cfmt is not None:
                     font = tgt_cfmt.font
-                    tbr, br = get_punc_rect('木fg', font.family(), font.pointSizeF(), font.weight(), font.italic())
-                    dy = -tbr.top() - line.ascent()
-                    idea_height = tbr.height()
+                tbr, _ = get_punc_rect('木fg', font.family(), font.pointSizeF(), font.weight(), font.italic())
+                dy = -tbr.top() - line.ascent()
+                idea_height = tbr.height()
 
             if idea_height == -1:
                 idea_height = block_height
@@ -1141,6 +1234,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             emphasis_over, emphasis_under = emphasis_margins(
                 block, line, vertical=False
             )
+            if emphasis_over or emphasis_under:
+                self._emphasis_blocks.add(blk_no)
             ruby_over, ruby_under = ruby_side_margins(
                 block, line, ruby_metrics, vertical=False
             )
@@ -1244,7 +1339,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 # At a soft-wrap boundary Qt owns the shared cursor position
                 # before the following visible glyph. Intermediate spaces and
                 # terminal spaces retain layout-owned caret rectangles.
-                self._space_caret_rects.pop(
+                self._caret_rects.pop(
                     block.position() + relocated_spaces[-1][0] + 1,
                     None,
                 )
@@ -1273,47 +1368,62 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             and not tl.formats() and not ruby_metrics
             and emphasis_over == 0.0 and emphasis_under == 0.0
             and not relocated_spaces
+            and not self._is_painting_stroke
             and tl.lineAt(0).textStart() == 0
             and tl.lineAt(0).textLength() == block_text_length
         ):
+            line = tl.lineAt(0)
             self._plain_line_cache[blk_no] = _PlainLineLayout(
                 self._plain_line_key(block, block_text),
                 idea_height, dy, line_advance, shrink_width,
+                line_glyph_bounds(line).translated(-line.position()),
             )
         return 1
 
     def draw(self, painter: QPainter, context: QAbstractTextDocumentLayout.PaintContext) -> None:
         doc = self.document()
         self._observe_paint_context(context)
-        self.deferred_cursor_position = context.cursorPosition
+        cursor_position = context.cursorPosition
+        self.deferred_cursor_position = cursor_position
         painter.save()
         painter.setPen(context.palette.color(QPalette.ColorRole.Text))
         block = doc.firstBlock()
         cursor_block = None
         render_delegate = self.render_delegate
+        selected = context.selections
+        clip = context.clip if context.clip.isValid() else QRectF()
+        clip_delegate = render_delegate is not None and clip.isValid()
         while block.isValid():
-            blpos = block.position()
             layout = block.layout()
-            bllen = block.length()
-            if _block_cursor_position(block, context.cursorPosition) >= 0:
+            number = block.blockNumber()
+            ruby = self._ruby_metrics[number]
+            if cursor_position != -1 and _block_cursor_position(block, cursor_position) >= 0:
                 cursor_block = block
-            self._paint_space_selection(painter, block, context)
-            self._paint_ruby_selection_backgrounds(
-                painter, block, context
-            )
-            if render_delegate is None:
+            if selected:
+                self._paint_space_selection(painter, block, context)
+                if ruby:
+                    self._paint_ruby_selection_backgrounds(painter, block, context)
+            if render_delegate is None and not ruby:
+                blpos = block.position()
+                bllen = block.length()
                 selections = []
-                for sel in context.selections:
+                for sel in selected:
                     selStart = sel.cursor.selectionStart() - blpos
                     selEnd = sel.cursor.selectionEnd() - blpos
                     if selStart < bllen and selEnd > 0 and selEnd > selStart:
-                        for start, end in selection_segments_excluding(
-                            max(0, selStart),
-                            min(block.length() - 1, selEnd),
-                            self._relocated_spaces[
-                                block.blockNumber()
-                            ].values(),
-                        ):
+                        first, last = max(0, selStart), min(bllen - 1, selEnd)
+                        exclusions = self._relocated_spaces[number].values()
+                        # QTextCursor omits the transient units that QTextLayout
+                        # inserts before the suffix. Leave the IME ink visible.
+                        insertion = layout.preeditAreaPosition()
+                        if 0 <= insertion < last:
+                            length = _utf16_length(layout.preeditAreaText())
+                            last += length
+                            if first >= insertion:
+                                first += length
+                            else:
+                                exclusions = (*exclusions, (insertion, insertion + length))
+                        for start, end in selection_segments_excluding(first, last, exclusions):
                             o = QTextLayout.FormatRange()
                             o.start = start
                             o.length = end - start
@@ -1326,65 +1436,36 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                         for start, end in selection_segments_excluding(
                             l.textStart(),
                             l.textStart() + l.textLength(),
-                            self._relocated_spaces[
-                                block.blockNumber()
-                            ].values(),
+                            self._relocated_spaces[number].values(),
                         ):
                             o = QTextLayout.FormatRange()
                             o.start = start
                             o.length = end - start
                             o.format = sel.format
                             selections.append(o)
-                clip = context.clip if context.clip.isValid() else QRectF()
-                if self._ruby_metrics[block.blockNumber()]:
-                    ruby_context = paint_context_without_selection_ranges(
-                        self.document(),
-                        block,
-                        context,
-                        self._relocated_spaces[
-                            block.blockNumber()
-                        ].values(),
+                native_outline = bllen >= 128 and (
+                    self._is_painting_stroke
+                    or any(
+                        entry.format.textOutline().style() != Qt.PenStyle.NoPen
+                        for entry in layout.formats()
                     )
-                    for line_number in range(layout.lineCount()):
-                        self._draw_ruby_base_line(
-                            painter,
-                            block,
-                            line_number,
-                            ruby_context,
-                        )
+                )
+                # Only long, outlined lines benefit from the path engine.
+                if native_outline and any(
+                    layout.lineAt(index).textLength() >= 128 for index in range(layout.lineCount())
+                ):
+                    draw_native_layout(layout, painter, selections, clip)
                 else:
-                    native_outline = bllen >= 128 and (
-                        self._is_painting_stroke
-                        or any(
-                            entry.format.textOutline().style() != Qt.PenStyle.NoPen
-                            for entry in layout.formats()
-                        )
-                    )
-                    # Short wrapped lines already rasterize cheaply. Forwarding
-                    # an entire long paragraph through the path engine adds
-                    # overhead unless a shaped line itself contains many units.
-                    long_native_line = native_outline and any(
-                        layout.lineAt(index).textLength() >= 128
-                        for index in range(layout.lineCount())
-                    )
-                    if long_native_line:
-                        draw_native_layout(layout, painter, selections, clip)
-                    else:
-                        layout.draw(painter, QPointF(), selections, clip)
+                    layout.draw(painter, QPointF(), selections, clip)
             else:
-                if context.clip.isValid():
+                if clip_delegate:
                     painter.save()
-                    painter.setClipRect(context.clip, Qt.ClipOperation.IntersectClip)
+                    painter.setClipRect(clip, Qt.ClipOperation.IntersectClip)
                 try:
                     delegated_context = paint_context_without_selection_ranges(
-                        self.document(),
-                        block,
-                        context,
-                        self._relocated_spaces[
-                            block.blockNumber()
-                        ].values(),
+                        doc, block, context, self._relocated_spaces[number].values(),
                     )
-                    if self._ruby_metrics[block.blockNumber()]:
+                    if ruby:
                         for line_number in range(layout.lineCount()):
                             self._draw_ruby_base_line(
                                 painter,
@@ -1397,35 +1478,27 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                             painter, block, delegated_context
                         )
                 finally:
-                    if context.clip.isValid():
+                    if clip_delegate:
                         painter.restore()
-            for line_number in range(layout.lineCount()):
-                line = layout.lineAt(line_number)
-                if line.isValid() and line.textLength() > 0:
-                    for placement in self._ruby_line_placements(
-                        block, line, context
-                    ):
-                        draw_ruby_placement(painter, placement)
-                    draw_emphasis_marks(
-                        painter,
-                        block,
-                        line,
-                        context,
-                        vertical=False,
-                        side_offsets=ruby_side_margins(
-                            block,
-                            line,
-                            self._ruby_metrics[block.blockNumber()],
-                            vertical=False,
-                        ),
-                    )
+            # Layout already identified annotated blocks. Avoid resolving rich
+            # text spans again on every repaint of ordinary text.
+            if ruby or number in self._emphasis_blocks:
+                for line_number in range(layout.lineCount()):
+                    line = layout.lineAt(line_number)
+                    if line.isValid() and line.textLength() > 0:
+                        for placement in self._ruby_line_placements(block, line, context):
+                            draw_ruby_placement(painter, placement)
+                        draw_emphasis_marks(
+                            painter, block, line, context, vertical=False,
+                            side_offsets=ruby_side_margins(block, line, ruby, vertical=False),
+                        )
             block = block.next()
 
         if self.foreground_pixmap is not None:
             painter.drawPixmap(0, 0, self.foreground_pixmap)
 
         if not self.defer_cursor_paint:
-            cursor_rect = self.source_cursor_rect(context.cursorPosition)
+            cursor_rect = self.source_cursor_rect(cursor_position)
             if cursor_rect is not None and not cursor_rect.isEmpty():
                 painter.setCompositionMode(
                     QPainter.CompositionMode.RasterOp_NotDestination
@@ -1434,7 +1507,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             elif cursor_block is not None:
                 block = cursor_block
                 layout = block.layout()
-                cpos = _block_cursor_position(block, context.cursorPosition)
+                cpos = _block_cursor_position(block, cursor_position)
                 if cpos >= 0:
                     layout.drawCursor(painter, QPointF(0, 0), cpos, 1)
 

@@ -12,6 +12,7 @@ from qtpy.QtCore import QPointF, QRectF
 from qtpy.QtGui import QColor, QImage, QPainter, QPixmap, QTextCursor
 from qtpy.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
 
+from _text_annotation_test_support import TextAnnotationTestCase
 from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.text_engine.annotations import (
@@ -105,11 +106,7 @@ class TextAlphaMaskRasterTest(unittest.TestCase):
             )
 
 
-class TextAlphaMaskRendererTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class TextAlphaMaskRendererTest(TextAnnotationTestCase):
     @classmethod
     def _item(
         cls,

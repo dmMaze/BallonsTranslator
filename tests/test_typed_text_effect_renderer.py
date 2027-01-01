@@ -60,6 +60,7 @@ from ballontranslator.ui.text_engine.effects.shadow import (
 )
 from ballontranslator.utils.fontformat import (
     FontFormat,
+    ProjectiveTextTransform,
     SineTextTransform,
     TextTransformStack,
 )
@@ -299,6 +300,33 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         if owns_scene:
             scene.removeItem(item)
         return pixmap2ndarray(image, keep_alpha=True)
+
+    def test_projected_synthetic_bold_stays_inside_paint_bounds(self) -> None:
+        item = TextBlkItem(TextBlock(
+            _bounding_rect=[120.25, 80.25, 24, 88], translation='와', text_layout_version=1,
+            fontformat=FontFormat(font_size=48, vertical=False, alignment=0),
+        ), 0)
+        item.set_export_effect_render(True)
+        item.set_text_transform(TextTransformStack((
+            ProjectiveTextTransform(rotation_y=25, perspective=.4),
+        )))
+        item.set_text_effects(TextEffectStack(effects=(SyntheticBoldEffect(x=.05, y=.05),)))
+        alpha = self._render(item)[..., 3]
+        y, x = np.where(alpha > 128)
+        self.assertIsNone(item.export_effect_error)
+        self.assertGreater(x.size, 0)
+        # _render translates the scene by 30 pixels. Allow for edge sampling.
+        bounds = item.sceneBoundingRect().translated(30, 30).adjusted(-2, -2, 2, 2)
+        self.assertTrue(bounds.contains(QPointF(float(x.min()), float(y.min()))))
+        self.assertTrue(bounds.contains(QPointF(float(x.max()), float(y.max()))))
+
+        # Once a glyph overflows, narrowing the frame must not stretch or crop it.
+        item.setRect([120.25, 80.25, 8, 88])
+        self.assertEqual(item.logical_unpadded_rect().width(), 8)
+        np.testing.assert_array_equal(self._render(item)[..., 3], alpha)
+        item.setPlainText('i')
+        item.setPlainText('와')
+        np.testing.assert_array_equal(self._render(item)[..., 3], alpha)
 
     def test_bubble_stroke_and_bold_follow_live_shape_and_toggle(self) -> None:
         shape = BubbleShape((0, 0, 320, 240), (
@@ -2165,8 +2193,10 @@ class TypedTextEffectRendererTest(unittest.TestCase):
 
         feedback = item.effect_renderer._editing_feedback_context(context)
 
-        self.assertEqual(len(feedback.selections), 2)
-        replay_format = feedback.selections[1].format
+        # PySide6 borrows the format from the returned selection.
+        selections = feedback.selections
+        self.assertEqual(len(selections), 2)
+        replay_format = selections[1].format
         self.assertEqual(replay_format.foreground().color().alpha(), 0)
         self.assertEqual(
             replay_format.background().color(), QColor('#3f51b5')

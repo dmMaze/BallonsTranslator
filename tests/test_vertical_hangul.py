@@ -82,6 +82,18 @@ class VerticalHangulTest(unittest.TestCase):
         for position in range(len(text)):
             self.assertEqual(self._ink(items[0], position), self._ink(items[1], position * 2))
 
+    def test_edit_below_first_column_in_short_frame(self) -> None:
+        item = self._item('안하세요')
+        item.setLetterSpacing(.5)
+        item.set_size(220, 15, set_layout_maxsize=True)
+        ink = self._ink(item, 0)
+        point = QPointF(ink.center().x(), ink.bottom() - 1)
+        self.assertGreater(point.y(), item.logical_unpadded_rect().bottom())
+        self.assertTrue(item.contains(point))
+        item.startEdit(point)
+        item.textCursor().insertText('녕')
+        self.assertEqual(item.toPlainText(), '안녕하세요')
+
     def test_hangul_placement_preserves_mixed_text_flow_and_annotations(self) -> None:
         text = '아A木、야12어여'
         for standard in (True, False):

@@ -15,6 +15,7 @@ from qtpy.QtGui import (
     QPixmap,
     QTextCharFormat,
     QTextCursor,
+    QTextDocument,
     QTextLayout,
 )
 from qtpy.QtWidgets import QStyle, QStyleOptionGraphicsItem, QWidget
@@ -42,6 +43,7 @@ from ballontranslator.utils.text_effects import (
 )
 from ...misc import ndarray2pixmap, pixmap2ndarray
 from ..horizontal_layout import HorizontalTextDocumentLayout
+from ..layout import SceneTextLayout
 from ..vertical_layout import VerticalTextDocumentLayout
 from .alpha_mask import render_text_alpha_mask
 from .blend import CUSTOM_BLEND_MODES, composite_custom_blend_rgba
@@ -340,10 +342,14 @@ class TextEffectRenderer:
             self._effective_mask_generation(),
         )
 
+    def _suppress_image_layers(self) -> bool:
+        # An IME event can outlive the editor's focus during a page switch.
+        return not self.export_render and (self.pre_editing or self.item.isEditing())
+
     def _surface_effect_key(self, stack: TextEffectStack) -> tuple:
         """Return pixel inputs, excluding opacity and suppressed Image layers."""
         effects = stack.effects
-        if self.item.isEditing() and not self.export_render:
+        if self._suppress_image_layers():
             effects = tuple(
                 effect for effect in effects
                 if not isinstance(effect, ImageEffect)
@@ -357,11 +363,7 @@ class TextEffectRenderer:
         suppress_editing: bool = True,
     ) -> Tuple[ImageEffect, ...]:
         active = self.effective_text_effects() if stack is None else stack
-        if (
-            suppress_editing
-            and self.item.isEditing()
-            and not self.export_render
-        ):
+        if suppress_editing and self._suppress_image_layers():
             return ()
         return tuple(
             effect
@@ -464,7 +466,7 @@ class TextEffectRenderer:
         if image_rasters is None:
             image_rasters = {}
         hollow = self._hollow_enabled()
-        editing = self.item.isEditing() and not self.export_render
+        editing = self._suppress_image_layers()
         nodes = []
         for index, effect in reversed(tuple(enumerate(
             self.effective_text_effects().effects
@@ -883,7 +885,6 @@ class TextEffectRenderer:
         state = self._peek_raster_state()
         if (
             state is not None
-            and (not self.pre_editing or self._export_active)
             and not state.cache_dirty
             and state.cache_rendered_generation == state.cache_generation
             and state.cache_input_key != self._effect_cache_input_key()
@@ -1856,6 +1857,41 @@ class TextEffectRenderer:
         )
         return cv2.dilate(alpha, kernel, borderType=cv2.BORDER_CONSTANT)
 
+    @staticmethod
+    def _settle_native_fonts(doc: QTextDocument) -> None:
+        """Reset the fractional glyph origin after reflow, including fallback fonts."""
+        fonts = set()
+        block = doc.firstBlock()
+        while block.isValid():
+            runs = block.layout().glyphRuns(0, block.length() - 1)
+            fonts.update(run.rawFont() for run in runs)
+            block = block.next()
+        for font in fonts:
+            space = font.glyphIndexesForString(' ') if font.isValid() else ()
+            if space and space[0]:
+                font.alphaMapForGlyph(space[0])
+
+    def _draw_outline_clone(
+        self, layout: SceneTextLayout, painter: QPainter,
+    ) -> None:
+        """Place the temporary outline on the same grid as the live glyphs.
+
+        >>> callable(TextEffectRenderer._draw_outline_clone)
+        True
+        """
+        # Share the live profile's raster, including uncommitted anchor edits.
+        doc = layout.document()
+        layout.setPaintDevice(self.layout.paintDevice())
+        layout.flow_profile = self.layout.flow_profile
+        if not self.pre_editing:
+            layout._draw_offset = self.layout._draw_offset
+        layout.setMaxSize(self.layout.max_width, self.layout.max_height, False)
+        doc.setDocumentLayout(layout)
+        layout.relayout_on_changed = False
+        if isinstance(layout, HorizontalTextDocumentLayout) and layout.flow_profile is not None:
+            self._settle_native_fonts(doc)
+        doc.drawContents(painter)
+
     def _paint_uniform_synthetic_bold(self, painter: QPainter) -> bool:
         """Paint one native outlined fill for equal-axis elliptical expansion.
 
@@ -1898,14 +1934,7 @@ class TextEffectRenderer:
                     )
                     cursor.mergeCharFormat(selection.format)
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
-                layout.flow_profile = self.layout.flow_profile
-                layout._draw_offset = self.layout._draw_offset
-                layout.setMaxSize(
-                    self.layout.max_width, self.layout.max_height, False
-                )
-                doc.setDocumentLayout(layout)
-                layout.relayout_on_changed = False
-                doc.drawContents(painter)
+                self._draw_outline_clone(layout, painter)
             else:
                 self._paint_live_layout(painter, context)
             return True
@@ -2276,14 +2305,8 @@ class TextEffectRenderer:
             if self.fontformat.vertical
             else HorizontalTextDocumentLayout(doc, self.fontformat)
         )
-        # Share the live profile's raster, including uncommitted anchor edits.
-        layout.flow_profile = self.layout.flow_profile
-        layout._draw_offset = self.layout._draw_offset
         layout._is_painting_stroke = True
-        layout.setMaxSize(self.layout.max_width, self.layout.max_height, False)
-        doc.setDocumentLayout(layout)
-        layout.relayout_on_changed = False
-        doc.drawContents(painter)
+        self._draw_outline_clone(layout, painter)
 
         if isinstance(self.layout, HorizontalTextDocumentLayout):
             live = self.document().firstBlock()
@@ -4436,10 +4459,8 @@ class TextEffectRenderer:
             self.repainting
             or (self.layout is not None and not self.layout.relayout_on_changed)
             or (self.reshaping and not self._export_active)
-            or (self.pre_editing and not self._export_active)
         ):
-            # Avoid reshape/reentrant work. During IME, reuse the preedit-free
-            # cache because PaintContext cannot exclude active preedit glyphs.
+            # Avoid reshape/reentrant work.
             # Formatting callers rebuild and repaint after resuming layout.
             # Until then, both foreground and stroke-clone placement are stale.
             return
@@ -4457,7 +4478,7 @@ class TextEffectRenderer:
         )
         if planned_here:
             self.item.refresh_cache_policy(retained)
-        empty = self.document().isEmpty()
+        empty = self.document().isEmpty() and not self.pre_editing
 
         # Immediate transitions already prepared this exact immutable plan.
         if not geometry_prepared:
@@ -4952,13 +4973,10 @@ class TextEffectRenderer:
             )
             if plan.mode == 'full':
                 if (
-                    (not self.pre_editing or self._export_active)
-                    and (
-                        self.background_pixmap is None
-                        or self.background_pixmap_scale != plan.tier
-                        or self.cache_dirty
-                        or stale
-                    )
+                    self.background_pixmap is None
+                    or self.background_pixmap_scale != plan.tier
+                    or self.cache_dirty
+                    or stale
                 ):
                     self.repaint_background(
                         requested_scale,

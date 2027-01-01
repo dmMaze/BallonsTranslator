@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt
 from qtpy.QtGui import (
     QColor,
@@ -32,6 +33,7 @@ except ImportError:
 from ballontranslator.ui import shared_widget as SW
 from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.custom_widget import SizeComboBox
+from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.text_engine.formatting.commands import (
     ffmt_change_letter_spacing,
     ffmt_change_standard_vertical_roman_alignment,
@@ -63,6 +65,7 @@ from ballontranslator.utils import shared
 from ballontranslator.utils.fontformat import (
     BendTextTransform,
     FontFormat,
+    ProjectiveTextTransform,
     TextAlignment,
     TextTransformStack,
 )
@@ -178,6 +181,47 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                 ).bounds)
             block = block.next()
         return tuple(ink)
+
+    def test_narrow_frame_preserves_the_complete_glyph(self) -> None:
+        scene = QGraphicsScene(0, 0, 400, 300)
+
+        def ink_size() -> np.ndarray:
+            image = QImage(400, 300, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            with QPainter(image) as painter:
+                scene.render(painter)
+            alpha = pixmap2ndarray(image, keep_alpha=True)[..., 3]
+            return np.ptp(np.argwhere(alpha > 48), axis=0)
+
+        for vertical, text in ((False, '바'), (False, 'W'), (True, '東'), (True, 'É')):
+            with self.subTest(vertical=vertical, text=text):
+                item = self._make_overflow_item(standard=True, vertical=vertical, text=text, font_size=48)
+                item.set_ui_guide_suppressed(True)
+                scene.addItem(item)
+                item.setLetterSpacing(.75)
+                item.set_text_transform(TextTransformStack((ProjectiveTextTransform(vertical_scale=1.2),)))
+                item.setRect([140, 90, 120, 120])
+                full = ink_size()
+                frame = (
+                    QRectF(140, 90, 120, max(24, item.layout.minSize()[0]))
+                    if vertical else QRectF(140, 90, 14, 120)
+                )
+                item.setRect(frame)
+                np.testing.assert_allclose(ink_size(), full, rtol=0, atol=1)
+                self.assertEqual(item.absBoundingRect(qrect=True), frame)
+                scene.removeItem(item)
+
+    def test_first_column_stays_put_after_the_first_cell_grows_the_frame(self) -> None:
+        item = self._make_overflow_item(
+            alignment=TextAlignment.Right, standard=True, text='GO',
+            bounds=(300, 30), font_size=52,
+        )
+        size = item.layout.minSize()
+        first = item.layout.source_cursor_rect(0)
+        self.assertGreater(size[0], 30)
+        item.layout.reLayoutEverything()
+        self.assertEqual(item.layout.minSize(), size)
+        self.assertEqual(item.layout.source_cursor_rect(0), first)
 
     def test_rotated_roman_ink_extends_real_item_geometry_after_resize(self):
         for alignment in (
@@ -310,7 +354,7 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
         self.assertTrue(item.shape().contains(outside))
         self.assertIn(item, scene.items(item.mapToScene(outside)))
 
-    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self):
+    def test_upright_roman_and_horizontal_paths_keep_native_bounds(self) -> None:
         for alignment in (
             TextAlignment.Left,
             TextAlignment.Center,
@@ -332,10 +376,13 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                         item.logical_unpadded_rect().width(), width
                     )
                     self.assertTrue(item.layout.base_ink_bounds().isEmpty())
-                    self.assertEqual(
-                        item.geometry_controller.source_paint_rect(),
-                        item.geometry_controller.source_rect(),
-                    )
+                    paint = item.geometry_controller.source_paint_rect()
+                    frame = item.geometry_controller.source_rect()
+                    # Depending on DPI, 205 px may cut into the last column.
+                    target = item.shape().boundingRect()
+                    self.assertTrue(paint.contains(target))
+                    if frame.contains(target):
+                        self.assertEqual(paint, frame)
 
         item = self._make_overflow_item(vertical=False)
 

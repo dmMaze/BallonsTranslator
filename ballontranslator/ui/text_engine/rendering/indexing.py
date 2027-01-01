@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 
 from qtpy.QtCore import QRegularExpression, QTextBoundaryFinder
+from qtpy.QtGui import QTextBlock, QTextCharFormat
 
 
 @lru_cache(maxsize=1024)
@@ -29,6 +30,60 @@ def _document_offset(offset: int, start: int, length: int) -> int:
     [0, 1, 1, 1, 2]
     """
     return offset - min(length, max(0, offset - start))
+
+
+def _text_with_preedit(text: str, position: int, preedit: str) -> str:
+    """Insert native composition at a Qt UTF-16 boundary.
+
+    >>> _text_with_preedit('𠮷本', 2, '한')
+    '𠮷한本'
+    """
+    index = bisect_left(_utf16_boundaries(text), position)
+    return text[:index] + preedit + text[index:]
+
+
+def _preedit_range(start: int, end: int, at: int, size: int) -> tuple[int, int]:
+    """A boundary preedit belongs to the preceding run, except at offset zero.
+
+    >>> _preedit_range(0, 1, 1, 2), _preedit_range(1, 2, 1, 2)
+    ((0, 3), (3, 4))
+    """
+    return (start + size if start and start >= at else start, end + size if end >= at else end)
+
+
+def visible_formats(
+    block: QTextBlock, start: int, end: int,
+) -> tuple[tuple[int, int, QTextCharFormat], ...]:
+    """Clip document fragments to a visible UTF-16 interval, including IME text.
+
+    >>> callable(visible_formats)
+    True
+    """
+    native = block.layout()
+    at, size = native.preeditAreaPosition(), _utf16_length(native.preeditAreaText())
+    lookup = getattr(block.document().documentLayout(), 'fragment_format_ranges', None)
+    if lookup is not None:
+        if not size or end <= at:
+            return lookup(block.blockNumber(), start, end)
+        # Include the insertion's owner even for a line of only preedit text.
+        first = start if start < at else max(0, at - 1, start - size)
+        spans = lookup(block.blockNumber(), first, max(1, at, end - size))
+    else:
+        # Detached Qt documents have no SceneTextLayout index.
+        spans = []
+        it = block.begin()
+        while not it.atEnd():
+            fragment = it.fragment()
+            lo = fragment.position() - block.position()
+            spans.append((lo, lo + fragment.length(), fragment.charFormat()))
+            it += 1
+
+    result = []
+    for lo, hi, fmt in spans:
+        lo, hi = _preedit_range(lo, hi, at, size)
+        if lo < end and hi > start:
+            result.append((max(lo, start), min(hi, end), fmt))
+    return tuple(result)
 
 
 def _utf16_slice(text: str, start: int, length: int) -> str:

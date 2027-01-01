@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 import math
 from numbers import Real
@@ -146,6 +146,7 @@ class FlowUnit:
     breakable: bool
     mandatory: bool
     penalty: float
+    split_word: bool = False
 
 
 def _flow_break_penalty(before: str, after: str) -> float:
@@ -172,7 +173,9 @@ def _flow_break_penalty(before: str, after: str) -> float:
     return 100.
 
 
-def measure_flow_units(layout: 'SceneTextLayout', vertical: bool) -> list[FlowUnit]:
+def measure_flow_units(
+    layout: 'SceneTextLayout', vertical: bool, column_limit: float = math.inf,
+) -> list[FlowUnit]:
     """Reuse Qt's first layout pass; never reshape text in a second model."""
     # shortcut: Ruby and bidi keep Qt wrapping; balance them when their shaped
     # base/reading units and visual-order spans can be measured without loss.
@@ -232,9 +235,14 @@ def measure_flow_units(layout: 'SceneTextLayout', vertical: bool) -> list[FlowUn
                 unit = FlowUnit(block.position() + stop, advance, trailing,
                                 breakable, final, penalty)
                 if units and not units[-1].breakable and not units[-1].mandatory:
-                    previous = units.pop()
-                    unit = FlowUnit(unit.end, previous.advance + unit.advance, unit.trailing,
-                                    unit.breakable, unit.mandatory, unit.penalty)
+                    previous = units[-1]
+                    if previous.advance + advance - trailing > column_limit + .1:
+                        # One word outgrew every column. Preserve the other
+                        # legal breaks and report the forced split as overflow.
+                        units[-1] = replace(previous, breakable=True, mandatory=True, split_word=True)
+                    else:
+                        units.pop()
+                        unit = replace(unit, advance=previous.advance + advance)
                 units.append(unit)
                 if len(units) > 1024:
                     return []
@@ -434,9 +442,15 @@ class BubbleFlow:
                 tight = sum(heights) < required and max(heights) - min(heights) > .5
                 if room > .5 and (tight or max(drift, abs(axis - center)) > self.extent / 4):
                     offsets.extend(sign * room * part / 4 for part in range(1, 5) for sign in (-1, 1))
+            centered = slots
             for offset in offsets:
                 if offset:
                     slots, axis = self.bands(count, offset)
+                    # Moving every column into a narrower part of the contour
+                    # can reduce slack but never clears a cut corner.
+                    if all(a.top() <= b.top() and a.bottom() >= b.bottom()
+                           for a, b in zip(centered, slots)):
+                        continue
                 widths = [slot.height() if self.vertical else slot.width() for slot in slots]
                 capacity = sum(widths)
                 if capacity + .1 * count < required or min(widths) < 1.:
@@ -469,7 +483,10 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] 
     padding = layout.effectPadding()
     # Font metrics and raw glyph paths can disagree by a fractional pixel at
     # the baseline; this must not reject every size in an otherwise roomy box.
-    frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(-.5, -.5, .5, .5)
+    tolerance = 1. if layout.flow_profile is None else .5
+    frame = QRectF(padding, padding, rect.width(), rect.height()).adjusted(
+        -tolerance, -tolerance, tolerance, tolerance,
+    )
     if layout.flow_profile is not None:
         slot = layout.flow_slots[0]
         inset = _bubble_inset(slot.width() if layout.fontformat.vertical else slot.height())

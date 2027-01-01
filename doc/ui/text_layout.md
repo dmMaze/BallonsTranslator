@@ -30,8 +30,9 @@ Qt remains the editable text model and shaper. The custom layouts place Qt
 - Qt positions are UTF-16 code units. Use the shared UTF-16 and grapheme helpers
   wherever Python strings meet Qt positions; never expose a caret inside a
   surrogate pair or grapheme cluster.
-- Effect padding and visible ink overflow belong to source geometry, not the
-  persistent logical rectangle.
+- Layout owns per-line ink and decoration bounds. Notify the scene before
+  replacing overflowing ink, including shrinking rotated runs. Keep the
+  saved frame independent of paint overflow and effect padding.
 
 `TextBlock.text_layout_version` versions item-wide layout semantics. Missing or
 version-zero vertical blocks migrate to right alignment, matching their earlier
@@ -85,7 +86,8 @@ indivisible; mono Ruby may wrap only between base/reading pairs. Each unit uses
 the larger of its base and annotation advances, and the shorter run is spaced
 within that cell. Horizontal Ruby appears above or below; vertical Ruby remains
 upright on the right or left. Ruby and TCY cannot overlap, and automatic Ruby
-overhang is not supported.
+overhang is not supported. Use the same annotation metrics for side margins
+and painting, including when the base font came from CSS pixels.
 
 ## Flow and spacing
 
@@ -149,8 +151,9 @@ aligns each line on one axis derived from the usable spans. Left/Right and
 Top/Bottom wrap from a shared edge, then center the widest used row or tallest
 used column as far as each line's own margin allows. Shorter lines keep the
 shared edge. Vertical Top/Bottom groups can move sideways when a cut corner
-would otherwise push the text away from the usable center. Whitespace and
-caret cells move with the glyphs.
+would otherwise push the text away from the usable center. A word too long
+for any column can split without discarding the other word boundaries.
+The fit still reports overflow. Whitespace and caret cells move with the glyphs.
 
 **Typesetting → Auto layout bubble margin** is visible when **Auto layout** is
 checked. The saved margin also applies to manual bubble wrapping. It ranges from
@@ -243,7 +246,9 @@ the same resize.
 
 `vertical_line_placement()` is the shared boundary for rotated glyphs, TCY,
 emphasis, Glyph Slant, effects, and editing geometry. Ligatures and joined glyphs
-may change shaping, but not the logical UTF-16 editing range.
+may change shaping, but not the logical UTF-16 editing range. During IME
+composition, `visible_formats()` maps committed fragments onto the temporary
+layout for glyphs, backgrounds, and Ruby.
 
 Document backgrounds paint below selection, and glyph ink paints above it.
 Foreground and effect layouts must reuse the same settled offsets. Caches tied

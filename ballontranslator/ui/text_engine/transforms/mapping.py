@@ -153,8 +153,9 @@ def projective_transform_matrix(
     ... )
     >>> matrix.type() == QTransform.TransformationType.TxProject
     True
-    >>> matrix.map(QPointF(50, 25))
-    PyQt6.QtCore.QPointF(50.0, 25.0)
+    >>> center = matrix.map(QPointF(50, 25))
+    >>> center.x(), center.y()
+    (50.0, 25.0)
     """
     if transform.is_neutral():
         return QTransform()
@@ -623,9 +624,13 @@ class CompositeTextTransformMapper:
         for polygon in path.toSubpathPolygons():
             if not polygon:
                 continue
-            points = [self.forward_point(polygon[0])]
-            for start, end in zip(polygon, polygon[1:]):
+            # PySide6 QPolygonF does not support slicing.
+            edges = iter(polygon)
+            start = next(edges)
+            points = [self.forward_point(start)]
+            for end in edges:
                 self._append_mapped_edge(points, start, end, points[-1], self.forward_point(end), 0)
+                start = end
             mapped.moveTo(points[0])
             for point in points[1:]:
                 mapped.lineTo(point)

@@ -154,6 +154,28 @@ class VerticalInteractionTest(unittest.TestCase):
                 self.assertEqual(item.toPlainText(), text)
                 item.endEdit(keep_focus=False)
 
+    def test_hangul_preedit_occupies_its_committed_vertical_cell(self) -> None:
+        for text, position, syllable in (('', 0, '한'), ('한', 1, '글'), ('😀한!', 3, '글')):
+            with self.subTest(text=text):
+                item = self._start_editor(text)
+                cursor = item.textCursor()
+                cursor.setPosition(position)
+                item.setTextCursor(cursor)
+                steps = item.document().availableUndoSteps()
+                item.inputMethodEvent(QInputMethodEvent(syllable, []))
+                self.assertEqual(item.toPlainText(), text)
+                self.assertEqual(item.document().availableUndoSteps(), steps)
+                block = cursor.block()
+                cell = block.layout().lineForTextPosition(position).position()
+                # Qt encodes the cursor after one preedit unit as -(1 + 2).
+                caret = item.layout.source_cursor_rect(-3)
+                commit = QInputMethodEvent()
+                commit.setCommitString(syllable)
+                item.inputMethodEvent(commit)
+                self.assertEqual(cell, block.layout().lineForTextPosition(position).position())
+                self.assertEqual(caret, item.layout.source_cursor_rect(position + 1))
+                item.endEdit(keep_focus=False)
+
     def test_cancelling_preedit_preserves_wrapped_vertical_frame(self) -> None:
         item = self._start_editor('木木木A😀')
         item.set_size(100, 60, set_layout_maxsize=True)

@@ -11,6 +11,7 @@ from qtpy.QtGui import (
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
+    QTextLine,
     QTransform,
 )
 
@@ -38,20 +39,39 @@ def _format_cache_key(char_format: QTextCharFormat) -> bytes:
     return bytes(data)
 
 
-def _glyph_bounds(document: QTextDocument) -> QRectF:
-    line = document.firstBlock().layout().lineAt(0)
+def line_glyph_bounds(
+    line: QTextLine, start: int = -1, length: int = -1, *,
+    decorations: list[QRectF] | None = None,
+) -> QRectF:
+    """Measure shaped ink, optionally collecting decorations separately for hit testing.
+
+    >>> callable(line_glyph_bounds)
+    True
+    """
     bounds = QRectF()
-    for run in line.glyphRuns():
+    for run in line.glyphRuns(start, length):
         raw_font = run.rawFont()
-        for glyph_index, position in zip(
-            run.glyphIndexes(), run.positions()
-        ):
-            candidate = raw_font.boundingRect(glyph_index).translated(position)
-            bounds = (
-                QRectF(candidate)
-                if bounds.isNull()
-                else bounds.united(candidate)
-            )
+        positions = run.positions()
+        if positions and (run.underline() or run.overline() or run.strikeOut()):
+            # Include the decoration itself, not the full line leading.
+            span = run.boundingRect()
+            width = max(1.0, raw_font.lineThickness())
+            baseline = positions[0].y()
+            offsets = []
+            if run.underline():
+                offsets.append(raw_font.underlinePosition())
+            if run.overline():
+                offsets.append(-raw_font.ascent())
+            if run.strikeOut():
+                offsets.append(-raw_font.ascent() / 3)
+            for offset in offsets:
+                rect = QRectF(span.left(), baseline + offset - width, span.width(), 2 * width)
+                if decorations is None:
+                    bounds = bounds.united(rect)
+                else:
+                    decorations.append(rect)
+        for glyph_index, position in zip(run.glyphIndexes(), positions):
+            bounds = bounds.united(raw_font.boundingRect(glyph_index).translated(position))
     return bounds
 
 
@@ -64,7 +84,7 @@ def _build_native_text_document(
     document.setDocumentMargin(0.0)
     QTextCursor(document).insertText(text, char_format)
     document.adjustSize()
-    glyph_bounds = _glyph_bounds(document)
+    glyph_bounds = line_glyph_bounds(document.firstBlock().layout().lineAt(0))
     ink_bounds = QRectF(glyph_bounds)
     outline = char_format.textOutline()
     if outline.style() != Qt.PenStyle.NoPen and outline.widthF() > 0.0:
