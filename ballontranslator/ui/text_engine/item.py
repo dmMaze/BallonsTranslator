@@ -46,6 +46,9 @@ from .font_family import (
     qfont_with_family,
 )
 from .editing.context_menu import create_text_edit_context_menu
+from .editing.input_method import (
+    InputMethod, TextEditHistoryMixin, align_preedit_cursor, inserted_text, prepare_preedit_key, publish_change,
+)
 from ..misc import td_pattern, table_pattern
 from .horizontal_layout import HorizontalTextDocumentLayout
 from .layout import DocumentFontSizes, font_point_size
@@ -173,7 +176,7 @@ class _OrderBadgeItem(QGraphicsItem):
         self.update()
 
 
-class TextBlkItem(QGraphicsTextItem):
+class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
 
     begin_edit = Signal(int)
     end_edit = Signal(int)
@@ -222,9 +225,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.change_from: int = 0
         self.change_removed: int = 0
         self.change_added: int = 0
-        self.input_method_from = -1
-        self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method = InputMethod()
         self.block_change_signal = False
         self._vertical_navigation_y: Optional[float] = None
 
@@ -256,70 +257,14 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
         self._vertical_navigation_y = None
-        if not self.pre_editing:
-            cursor = self.textCursor()
-            self.input_method_from = cursor.selectionStart()
-            self.input_method_removed = (
-                cursor.selectionEnd() - cursor.selectionStart()
-            )
-        if e.preeditString() == '':
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
-        replacement_length = e.replacementLength()
-        replacement_start = None
-        replacement_end = None
-        if replacement_length > 0:
-            cursor = self.textCursor()
-            document_end = max(0, self.document().characterCount() - 1)
-            replacement_start = max(
-                0,
-                min(
-                    document_end,
-                    cursor.position() + e.replacementStart(),
-                ),
-            )
-            replacement_end = min(
-                document_end, replacement_start + replacement_length
-            )
-            self.input_method_from = replacement_start
-            self.input_method_removed = replacement_end - replacement_start
-        if e.commitString():
-            cursor = self.textCursor()
-            # Qt deletes a selection when preedit starts. Keep the eventual
-            # commit in that same document command, as in the paired editor.
-            if (
-                self.input_method_removed > 0
-                and self.document().availableUndoSteps() > self.old_undo_steps
-            ):
-                cursor.joinPreviousEditBlock()
-            else:
-                cursor.beginEditBlock()
-            prepare_cursor = QTextCursor(cursor)
-            if replacement_start is not None:
-                prepare_cursor.setPosition(replacement_start)
-                prepare_cursor.setPosition(
-                    replacement_end, QTextCursor.MoveMode.KeepAnchor
-                )
-            prepare_ruby_insertion(prepare_cursor, e.commitString())
-            if replacement_length == 0:
-                cursor = prepare_cursor
-            super().setTextCursor(cursor)
-            try:
-                super().inputMethodEvent(e)
-            finally:
-                cursor.endEditBlock()
-        else:
-            super().inputMethodEvent(e)
-        if (
-            e.preeditString() == ''
-            and not e.commitString()
-            and replacement_length == 0
-        ):
-            self.input_method_from = -1
-            self.input_method_removed = 0
-            self.input_method_text = ''
+        self.pre_editing = bool(e.preeditString())
+        cursor = self.textCursor()
+        with self.input_method.dispatch(
+            cursor, e, super().inputMethodEvent, super().setTextCursor,
+        ) as changes:
+            if not self.block_change_signal and not self.in_redo_undo:
+                for change in changes:
+                    publish_change(self, *change, formatting=False)
         # Preedit text and attributes live in QTextLayout, so they need an
         # explicit surface invalidation even when the document revision does
         # not change. The next paint is cached until another IME event.
@@ -442,58 +387,19 @@ class TextBlkItem(QGraphicsTextItem):
         
     def on_content_changed(self) -> None:
         self.geometry_controller.invalidate_surface_cache()
-        # Reset may finish after focus has left. Any selection deletion Qt
-        # already performed still belongs to the normal paired undo path.
         if (
-            (self.hasFocus() or self.is_formatting or self._resetting_ime)
-            and not self.pre_editing
-            and not self.block_change_signal
+            (self.hasFocus() or self.is_formatting)
+            and not self.input_method.active and not self.block_change_signal
+            and not self.in_redo_undo
         ):
-            if not self.in_redo_undo:
-                undo_steps = self.document().availableUndoSteps()
-                new_steps = undo_steps - self.old_undo_steps
-                joint_previous = new_steps == 0
-
-                if not self.is_formatting:
-                    change_from = self.change_from
-                    removed = self.change_removed
-                    added_text = ''
-                    if self.input_method_from != -1:
-                        added_text = self.input_method_text
-                        change_from = self.input_method_from
-                        removed = self.input_method_removed
-                        self.input_method_from = -1
-                        self.input_method_removed = 0
-
-                    elif self.change_added > 0:
-                        cursor = QTextCursor(self.document())
-                        cursor.setPosition(change_from)
-                        # QTextLayout range changes can make Qt report the
-                        # terminal document separator as part of a full-range
-                        # edit. It is not a selectable character.
-                        selection_end = min(
-                            change_from + self.change_added,
-                            self.document().characterCount() - 1,
-                        )
-                        cursor.setPosition(
-                            selection_end,
-                            QTextCursor.MoveMode.KeepAnchor,
-                        )
-                        added_text = cursor.selectedText()
-
-                    if removed > 0 or added_text:
-                        self.propagate_user_edited.emit(
-                            change_from,
-                            removed,
-                            added_text,
-                            joint_previous,
-                        )
-                self.change_added = 0
-                self.change_removed = 0
-
-                if new_steps > 0:
-                    self.old_undo_steps = undo_steps
-                    self.push_undo_stack.emit(new_steps, self.is_formatting)
+            text = '' if self.is_formatting else inserted_text(
+                self.document(), self.change_from, self.change_added,
+            )
+            publish_change(
+                self, self.change_from, self.change_removed, text, formatting=self.is_formatting,
+            )
+            self.change_added = 0
+            self.change_removed = 0
 
         if not (self.hasFocus() and self.pre_editing):
             # Text edits can change glyph overhang and effect extents without
@@ -1076,17 +982,9 @@ class TextBlkItem(QGraphicsTextItem):
         self.update()
         self.visual_geometry_changed.emit()
 
-    def _on_undo_available_changed(self, available: bool) -> None:
-        # HTML/style replacement can clear history without calling undo().
-        # Reset the baseline before the next user edit is counted.
-        if not available:
-            self.updateUndoSteps()
-
-    def updateUndoSteps(self) -> None:
-        self.old_undo_steps = self.document().availableUndoSteps()
-
-    def on_content_changing(self, from_: int, removed: int, added: int):
-        if not self.pre_editing:
+    def on_content_changing(self, from_: int, removed: int, added: int) -> None:
+        if not self.input_method.active:
+            self.input_method.reset()
             if self.hasFocus():
                 self.change_from = from_
                 self.change_removed = removed
@@ -1094,15 +992,11 @@ class TextBlkItem(QGraphicsTextItem):
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
 
+        arrow = e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+        before = prepare_preedit_key(self, e)
         vertical_arrow_navigation = (
-            self.isEditing()
+            arrow and self.isEditing()
             and isinstance(self.layout, VerticalTextDocumentLayout)
-            and e.key() in (
-                Qt.Key.Key_Left,
-                Qt.Key.Key_Right,
-                Qt.Key.Key_Up,
-                Qt.Key.Key_Down,
-            )
             and e.modifiers() in (
                 Qt.KeyboardModifier.NoModifier,
                 Qt.KeyboardModifier.ShiftModifier,
@@ -1122,6 +1016,8 @@ class TextBlkItem(QGraphicsTextItem):
                     e.key() == Qt.Key.Key_Down,
                     keep_anchor,
                 )
+            if before is not None:
+                align_preedit_cursor(self, before)
             e.accept()
             return
         self._vertical_navigation_y = None
@@ -1136,51 +1032,31 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
 
-        if e.modifiers() == Qt.KeyboardModifier.ControlModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.undo_signal.emit()
-                return
-            elif e.key() == Qt.Key.Key_Y:
-                e.accept()
-                self.redo_signal.emit()
-                return
-            elif e.key() == Qt.Key.Key_X:
-                cursor = self.textCursor()
-                if cursor.hasSelection():
-                    self._copy_selected_text()
-                    cursor.removeSelectedText()
-                    self.setTextCursor(cursor)
-                e.accept()
-                return
-        elif e.modifiers() == Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.redo_signal.emit()
-                return
-        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            e.accept()
-            self.insert_plain_text_at_cursor('\n')
+        if self._history_shortcut(e):
             return
-        elif e.text() and e.text().isprintable():
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        if e.modifiers() == ctrl and e.key() == Qt.Key.Key_X:
+            cursor = self.textCursor()
+            if cursor.hasSelection():
+                self._copy_selected_text()
+                cursor.removeSelectedText()
+                self.setTextCursor(cursor)
             e.accept()
-            self.insert_plain_text_at_cursor(e.text())
             return
+        if e.modifiers() not in (ctrl, ctrl | Qt.KeyboardModifier.ShiftModifier):
+            if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                e.accept()
+                self.insert_plain_text_at_cursor('\n')
+                return
+            if e.text() and e.text().isprintable():
+                e.accept()
+                self.insert_plain_text_at_cursor(e.text())
+                return
         super().keyPressEvent(e)
+        if before is not None:
+            align_preedit_cursor(self, before)
         self._emit_inline_format_changed()
         self._update_nonlinear_editing_ui()
-
-    def undo(self) -> None:
-        self.in_redo_undo = True
-        self.document().undo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
-
-    def redo(self) -> None:
-        self.in_redo_undo = True
-        self.document().redo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
 
     def on_document_enlarged(self):
         size = self.documentSize()
@@ -2310,10 +2186,11 @@ class TextBlkItem(QGraphicsTextItem):
             replace(self.fontformat.text_effects, overall_opacity=opacity)
         )
 
-    def setPlainTextAndKeepUndoStack(self, text: str):
-        cursor = QTextCursor(self.document())
-        cursor.select(QTextCursor.SelectionType.Document)
-        cursor.insertText(text)
+    def setPlainText(self, text: str) -> None:
+        if self.hasFocus() and self.isEditing() and not self.block_change_signal and not self.in_redo_undo:
+            self.setPlainTextAndKeepUndoStack(text)
+        else:
+            super().setPlainText(text)
 
     def squeezeBoundingRect(self, cond_on_alignment: bool = False, repaint=True):
         mh, mw = self.layout.minSize()

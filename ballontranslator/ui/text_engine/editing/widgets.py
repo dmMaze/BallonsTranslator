@@ -4,12 +4,16 @@ from typing import List
 
 from qtpy.QtWidgets import QStackedWidget, QSizePolicy, QTextEdit, QScrollArea, QGraphicsDropShadowEffect, QVBoxLayout, QApplication, QHBoxLayout, QLabel, QLineEdit, QWidget, QPushButton
 from qtpy.QtCore import Signal, Qt, QMimeData, QEvent, QPoint, QSize
-from qtpy.QtGui import QContextMenuEvent, QIntValidator, QColor, QFocusEvent, QInputMethodEvent, QDragEnterEvent, QDropEvent, QKeyEvent, QKeySequence, QTextCursor, QMouseEvent, QDrag, QPixmap
+from qtpy.QtGui import QContextMenuEvent, QIntValidator, QColor, QFocusEvent, QInputMethod, QInputMethodEvent, QDragEnterEvent, QDropEvent, QKeyEvent, QKeySequence, QTextCursor, QMouseEvent, QDrag, QPixmap
 import numpy as np
 
 from ...custom_widget import ScrollBar, Widget, SeparatorWidget
 from ..item import TextBlock
 from .context_menu import create_text_edit_context_menu
+from ..rendering.indexing import _document_offset, _utf16_length
+from .input_method import (
+    InputMethod, TextEditHistoryMixin, align_preedit_cursor, inserted_text, prepare_preedit_key, publish_change,
+)
 from ballontranslator.utils.config import pcfg
 from ...spellcheck import (
     SpellCheckHighlighter,
@@ -200,7 +204,7 @@ class FloatingSuggestionLabel(QWidget):
         self.hide()
 
 
-class SourceTextEdit(QTextEdit):
+class SourceTextEdit(TextEditHistoryMixin, QTextEdit):
     is_source_text_edit = True
 
     hover_enter = Signal(int)
@@ -219,6 +223,7 @@ class SourceTextEdit(QTextEdit):
         super().__init__(parent, *args, **kwargs)
         self.idx = idx
         self.pre_editing = False
+        self._ime_drop_origin = -1
         self.setStyleSheet(r"QScrollBar:horizontal {height: 5px;}")
         self.document().contentsChanged.connect(self.on_content_changed)
         self.document().documentLayout().documentSizeChanged.connect(self.adjustSize)
@@ -231,9 +236,7 @@ class SourceTextEdit(QTextEdit):
         self.change_from: int = 0
         self.change_removed: int = 0
         self.change_added: int = 0
-        self.input_method_from = -1
-        self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method = InputMethod()
         self.text_content_changed = False
         self.highlighting = False
         self.paste_flag = False
@@ -388,21 +391,15 @@ class SourceTextEdit(QTextEdit):
         self.blockSignals(block)
         self.document().blockSignals(block)
 
-    def _on_undo_available_changed(self, available: bool) -> None:
-        # Whole-style/layout commands can clear history outside undo()/redo().
-        if not available:
-            self.updateUndoSteps()
-
-    def updateUndoSteps(self) -> None:
-        self.old_undo_steps = self.document().availableUndoSteps()
-
     def _capture_paste_selection(self) -> None:
         cursor = self.textCursor()
         self.paste_from = cursor.selectionStart()
         self.paste_removed = cursor.selectionEnd() - self.paste_from
 
     def on_content_changing(self, from_: int, removed: int, added: int) -> None:
-        if not self.pre_editing:
+        if not self.input_method.active:
+            self._ime_drop_origin = -1
+            self.input_method.reset()
             self.text_content_changed = True
             if self.hasFocus() or self.in_acts:
                 self.change_from = from_
@@ -413,67 +410,32 @@ class SourceTextEdit(QTextEdit):
         h = self.document().documentLayout().documentSize().toSize().height()
         self.setFixedHeight(max(h, self.min_height))
 
-    def on_content_changed(self):
+    def on_content_changed(self) -> None:
+        if self.input_method.active:
+            return
         if self.text_content_changed:
             self.text_content_changed = False
             if not self.highlighting:
                 self.text_changed.emit()
                 
-        if self.hasFocus() and not self.pre_editing and not self.highlighting and not self.in_acts:
+        if self.hasFocus() and not self.highlighting and not self.in_acts:
             self.handle_content_change()
 
     def handle_content_change(self) -> None:
         if not self.in_redo_undo:
-            
             change_from = self.change_from
             removed = self.change_removed
-            added_text = ''
-            
+            added = self.change_added
             if self.paste_flag:
                 self.paste_flag = False
                 # Qt can report a whole-block replacement when pasting at 0.
                 change_from = self.paste_from
                 removed = self.paste_removed
-                cursor = self.textCursor()
-                cursor.setPosition(change_from)
-                cursor.setPosition(self.textCursor().position(), QTextCursor.MoveMode.KeepAnchor)
-                added_text = cursor.selectedText()
-            
-            else:
-                if self.input_method_from != -1:
-                    added_text = self.input_method_text
-                    change_from = self.input_method_from
-                    removed = self.input_method_removed
-                    self.input_method_from = -1
-                    self.input_method_removed = 0
-                elif self.change_added > 0:
-                    cursor = QTextCursor(self.document())
-                    cursor.setPosition(change_from)
-                    # Like TextBlkItem, exclude Qt's terminal paragraph
-                    # separator from whole-document changes (e.g. drops at 0).
-                    selection_end = min(
-                        change_from + self.change_added,
-                        self.document().characterCount() - 1,
-                    )
-                    cursor.setPosition(selection_end, QTextCursor.MoveMode.KeepAnchor)
-                    added_text = cursor.selectedText()
-
-            undo_steps = self.document().availableUndoSteps()
-            new_steps = undo_steps - self.old_undo_steps
-            joint_previous = new_steps == 0
-            if removed > 0 or added_text:
-                self.propagate_user_edited.emit(
-                    change_from,
-                    removed,
-                    added_text,
-                    joint_previous,
-                )
+                added = self.textCursor().position() - change_from
+            added_text = inserted_text(self.document(), change_from, added)
             self.change_added = 0
             self.change_removed = 0
-
-            if new_steps > 0:
-                self.old_undo_steps = undo_steps
-                self.push_undo_stack.emit(new_steps)
+            publish_change(self, change_from, removed, added_text)
 
     def setHoverEffect(self, hover: bool):
         try:
@@ -501,10 +463,10 @@ class SourceTextEdit(QTextEdit):
     def focusInEvent(self, event: QFocusEvent) -> None:
         self.setHoverEffect(True)
         self.focus_in.emit(self.idx)
-        self.pre_editing = False
         return super().focusInEvent(event)
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
+        self._ime_drop_origin = -1
         self.setHoverEffect(False)
         self.focus_out.emit(self.idx)
         self._dismiss_suggestions()
@@ -515,52 +477,70 @@ class SourceTextEdit(QTextEdit):
         return super().wheelEvent(event)
 
     def inputMethodEvent(self, e: QInputMethodEvent) -> None:
-        if not self.pre_editing:
-            cursor = self.textCursor()
-            self.input_method_from = cursor.selectionStart()
-            self.input_method_removed = (
-                cursor.selectionEnd() - cursor.selectionStart()
-            )
-        if e.replacementLength() > 0:
-            cursor = self.textCursor()
-            document_end = max(0, self.document().characterCount() - 1)
-            replacement_start = max(
-                0,
-                min(
-                    document_end,
-                    cursor.position() + e.replacementStart(),
-                ),
-            )
-            replacement_end = min(
-                document_end,
-                replacement_start + e.replacementLength(),
-            )
-            self.input_method_from = replacement_start
-            self.input_method_removed = replacement_end - replacement_start
-        if e.preeditString() == '':
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
-        super().inputMethodEvent(e)
-        if (
-            e.preeditString() == ''
-            and not e.commitString()
-            and e.replacementLength() == 0
-        ):
-            self.input_method_from = -1
-            self.input_method_removed = 0
-            self.input_method_text = ''
+        self._ime_drop_origin = -1
+        if self.isReadOnly():
+            e.ignore()
+            return
+        composing = self.pre_editing
+        self.pre_editing = bool(e.preeditString())
+        with self.input_method.dispatch(self.textCursor(), e, super().inputMethodEvent) as changes:
+            if self.highlighting or self.in_redo_undo:
+                return
+            # Save may move focus before commit. A detached row can already
+            # share an index with a different page.
+            if not self.hasFocus() and not (composing and self.isVisible()):
+                return
+            if changes or (composing and not self.pre_editing):
+                self.text_changed.emit()
+            for change in changes:
+                publish_change(self, *change)
 
     def dropEvent(self, e: QDropEvent) -> None:
         # Capture Qt's range without focus and replay its grouped drop once.
         was_in_acts = self.in_acts
+        origin = self.textCursor().block() if self.pre_editing else None
         self.in_acts = True
         try:
             super().dropEvent(e)
             self.handle_content_change()
         finally:
             self.in_acts = was_in_acts
+
+        # Qt clears preedit only in the block receiving the commit. Leaving it
+        # in the original block can put a click inside a surrogate pair on undo.
+        if (origin is None or not e.isAccepted() or not origin.isValid()
+                or origin == self.textCursor().block()):
+            return
+        layout = origin.layout()
+        size = _utf16_length(layout.preeditAreaText())
+        if not size:
+            return
+        start = layout.preeditAreaPosition()
+
+        # Search and spellcheck ranges include these temporary UTF-16 units.
+        formats = layout.formats()
+        for span in formats:
+            end = _document_offset(span.start + span.length, start, size)
+            span.start = _document_offset(span.start, start, size)
+            span.length = end - span.start
+        layout.setPreeditArea(-1, '')
+        layout.setFormats([span for span in formats if span.length])
+        origin.document().markContentsDirty(origin.position(), origin.length())
+        self._ime_drop_origin = origin.blockNumber()
+
+    def mouseReleaseEvent(self, e: QMouseEvent) -> None:
+        super().mouseReleaseEvent(e)
+        if self._ime_drop_origin < 0:
+            return
+        block, self._ime_drop_origin = self._ime_drop_origin, -1
+        # Qt no longer sees the old preedit. Let the IME settle a click
+        # back in its paragraph before the next key edits committed text.
+        cursor = self.textCursor()
+        if (self.pre_editing and e.button() == Qt.MouseButton.LeftButton
+                and e.modifiers() == Qt.KeyboardModifier.NoModifier
+                and QApplication.focusObject() is self and cursor.blockNumber() == block
+                and not cursor.hasSelection() and cursor == self.cursorForPosition(e.pos())):
+            QApplication.inputMethod().invokeAction(QInputMethod.Action.Click, 0)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.matches(QKeySequence.StandardKey.Paste):
@@ -570,46 +550,27 @@ class SourceTextEdit(QTextEdit):
                 return super().keyPressEvent(e)
             finally:
                 self.paste_flag = False
-        if e.modifiers() == Qt.KeyboardModifier.ControlModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.undo_signal.emit()
-                return
-            elif e.key() == Qt.Key.Key_Y:
-                e.accept()
-                self.redo_signal.emit()
-                return
-        elif e.modifiers() == Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.redo_signal.emit()
-                return
-        elif e.key() == Qt.Key.Key_Return:
+        if self._history_shortcut(e):
+            return
+        if e.key() == Qt.Key.Key_Return and not e.modifiers() & Qt.KeyboardModifier.ControlModifier:
             e.accept()
             self.textCursor().insertText('\n')
             return
-        return super().keyPressEvent(e)
+        before = prepare_preedit_key(self, e)
+        super().keyPressEvent(e)
+        if before is not None:
+            align_preedit_cursor(self, before)
 
-    def undo(self) -> None:
-        self.in_redo_undo = True
-        self.document().undo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
 
-    def redo(self) -> None:
-        self.in_redo_undo = True
-        self.document().redo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
-
-    def setPlainTextAndKeepUndoStack(self, text: str):
-        cursor = QTextCursor(self.document())
-        cursor.select(QTextCursor.SelectionType.Document)
-        cursor.insertText(text)
-
-        
 class TransTextEdit(SourceTextEdit):
     is_source_text_edit = False
+
+    def setPlainText(self, text: str) -> None:
+        # A live replacement must reach the canvas as one undoable edit.
+        if self.hasFocus() and not self.in_acts and not self.in_redo_undo and not self.highlighting:
+            self.setPlainTextAndKeepUndoStack(text)
+        else:
+            super().setPlainText(text)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         cursor = self.textCursor()

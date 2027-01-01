@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from functools import lru_cache
 
-from qtpy.QtCore import QTextBoundaryFinder
+from qtpy.QtCore import QRegularExpression, QTextBoundaryFinder
 
 
 @lru_cache(maxsize=1024)
@@ -20,6 +20,15 @@ def _utf16_boundaries(text: str):
 
 def _utf16_length(text: str) -> int:
     return _utf16_boundaries(text)[-1]
+
+
+def _document_offset(offset: int, start: int, length: int) -> int:
+    """Map a visible UTF-16 position past or within a temporary preedit.
+
+    >>> [_document_offset(i, 1, 2) for i in range(5)]
+    [0, 1, 1, 1, 2]
+    """
+    return offset - min(length, max(0, offset - start))
 
 
 def _utf16_slice(text: str, start: int, length: int) -> str:
@@ -40,22 +49,35 @@ def _utf16_char_at(text: str, offset: int) -> str:
     return text[bisect_right(boundaries, offset) - 1]
 
 
-_UTF16_ZWJ = '\u200d'.encode('utf-16-le')
+_GRAPHEME = QRegularExpression(r'\X')
 
 
 def _iter_grapheme_ranges(text: str) -> Iterator[tuple[int, int]]:
-    """Yield Qt UTF-16 ranges, merging pieces on either side of a joiner."""
-    finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Grapheme, text)
-    # Qt versions differ on ZWJ sequences. Look up neighboring UTF-16 units
-    # only for strings containing a joiner. The final boundary always counts.
-    utf16 = text.encode('utf-16-le', 'surrogatepass') if '\u200d' in text else b''
-    start = 0
+    """Yield Qt UTF-16 ranges, keeping joined emoji and Indic clusters intact."""
+    kind = QTextBoundaryFinder.BoundaryType.Grapheme
+    finder = QTextBoundaryFinder(kind, text)
+    offsets = _utf16_boundaries(text) if '\u200d' in text else ()
+    start = minimum_end = 0
     while (end := finder.toNextBoundary()) != -1:
-        if utf16:
-            offset = end * 2
-            if offset < len(utf16) and (
-                utf16.startswith(_UTF16_ZWJ, offset - 2) or utf16.startswith(_UTF16_ZWJ, offset)
-            ):
+        if offsets and end < offsets[-1]:
+            if end < minimum_end:
+                continue
+            index = bisect_left(offsets, end)
+            if offsets[index] != end:
+                # Mixed scripts can make Qt split a surrogate pair. Recheck
+                # the affected run in isolation, including any emoji modifier.
+                run = _GRAPHEME.match(text, start).captured().split('\u200d', 1)[0]
+                if run:
+                    minimum_end = start + QTextBoundaryFinder(kind, run).toNextBoundary()
+                continue
+            if text[index] == '\u200d' and text[index - 1].isprintable():
+                continue
+            # Qt 5 can split a joined emoji. Consult \X only at the joiner,
+            # since older versions may also combine adjacent unjoined emoji.
+            if '\u200d' in text[index - 1:index + 1] and _GRAPHEME.match(text, start).capturedEnd() > end:
+                continue
+            # A combining mark may attach to the joiner itself after a flag.
+            if text[index - 1] == '\u200d' and _GRAPHEME.match(text, end - 1).capturedEnd() > end:
                 continue
         yield start, end
         start = end

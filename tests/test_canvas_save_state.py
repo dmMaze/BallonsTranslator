@@ -14,7 +14,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
 from qtpy.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer
-from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent, QTextCursor
+from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QInputMethodEvent, QMouseEvent, QTextCursor
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QHBoxLayout, QListWidget, QStackedWidget, QTextEdit, QWidget
 
@@ -28,7 +28,7 @@ from ballontranslator.ui.mainwindowbars import BottomBar
 from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.module_manager import ModuleManager
 from ballontranslator.ui.text_engine.editing.manager import (
-    SceneTextManager, SceneTextReplacementReason, TextPanel,
+    PasteSrcItemsCommand, SceneTextManager, SceneTextReplacementReason, TextPanel,
 )
 from ballontranslator.ui.text_engine.editing.widgets import SourceTextEdit
 from ballontranslator.ui.text_engine.item import TextBlkItem
@@ -1297,6 +1297,69 @@ class CanvasSaveStateTests(unittest.TestCase):
                     self.assertEqual(edit.toPlainText(), expected)
                     self.assertEqual(self.item.toPlainText(), expected)
 
+    def _send_ime(self, target: QWidget, preedit: str = '', commit: str = '') -> None:
+        event = QInputMethodEvent(preedit, [])
+        if commit:
+            event.setCommitString(commit)
+        QApplication.sendEvent(target, event)
+
+    def _assert_translation(self, text: str, *, save: bool = False) -> None:
+        self.assertEqual(self.manager.pairwidget_list[0].e_trans.toPlainText(), text)
+        self.assertEqual(self.item.toPlainText(), text)
+        if save:
+            self._save_page()
+            self.assertEqual(ProjImgTrans(self.directory.name).pages['01.png'][0].translation, text)
+
+    def test_source_paste_preserves_earlier_undo(self) -> None:
+        edit = self._edit(source=True)
+        before = edit.toPlainText()
+        edit.moveCursor(QTextCursor.MoveOperation.End)
+        QTest.keyClicks(edit, 'Z')
+        self.canvas.push_undo_command(PasteSrcItemsCommand([edit], ['새 원문']))
+        self.assertEqual(edit.toPlainText(), '새 원문')
+        self.canvas.undo_textedit()
+        self.assertEqual(edit.toPlainText(), before + 'Z')
+        self.canvas.undo_textedit()
+        self.assertEqual(edit.toPlainText(), before)
+        self.assertFalse(self.canvas.text_change_unsaved())
+        self.canvas.redo_textedit()
+        self.canvas.redo_textedit()
+        self.assertEqual(edit.toPlainText(), '새 원문')
+
+    def test_focused_replacement_is_one_saved_edit_in_both_editors(self) -> None:
+        for editor in (self._edit(), self.item):
+            if editor is self.item:
+                self.canvas.gv.setFocus()
+                editor.startEdit()
+                self.app.processEvents()
+            self.assertTrue(editor.hasFocus())
+            for text in ('새 글자\n𠮷', ''):
+                editor.setPlainText(text)
+                self._assert_translation(text, save=True)
+                self.canvas.undo_textedit()
+                self._assert_translation('Hello\nworld')
+                self.canvas.redo_textedit()
+                self._assert_translation(text)
+                self.canvas.undo_textedit()
+
+    def test_cross_paragraph_drop_during_composition_keeps_click_after_undo(self) -> None:
+        edit = self._edit()
+        edit.selectAll()
+        edit.insertPlainText('Axy𠮷B\nC𠮷D')
+        point = edit.cursorRect(edit.document().find('𠮷')).center()
+        edit.setTextCursor(edit.document().find('xy'))
+        self._send_ime(edit, '한')
+        self._drop_text(edit, 6, 'x')
+        self._send_ime(edit, commit='한')
+        for _ in range(3):
+            self.canvas.undo_textedit()
+
+        # A stale preedit in the first paragraph would split 𠮷 at this click.
+        QTest.mouseClick(edit.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, point)
+        QTest.keyClick(edit, Qt.Key.Key_5)
+        self._assert_translation('Axy𠮷5B\nC𠮷D', save=True)
+
     def test_repeated_text_drop_preserves_inline_formatting(self) -> None:
         edit = self._edit()
         edit.selectAll()
@@ -1355,6 +1418,101 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertFalse(self.canvas.projstate_unsaved)
         self.assertFalse(self.canvas.text_change_unsaved())
 
+    def test_composing_next_to_an_emoji_keeps_complete_characters(self) -> None:
+        edit = self._edit()
+        edit.selectAll()
+        edit.insertPlainText('A👩‍🔧𠮷B')
+        for key, expected in ((Qt.Key.Key_Right, '👩‍🔧'), (Qt.Key.Key_Delete, '')):
+            cursor = edit.textCursor()
+            cursor.setPosition(1)
+            edit.setTextCursor(cursor)
+            self._send_ime(edit, '한')
+            QTest.keyClick(edit, key)
+            self._send_ime(edit, commit='한')
+            self._assert_translation('A' + expected + '한𠮷B', save=True)
+            self.canvas.undo_textedit()
+            if key == Qt.Key.Key_Delete:
+                self.canvas.undo_textedit()
+            self._assert_translation('A👩‍🔧𠮷B')
+
+    def test_backspace_removes_one_grapheme_with_or_without_a_joiner(self) -> None:
+        edit = self._edit()
+        for text in ('🇰🇷', '한', 'e\u0301', '👩‍🔧', 'क्\u200dषि'):
+            edit.setPlainText('A' + text)
+            edit.moveCursor(QTextCursor.MoveOperation.End)
+            QTest.keyClick(edit, Qt.Key.Key_Backspace)
+            self._assert_translation('A')
+            self.canvas.undo_textedit()
+            self._assert_translation('A' + text)
+
+    def test_joiner_between_letters_keeps_separate_editing_boundaries(self) -> None:
+        panel = self._edit()
+        for prefix, last in (('👩‍🔧', '😀'), ('क\u200d', '👍🏿'), ('🇰🇷\u200d', 'क')):
+            panel.setPlainText(prefix + last)
+            panel.moveCursor(QTextCursor.MoveOperation.End)
+            QTest.keyClick(panel, Qt.Key.Key_Backspace)
+            self._assert_translation(prefix)
+
+        text = '가\u200d나'
+        panel.setPlainText(text)
+        for editor in (panel, self.item):
+            if editor is self.item:
+                self.canvas.gv.setFocus()
+                editor.startEdit()
+                self.app.processEvents()
+            receiver = panel if editor is panel else self.canvas.gv.viewport()
+            with self.subTest(editor=type(editor).__name__):
+                cursor = editor.textCursor()
+                cursor.setPosition(0)
+                editor.setTextCursor(cursor)
+                QTest.keyClick(receiver, Qt.Key.Key_Right)
+                self.assertEqual(editor.textCursor().position(), 2)
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                editor.setTextCursor(cursor)
+                QTest.keyClick(receiver, Qt.Key.Key_Backspace)
+                self._assert_translation('가\u200d')
+                self.canvas.undo_textedit()
+                self._assert_translation(text)
+                cursor = editor.textCursor()
+                cursor.setPosition(0)
+                editor.setTextCursor(cursor)
+                QTest.keyClick(receiver, Qt.Key.Key_Delete)
+                self._assert_translation('나')
+                self.canvas.undo_textedit()
+                self._assert_translation(text)
+
+    def test_translation_commit_during_next_preedit_is_saved(self) -> None:
+        edit = self._edit()
+        edit.moveCursor(QTextCursor.MoveOperation.End)
+        self._send_ime(edit, '한')
+        self._send_ime(edit, 'ㄱ', commit='한')
+        self._assert_translation('Hello\nworld한', save=True)
+        self._send_ime(edit, commit='글')
+        self._assert_translation('Hello\nworld한글', save=True)
+        self.canvas.undo_textedit()
+        self._assert_translation('Hello\nworld한')
+        self.canvas.redo_textedit()
+        self._assert_translation('Hello\nworld한글')
+
+    def test_translation_ime_replacement_and_cancel_keep_one_undo(self) -> None:
+        edit = self._edit()
+        edit.selectAll()
+        edit.insertPlainText('A𠮷B')
+        apply_ruby(self.item.document().find('𠮷'), 'group', 'よし')
+        self.item.updateUndoSteps()
+        edit.setTextCursor(edit.document().find('𠮷'))
+        self._send_ime(edit, '길')
+        self._send_ime(edit, 'ㄷ', commit='길')
+        self._send_ime(edit)
+        self._assert_translation('A길B')
+        for operation, expected in (
+            (self.canvas.undo_textedit, 'A𠮷B'),
+            (self.canvas.redo_textedit, 'A길B'),
+        ):
+            operation()
+            self._assert_translation(expected)
+            self.assertEqual(len(ruby_containers(self.item.document())), 1)
+
     def test_merged_typing_after_save_stays_dirty_through_undo_and_redo(self) -> None:
         for source in (False, True):
             with self.subTest(source=source):
@@ -1382,6 +1540,23 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.assertEqual(self.item.toPlainText(), 'Hello\nworld')
         self.assertFalse(self.canvas.text_change_unsaved())
         self.assertFalse(self.canvas.projstate_unsaved)
+
+    def test_canvas_ime_commit_survives_cancelling_next_preedit(self) -> None:
+        view = self.canvas.gv
+        view.setFocus()
+        self.item.startEdit()
+        self.app.processEvents()
+        self.item.setTextCursor(self.item.document().find('e'))
+        self._send_ime(view, '한')
+        self._send_ime(view, 'ㄱ', commit='한')
+        self._assert_translation('H한llo\nworld')
+        self.assertEqual(self.item.textCursor().block().layout().preeditAreaText(), 'ㄱ')
+        self._send_ime(view)
+        self._assert_translation('H한llo\nworld')
+        self.canvas.undo_textedit()
+        self._assert_translation('Hello\nworld')
+        self.canvas.redo_textedit()
+        self._assert_translation('H한llo\nworld')
 
     def test_canvas_typing_after_save_is_saved_on_page_change(self) -> None:
         self.item.startEdit()
