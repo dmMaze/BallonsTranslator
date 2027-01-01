@@ -427,9 +427,10 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
             # Text edits can change glyph overhang and effect extents without
             # changing the FontFormat.
             self._update_effect_padding()
-            if self.repaint_on_changed:
-                if not self.repainting:
-                    self.repaint_background()
+            if self.repaint_on_changed and not self.repainting:
+                # Preserve both cached stroke widths at the current zoom.
+                # A speculative 1x repaint would evict their 2x paths.
+                self.repaint_background(self.effect_renderer.background_pixmap_scale or 1.0)
             self.update()
 
     def repaint_background(self, render_scale: float = 1.0):
@@ -494,18 +495,6 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         if blk.angle != 0:
             self.setRotation(blk.angle)
         
-        set_char_fmt = False
-        if blk.translation:
-            set_char_fmt = True
-
-        font_fmt = blk.fontformat
-        if set_format:
-            self.set_fontformat(
-                font_fmt,
-                set_char_format=set_char_fmt,
-                set_stroke_width=False,
-            )
-
         # Import restores HTML, annotation formats, and the initial cursor in
         # several synchronous document changes. Keep layout/signals live, but
         # rasterize effects only after the complete saved text is restored.
@@ -513,6 +502,11 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         was_repainting = self.repainting
         self.repainting = True
         try:
+            if set_format:
+                self.set_fontformat(blk.fontformat, set_char_format=bool(blk.translation))
+            else:
+                self.set_text_effects(blk.fontformat.text_effects)
+
             if not blk.rich_text:
                 if blk.translation:
                     self.setPlainText(blk.translation)
@@ -525,7 +519,6 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
                 cursor.setCharFormat(cfmt)
                 cursor.setBlockCharFormat(cfmt)
                 self.setTextCursor(cursor)
-            self.setStrokeWidth(font_fmt.stroke_width, repaint_background=False)
         finally:
             self.repainting = was_repainting
         self.repaint_background()
@@ -721,13 +714,17 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         return super().boundingRect() if controller is None else controller.bounding_rect()
 
     def padding(self) -> float:
+        """Return the visible effect margin, including paint-only strokes."""
+        return self.effect_renderer.outside_padding or self.layout_padding()
+
+    def layout_padding(self) -> float:
         if self.layout is None:
             return 0.0
         return self.layout.effectPadding()
 
-    def setPadding(self, p: float):
+    def setPadding(self, p: float) -> bool:
         p = max(0.0, float(p))
-        _p = self.padding()
+        _p = self.layout_padding()
         if _p == p:
             return False
         abr = self.absBoundingRect(qrect=True)
@@ -1511,8 +1508,7 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
     def set_fontformat(
         self,
         ffmat: FontFormat,
-        set_char_format=False,
-        set_stroke_width=True,
+        set_char_format: bool = False,
     ) -> None:
         was_repainting = self.repainting
         self.repainting = True
@@ -1575,15 +1571,11 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         # https://stackoverflow.com/questions/37160039/set-default-character-format-in-qtextdocument
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.setTextCursor(cursor)
-        # Apply while the canonical model still contains the previous stack;
-        # merging first would skip renderer/cache invalidation.
+        # Apply the complete stack before merge so the renderer sees changes.
+        # The legacy stroke_width reads zero for hidden or transparent strokes.
         self.set_text_effects(ffmat.text_effects)
         self.stroke_qcolor = QColor(*ffmat.stroke_color())
 
-        if set_stroke_width:
-            self.setStrokeWidth(ffmat.stroke_width, repaint_background=False)
-        self.setOpacity(ffmat.opacity)
-        
         self.setAlignment(ffmat.alignment, repaint_background=False)
         self.setVerticalAlignment(ffmat.vertical_alignment, repaint_background=False)
         
@@ -1611,7 +1603,7 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         self.fontformat.merge(ffmat)
 
         self.repainting = was_repainting
-        if set_stroke_width:
+        if not was_repainting:
             self.repaint_background()
 
     def updateBlkFormat(self):
@@ -2108,7 +2100,7 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
                 mw = br.width()
 
         if np.abs(br_w - mw) > 0.001 or np.abs(br_h - mh) > 0.001:
-            P = self.padding() * 2
+            P = self.layout_padding() * 2
             mh += P
             mw += P
             self.set_size(mw, mh, set_layout_maxsize=True, set_blk_size=True)

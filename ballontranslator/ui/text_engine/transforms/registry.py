@@ -494,6 +494,7 @@ def compile_text_transform_stack(
     logical_rect: QRectF,
     source_rect: QRectF,
     vertical: bool,
+    *, outside_padding: float = 0.0,
 ) -> CompiledTextTransform:
     """Compile registered operations to one native matrix or surface mapper.
 
@@ -507,9 +508,13 @@ def compile_text_transform_stack(
     if not isinstance(stack, TextTransformStack):
         raise TypeError('text transform compiler requires TextTransformStack')
     original_logical = QRectF(logical_rect)
-    original_source = QRectF(source_rect)
+    m = outside_padding
+    original_source = source_rect.adjusted(-m, -m, m, m)
     logical_bounds = QRectF(original_logical)
     source_bounds = QRectF(original_source)
+    # Outside paint expands the sampling domain, not the plane that defines
+    # perspective. Carry the unpadded ink through the same stages.
+    plane = QRectF(source_rect)
     runtime_stages = []
     stage_records = []
     combined_matrix = QTransform()
@@ -518,7 +523,7 @@ def compile_text_transform_stack(
     for transform_index, transform in enumerate(stack):
         context = TransformStageContext(
             QRectF(logical_bounds),
-            QRectF(source_bounds),
+            QRectF(plane if m and not transform.is_nonlinear else source_bounds),
             bool(vertical),
         )
         if transform.is_neutral():
@@ -576,6 +581,9 @@ def compile_text_transform_stack(
             # Bounds are stage input, so the final output outline is computed
             # lazily by the item and renderer instead of twice per mouse move.
             continue
+
+        if m:
+            plane = mapper_stage.visual_bounds(plane)
 
         if has_nonlinear:
             partial = CompositeTextTransformMapper(

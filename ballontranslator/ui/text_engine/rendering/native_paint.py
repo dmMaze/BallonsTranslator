@@ -5,19 +5,22 @@ from __future__ import annotations
 import math
 import struct
 from collections import OrderedDict
-from typing import Iterable, Optional, Sequence, Union
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple, Union
 
 from qtpy.QtCore import (
     QByteArray, QDataStream, QIODevice, QLine, QLineF, QPoint, QPointF,
     QRect, QRectF, Qt,
 )
 from qtpy.QtGui import (
+    QAbstractTextDocumentLayout,
+    QBrush,
     QImage,
     QPaintDevice,
     QPaintEngine,
     QPaintEngineState,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
     QRegion,
     QTextItem,
@@ -104,8 +107,15 @@ def _draw_path_in_strips(painter: QPainter, path: QPainterPath) -> None:
     transform = painter.deviceTransform()
     bounds = transform.mapRect(path.controlPointRect())
     pen = painter.pen()
+    # Narrow strips cut raster work at high resolution. A wide pen would
+    # duplicate too many contours in the overlap between adjacent strips.
+    scale = abs(transform.m11())
+    strip, threshold = _STRIP_WIDTH, _PATH_ELEMENT_THRESHOLD
+    if scale >= 4 and 1 < pen.widthF() * scale <= 16 and bounds.width() >= 512:
+        strip //= 2
+        threshold //= 2
     if (
-        path.elementCount() < _PATH_ELEMENT_THRESHOLD
+        path.elementCount() < threshold
         or bounds.width() <= _STRIP_WIDTH
         or transform.m12() != 0.0
         or transform.m21() != 0.0
@@ -166,11 +176,11 @@ def _draw_path_in_strips(painter: QPainter, path: QPainterPath) -> None:
 
     margin = reach_x + 2.0
     strips: dict[int, QPainterPath] = {}
-    last_strip = math.ceil(width / _STRIP_WIDTH) - 1
+    last_strip = math.ceil(width / strip) - 1
     for contour in contours:
         rect = transform.mapRect(contour.controlPointRect())
-        first = max(0, math.floor((rect.left() - margin) / _STRIP_WIDTH))
-        last = min(last_strip, math.floor((rect.right() + margin) / _STRIP_WIDTH))
+        first = max(0, math.floor((rect.left() - margin) / strip))
+        last = min(last_strip, math.floor((rect.right() + margin) / strip))
         for index in range(first, last + 1):
             if index not in strips:
                 combined = QPainterPath()
@@ -179,14 +189,14 @@ def _draw_path_in_strips(painter: QPainter, path: QPainterPath) -> None:
             strips[index].addPath(contour)
 
     for index, combined in strips.items():
-        left = index * _STRIP_WIDTH if index else -_STRIP_WIDTH
-        right = (index + 1) * _STRIP_WIDTH
+        left = index * strip if index else -strip
+        right = (index + 1) * strip
         if index == last_strip:
-            right = width + _STRIP_WIDTH
+            right = width + strip
         # Preserve the raster engine's implicit outer-device clipping. Adding
         # another explicit clip at that edge can change its antialias rounding.
         device_rect = QRectF(
-            left, -_STRIP_WIDTH, right - left, height + 2 * _STRIP_WIDTH,
+            left, -strip, right - left, height + 2 * strip,
         )
         painter.save()
         try:
@@ -213,6 +223,7 @@ class _NativePathEngine(QPaintEngine):
         super().__init__(QPaintEngine.PaintEngineFeature.AllFeatures)
         self.probing = probing
         self.needs_native_paint = False
+        self.decorations: Optional[QPainterPath] = None
         self.painter = painter
         self.proxy: Optional[QPainter] = None
         world_inverse, _ = painter.worldTransform().inverted()
@@ -322,7 +333,15 @@ class _NativePathEngine(QPaintEngine):
                 self.needs_native_paint = True
                 return
             lines = (lines,)
-        if not self.probing:
+        if self.decorations is not None and self.proxy is not None:
+            # Qt supplies flat-capped lines in run coordinates. The layout
+            # can rotate the run or squeeze combined digits into one cell.
+            height = self.proxy.pen().widthF()
+            transform = self.proxy.worldTransform()
+            for line in lines:
+                rect = QRectF(line.x1(), line.y1() - height / 2, line.x2() - line.x1(), height)
+                self.decorations.addRect(transform.mapRect(rect))
+        elif not self.probing:
             self.painter.drawLines(lines)
 
     def drawTextItem(self, point: QPointF, item: QTextItem) -> None:
@@ -338,10 +357,10 @@ class _NativePathDevice(QPaintDevice):
     True
     """
 
-    def __init__(self, painter: QPainter, probing: bool = False) -> None:
+    def __init__(self, engine: _NativePathEngine) -> None:
         super().__init__()
-        self.target = painter.device()
-        self.engine = _NativePathEngine(painter, probing)
+        self.target = engine.painter.device()
+        self.engine = engine
         # The target is fixed for this paint. Snapshot public getters once:
         # Qt 6's protected metric() can report base-device defaults for a
         # Python-created QImage, even when these getters report the real values.
@@ -379,6 +398,122 @@ class _NativePathDevice(QPaintDevice):
         return super().metric(metric)
 
 
+def native_decoration_path(
+    layout: QAbstractTextDocumentLayout, painter: QPainter,
+) -> QPainterPath:
+    """Collect Qt's decoration lines in the live layout without painting glyphs.
+
+    >>> callable(native_decoration_path)
+    True
+    """
+    device = _NativePathDevice(_NativePathEngine(painter, probing=True))
+    path = QPainterPath()
+    device.engine.decorations = path
+    try:
+        with QPainter(device) as proxy:
+            device.engine.proxy = proxy
+            layout.draw(proxy, QAbstractTextDocumentLayout.PaintContext())
+    finally:
+        device.engine.proxy = None
+    return path
+
+
+OutlineSignature = List[Tuple[bytes, QRect]]
+
+
+class EditOutline(_NativePathEngine):
+    """Replay only changed native paths on one transparent stroke layer.
+
+    >>> issubclass(EditOutline, QPaintEngine)
+    True
+    """
+
+    def __init__(self, painter: QPainter, previous: Optional[OutlineSignature]) -> None:
+        super().__init__(painter, probing=True)
+        self.previous = previous
+        self.signature: Optional[OutlineSignature] = []
+        self.dirty: Optional[QRect] = None
+        self._draws: list[tuple[QPainterPath, QTransform, QPen, QBrush]] = []
+        self._bytes = 0
+
+    def reject(self, *args: object) -> None:
+        self.signature = None
+
+    drawImage = drawPixmap = drawPolygon = drawRects = drawLines = reject
+    drawTextItem = drawEllipse = drawPoints = drawTiledPixmap = reject
+
+    def drawPath(self, path: QPainterPath) -> None:
+        proxy = self.proxy
+        if self.signature is None or proxy is None or path.isEmpty():
+            return
+        pen, brush = proxy.pen(), proxy.brush()
+        transform = proxy.deviceTransform()
+        if (path.elementCount() > _CONTOUR_CACHE_MAX_ELEMENTS or proxy.hasClipping()
+                or proxy.opacity() != 1 or proxy.renderHints() != self.painter.renderHints()
+                or proxy.compositionMode() != QPainter.CompositionMode.CompositionMode_SourceOver
+                or not transform.isAffine() or pen.isCosmetic()
+                or pen.style() != Qt.PenStyle.SolidLine
+                or pen.joinStyle() != Qt.PenJoinStyle.RoundJoin
+                or pen.capStyle() != Qt.PenCapStyle.RoundCap
+                or pen.brush().style() != Qt.BrushStyle.SolidPattern
+                or brush.style() != Qt.BrushStyle.SolidPattern):
+            self.reject()
+            return
+        # Fuzzy path equality misses fractional changes at raster boundaries.
+        data = QByteArray()
+        stream = QDataStream(data, QIODevice.OpenModeFlag.WriteOnly)
+        stream << path << transform << pen << brush
+        self._bytes += data.size()
+        if self._bytes > 1024 * 1024:  # Per cached width, including painter state.
+            self.reject()
+            return
+        r = pen.widthF() / 2
+        bounds = path.controlPointRect().adjusted(-r, -r, r, r)
+        pixels = transform.mapRect(bounds).toAlignedRect().adjusted(-1, -1, 1, 1)
+        self.signature.append((bytes(data), pixels))
+        self._draws.append((QPainterPath(path), proxy.worldTransform(), pen, brush))
+
+    def draw(self, paint: Callable[[QPainter], None]) -> None:
+        painter = self.painter
+        device = _NativePathDevice(self)
+        try:
+            with QPainter(device) as proxy:
+                self.proxy = proxy
+                proxy.setWorldTransform(painter.worldTransform())
+                proxy.setRenderHints(proxy.renderHints(), False)
+                proxy.setRenderHints(painter.renderHints())
+                paint(proxy)
+        finally:
+            self.proxy = None
+        if self.signature is None:
+            paint(painter)
+            return
+
+        old, new = self.previous, self.signature
+        if old is not None:
+            # Runs can split or disappear. Include the old extent to erase
+            # deleted ink, then replay overlapping neighbors in paint order.
+            start = tail = 0
+            shared = min(len(old), len(new))
+            while start < shared and old[start] == new[start]:
+                start += 1
+            while tail < shared - start and old[-1 - tail] == new[-1 - tail]:
+                tail += 1
+            dirty = QRect()
+            for entries in (old, new):
+                for _, rect in entries[start:len(entries) - tail]:
+                    dirty = dirty.united(rect)
+            self.dirty = dirty.intersected(painter.device().rect())
+
+        # Crop after painting. A tighter painter clip changes antialiasing.
+        for (_, bounds), (path, transform, pen, brush) in zip(new, self._draws):
+            if self.dirty is None or bounds.intersects(self.dirty):
+                painter.setWorldTransform(transform)
+                painter.setPen(pen)
+                painter.setBrush(brush)
+                painter.drawPath(path)
+
+
 def draw_native_layout(
     layout: QTextLayout,
     painter: QPainter,
@@ -395,6 +530,10 @@ def draw_native_layout(
     True
     """
     device = painter.device()
+    if isinstance(device, _NativePathDevice) and isinstance(device.engine, EditOutline):
+        # Long lines retain the strip rasterizer on the original device.
+        device.engine.reject()
+        return
     transform = painter.worldTransform()
     # Widget painters carry backing-store offsets and logical device sizes that
     # this raster proxy does not share. Qt must own their complete screen paint,
@@ -443,7 +582,7 @@ def draw_native_layout(
     # emits the same primitives; only a path-only probe reaches the paint pass.
     for probing in (True, False):
         painter.save()
-        device = _NativePathDevice(painter, probing)
+        device = _NativePathDevice(_NativePathEngine(painter, probing))
         proxy = QPainter(device)
         device.engine.proxy = proxy
         try:

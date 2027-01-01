@@ -38,6 +38,7 @@ from qtpy.QtWidgets import (
 )
 
 from ballontranslator.ui.misc import pixmap2ndarray
+from ballontranslator.ui.text_engine.editing.commands import propagate_user_edit
 from ballontranslator.ui.text_engine.item import TextBlkItem
 from ballontranslator.ui.text_engine.rendering.native_paint import draw_native_layout
 from ballontranslator.ui.text_engine.rendering.raster import (
@@ -59,7 +60,9 @@ from ballontranslator.ui.text_engine.effects.shadow import (
     render_shadow_alpha,
 )
 from ballontranslator.utils.fontformat import (
+    BendTextTransform,
     FontFormat,
+    GridTextTransform,
     ProjectiveTextTransform,
     SineTextTransform,
     TextTransformStack,
@@ -280,15 +283,16 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         return TextBlkItem(block, 1)
 
     @staticmethod
-    def _render(item: TextBlkItem) -> np.ndarray:
+    def _render(item: TextBlkItem, ratio: float = 1.0) -> np.ndarray:
         scene = item.scene()
         owns_scene = scene is None
         if owns_scene:
             scene = QGraphicsScene()
             scene.addItem(item)
         image = QImage(
-            420, 260, QImage.Format.Format_ARGB32_Premultiplied
+            round(420 * ratio), round(260 * ratio), QImage.Format.Format_ARGB32_Premultiplied
         )
+        image.setDevicePixelRatio(ratio)
         image.fill(QColor(0, 0, 0, 0))
         painter = QPainter(image)
         scene.render(
@@ -301,11 +305,464 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             scene.removeItem(item)
         return pixmap2ndarray(image, keep_alpha=True)
 
-    def test_projected_synthetic_bold_stays_inside_paint_bounds(self) -> None:
-        item = TextBlkItem(TextBlock(
-            _bounding_rect=[120.25, 80.25, 24, 88], translation='와', text_layout_version=1,
-            fontformat=FontFormat(font_size=48, vertical=False, alignment=0),
+    def test_reopen_and_reapply_preserve_inactive_stroke_width(self) -> None:
+        stroke = StrokeEffect(width=0.18, position='outside')
+        inactive = (replace(stroke, enabled=False), replace(stroke, opacity=0.0))
+        with tempfile.TemporaryDirectory() as directory:
+            Image.new('RGB', (320, 180)).save(os.path.join(directory, 'page.png'))
+            project = ProjImgTrans(directory)
+            project.pages['page.png'] = [
+                TextBlock(
+                    _bounding_rect=[0, 0, 320, 180], translation='Hello',
+                    fontformat=FontFormat(text_effects=TextEffectStack(effects=(effect,))),
+                )
+                for effect in inactive
+            ]
+            project.save()
+            blocks = ProjImgTrans(directory).pages['page.png']
+            self.assertEqual(len(blocks), len(inactive))
+            for block, expected in zip(blocks, inactive):
+                with self.subTest(stroke=expected):
+                    item = TextBlkItem(block)
+                    self.addCleanup(item.deleteLater)
+                    self.assertEqual(item.effective_text_effects().effects, (expected,))
+                    item.set_fontformat(block.fontformat)
+                    saved = item.effective_text_effects().effects[0]
+                    visible = replace(saved, enabled=True, opacity=1.0)
+                    item.set_text_effects(TextEffectStack(effects=(visible,)))
+                    self.assertEqual(block.fontformat.stroke_width, stroke.width)
+
+    _white_outline = StrokeEffect(width=.18, position='outside', paint=SolidPaint((255, 255, 255)))
+
+    @staticmethod
+    def _sample(
+        text: str, size: float, bounds: tuple[float, float, float, float] = (40, 20, 240, 160),
+        *, rich_text: str = '', **style,
+    ) -> TextBlkItem:
+        return TextBlkItem(TextBlock(
+            _bounding_rect=list(bounds), translation=text, rich_text=rich_text, text_layout_version=1,
+            fontformat=FontFormat(font_size=size, **style),
         ), 0)
+
+    def _overlined(self, text: str, bounds: tuple[int, int, int, int]) -> TextBlkItem:
+        html = f'<p style="font-family:DejaVu Sans;font-size:69pt;text-decoration:overline">{text}</p>'
+        return self._sample(text, 92, bounds, rich_text=html, vertical=True, alignment=1, vertical_alignment=1)
+
+    def _editing_scene(self) -> QGraphicsScene:
+        scene = QGraphicsScene()
+        view = QGraphicsView(scene)
+        self.addCleanup(view.close)
+        view.show()
+        view.setFocus()
+        return scene
+
+    def test_background_overhang_is_clickable_and_independent_of_other_rows(self) -> None:
+        item = self._sample('!\n!', 42, (40, 20, 5, 140), font_family='Arial')
+        self.addCleanup(item.deleteLater)
+        item.set_ui_guide_suppressed(True)
+        cursor = item.document().find('!')
+        original = cursor.charFormat()
+        fmt = QTextCharFormat()
+        fmt.setBackground(Qt.GlobalColor.green)
+        cursor.mergeCharFormat(fmt)
+        line = item.document().firstBlock().layout().lineAt(0)
+        point = QPointF(line.horizontalAdvance() - 1, line.naturalTextRect().center().y())
+        self.assertTrue(item.contains(point))
+        before = self._render(item)[..., 1]
+        self.assertTrue(before.any())
+        item.document().find('!', 2).insertText('W')
+        np.testing.assert_array_equal(self._render(item)[..., 1], before)
+        cursor.setCharFormat(original)
+        self.assertFalse(item.contains(point))
+
+    def test_bold_underline_reaches_left_of_leading_spaces(self) -> None:
+        item = self._sample('    ----', 42, (40, 20, 220, 100), underline=True)
+        self.addCleanup(item.deleteLater)
+        item.set_ui_guide_suppressed(True)
+        left = np.where(self._render(item)[..., 3] > 100)[1].min()
+        item.set_text_effects(TextEffectStack(effects=(SyntheticBoldEffect(x=.5, y=.5),)))
+        item.setRect([40, 20, 220, 1])
+        bold_left = np.where(self._render(item)[..., 3] > 100)[1].min()
+        self.assertAlmostEqual(left - bold_left, item.padding(), delta=2)
+
+    def test_outside_stroke_preserves_the_native_face(self) -> None:
+        scene = QGraphicsScene()
+        for vertical, size in ((False, 60), (False, 32), (True, 32)):
+            item = self._sample('안녕 W', size, vertical=vertical, alignment=1)
+            scene.addItem(item)
+            # A plain 1x draw can mask the first-toggle regression on larger glyphs.
+            for scale, ratio in ((1.2, 1.0), (1.0, 1.0), (1.0, 1.25)):
+                with self.subTest(vertical=vertical, size=size, scale=scale, ratio=ratio):
+                    item.set_text_transform(TextTransformStack((ProjectiveTextTransform(vertical_scale=scale),)))
+                    scene.setBackgroundBrush(QColor('white'))
+                    plain = self._render(item, ratio)
+                    self.assertLess(plain[..., 0].min(), 100)
+                    item.set_text_effects(TextEffectStack(effects=(self._white_outline,)))
+                    np.testing.assert_array_equal(self._render(item, ratio), plain)
+                    # White on white alone would also pass if the stroke vanished.
+                    scene.setBackgroundBrush(QColor('black'))
+                    self.assertGreater(self._render(item, ratio)[..., 0].max(), 180)
+                    item.set_text_effects(TextEffectStack())
+                    scene.setBackgroundBrush(QColor('white'))
+                    np.testing.assert_array_equal(self._render(item, ratio), plain)
+            scene.removeItem(item)
+
+    def test_warp_samples_ink_outside_the_logical_frame(self) -> None:
+        grid = GridTextTransform(control_points=((.05, 0), (1.05, 0), (.05, 1), (1.05, 1)))
+        for effect in (StrokeEffect(width=.32), SyntheticBoldEffect(x=.16, y=.16)):
+            item = self._sample('W', 48, (40, 40, 200, 96), alignment=0)
+            self.addCleanup(item.deleteLater)
+            item.set_ui_guide_suppressed(True)
+            stack = TextEffectStack(effects=(effect,))
+            item.set_text_effects(stack)
+            # _render starts at (-30, -30). Skip the first pixel beyond the frame.
+            offset = QPointF(30, 30)
+            corner = item.mapToScene(item.logical_unpadded_rect().topLeft()) + offset
+            samples = np.argwhere(self._render(item)[:, :int(corner.x()) - 1, 3] > 128)
+            self.assertGreater(len(samples), 5)
+            for transform in (grid, BendTextTransform(.25)):
+                with self.subTest(effect=effect, transform=transform):
+                    item.set_text_transform(TextTransformStack((transform,)))
+                    pixels = self._render(item)
+                    origin = item.logical_unpadded_rect().topLeft()
+                    points = (origin + QPointF(x + .5, y + .5) - corner for y, x in samples)
+                    mapped = (item.geometry_controller.map_source_to_scene(p) + offset for p in points)
+                    hits = sum(pixels[int(p.y()), int(p.x()), 3] > 128 for p in mapped)
+                    self.assertGreater(hits, len(samples) / 2)
+                    item.set_text_effects(TextEffectStack())
+                    item.set_text_effects(stack)
+                    np.testing.assert_array_equal(self._render(item), pixels)
+                    item.set_export_effect_render(True)
+                    np.testing.assert_array_equal(self._render(item), pixels)
+                    self.assertIsNone(item.export_effect_error)
+                    item.set_export_effect_render(False)
+
+    def test_warped_overhang_is_clickable(self) -> None:
+        scene = QGraphicsScene()
+        item = self._sample('W', 48, (100, 80, 12, 96), font_family='Arial', alignment=0)
+        scene.addItem(item)
+        item.set_ui_guide_suppressed(True)
+        for warp in (BendTextTransform(.12), SineTextTransform()):
+            item.set_text_transform(TextTransformStack((warp,)))
+            frame = item.geometry_controller.visual_outline_in_scene()
+            # _render offsets the scene by 30 px on both axes.
+            pixels = (QPointF(x - 29.5, y - 29.5) for y, x in np.argwhere(self._render(item)[..., 3] > 192))
+            outside = [p for p in pixels if not frame.contains(p)]
+            self.assertGreater(len(outside), 10)
+            self.assertGreater(sum(scene.itemAt(p, QTransform()) is item for p in outside), len(outside) / 2)
+
+    def test_projection_keeps_its_plane_when_outside_padding_changes(self) -> None:
+        item = self._sample('Test', 48, (100, 86, 190, 96))
+        self.addCleanup(item.deleteLater)
+        bend = BendTextTransform(.2)
+        tilt = ProjectiveTextTransform(rotation_y=20, perspective=.8)
+        for stages in ((bend, tilt), (tilt, bend)):
+            item.set_text_transform(TextTransformStack(stages))
+            outline = item.geometry_controller.visual_outline_in_scene
+            before = outline()
+            item.set_text_effects(TextEffectStack(effects=(self._white_outline,)))
+            self.assertEqual(outline(), before)
+            item.set_text_effects(TextEffectStack())
+
+    def test_vertical_shadow_survives_a_scale_roundtrip(self) -> None:
+        item = self._sample('안녕 W', 32, alignment=1, vertical=True)
+        self.addCleanup(item.deleteLater)
+        item.set_ui_guide_suppressed(True)
+        zoom = TextTransformStack((ProjectiveTextTransform(vertical_scale=1.2),))
+        item.set_text_transform(zoom)  # Applying the shadow first primes Qt at 1x.
+        item.set_text_effects(TextEffectStack(effects=(ShadowEffect(),)))
+        enlarged = self._render(item)
+        item.set_text_transform(TextTransformStack())
+        self._render(item)
+        item.set_text_transform(zoom)
+        item.set_export_effect_render(True)
+        np.testing.assert_array_equal(self._render(item), enlarged)
+        self.assertIsNone(item.export_effect_error)
+
+    def test_outside_stroke_preserves_effect_and_warp_edges(self) -> None:
+        white = self._white_outline.paint
+        for effect in (
+            TextFillEffect(paint=self._constant_gradient((0, 0, 120)), opacity=.6),
+            ShadowEffect(paint=white), GlowEffect(paint=white),
+            ShadowEffect(shadow_type='inner', blend_mode='multiply'),
+            (SyntheticBoldEffect(x=.07, y=.07), ShadowEffect(shadow_type='inner', blend_mode='multiply')),
+            GlowEffect(glow_type='inner', blend_mode='multiply'),
+            FilterEffect('builtin:noise', params={'amount': 0.0}),
+            SyntheticBoldEffect(x=.05, y=.05), BendTextTransform(.3), SineTextTransform(),
+        ):
+            with self.subTest(effect=effect):
+                scene = QGraphicsScene()
+                item = self._sample('안녕 W', 32, alignment=1, frgb=[22, 18, 7])
+                scene.addItem(item)
+                item.set_ui_guide_suppressed(True)
+                warp = isinstance(effect, (BendTextTransform, SineTextTransform))
+                paint = SolidPaint((215, 125, 60)) if warp else white
+                outline = replace(self._white_outline, paint=paint)
+                transforms = (effect,) if warp else ()
+                effects = () if warp else (effect if isinstance(effect, tuple) else (effect,))
+                item.set_text_effects(TextEffectStack(effects=effects))
+                self._render(item)  # Start at 1x before the projected surface requests 2x.
+                item.set_text_transform(TextTransformStack(
+                    transforms + (ProjectiveTextTransform(vertical_scale=1.2),)
+                ))
+                scene.setBackgroundBrush(QColor('black'))
+                dark = self._render(item)
+                scene.setBackgroundBrush(QColor(*paint.color))
+                face = self._render(item)
+                item.set_text_effects(TextEffectStack(effects=effects + (outline,)))
+                np.testing.assert_allclose(self._render(item), face, atol=3, rtol=0)
+                scene.setBackgroundBrush(QColor('black'))
+                preview = self._render(item)
+                change = np.abs(preview.astype(np.int16) - dark)
+                self.assertGreater(np.count_nonzero(change > 10), 50)
+                item.set_export_effect_render(True)
+                np.testing.assert_array_equal(self._render(item), preview)
+                self.assertIsNone(item.export_effect_error)
+                scene.clear()
+
+    def test_edited_outlines_match_full_render_after_reflow_and_deletion(self) -> None:
+        scene = self._editing_scene()
+        strokes = tuple(
+            replace(self._white_outline, width=w, paint=SolidPaint(color))
+            for w, color in ((.18, (255, 255, 255)), (.4, (20, 90, 210)), (.6, (230, 60, 40)))
+        )
+        item = self._sample('First line\nSecond row of text\nLast line', 24, alignment=0,
+                            text_effects=TextEffectStack(effects=strokes))
+        scene.addItem(item)
+        item.startEdit()
+        renderer = item.effect_renderer
+        for start, end, text in ((2, 2, 'W'), (2, 3, 'i'), (12, 13, 'wrapped text '), (3, 16, '')):
+            cursor = item.textCursor()
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(text)
+            actual = self._render(item)
+            # Export owns an independent, non-incremental surface.
+            item.set_export_effect_render(True)
+            np.testing.assert_array_equal(self._render(item), actual)
+            self.assertIsNone(item.export_effect_error)
+            item.set_export_effect_render(False)
+            self.assertLessEqual(len(renderer._raster_state().positioned_stroke_coverage_cache), 2)
+        item.endEdit()
+
+    def test_scaled_edits_rebuild_outlines_once(self) -> None:
+        strokes = (self._white_outline, replace(self._white_outline, width=.4))
+        item = self._sample('First line\nSecond line', 24, text_effects=TextEffectStack(effects=strokes))
+        scene = self._editing_scene()
+        scene.addItem(item)
+        renderer = item.effect_renderer
+        self._render(item, 1.25)
+        for canvas in (False, True):
+            if canvas:
+                item.startEdit()
+            with patch.object(renderer, '_render_effect_surface', wraps=renderer._render_effect_surface) as draw:
+                if canvas:
+                    item.textCursor().insertText('W')
+                else:
+                    propagate_user_edit(item, 0, 0, 'W')
+                self._render(item, 1.25)
+            self.assertEqual(draw.call_count, 1)
+        item.endEdit()
+
+    def test_first_zoom_matches_native_outline_pixels(self) -> None:
+        item = self._sample('Window lettering 123', 22, font_family='Arial')
+        self.addCleanup(item.deleteLater)
+        item.set_text_transform(TextTransformStack((ProjectiveTextTransform(vertical_scale=1.2),)))
+        item.set_text_effects(TextEffectStack(effects=(self._white_outline,)))
+        # The first wheel step crosses the 2x raster boundary at this scale.
+        self._render(item, 1.6)
+        zoomed = self._render(item, 1.76)
+        item.effect_renderer.release_caches()
+        with patch(
+            'ballontranslator.ui.text_engine.horizontal_layout.draw_native_layout',
+            lambda layout, painter, selections, clip: layout.draw(painter, QPointF(), selections, clip),
+        ):
+            np.testing.assert_array_equal(zoomed, self._render(item, 1.76))
+
+    def test_outline_uses_the_live_document_dpi(self) -> None:
+        item = self._sample('안녕하세요!', 32, (0, 0, 320, 180), alignment=1)
+        self.addCleanup(item.deleteLater)
+        device = QImage(420, 260, QImage.Format.Format_ARGB32_Premultiplied)
+        device.setDotsPerMeterX(5669)  # 144 dpi
+        device.setDotsPerMeterY(5669)
+        original = item.layout.paintDevice()
+        try:
+            item.layout.setPaintDevice(device)
+            item.layout.reLayoutEverything()
+            face = self._render(item)[..., 3] > 128
+            item.set_text_effects(TextEffectStack(effects=(
+                StrokeEffect(width=.18, position='outside', paint=SolidPaint((255, 0, 0))),
+            )))
+            outline = self._render(item)[..., 0] > 160
+            self.assertTrue(outline.any() and face.any())
+            distance = cv2.distanceTransform((~face).astype(np.uint8), cv2.DIST_L2, 5)
+            self.assertLess(distance[outline].max(), 9)
+        finally:
+            item.layout.setPaintDevice(original)
+
+    def test_vertical_overline_gap_passes_clicks_to_the_item_below(self) -> None:
+        item = self._overlined('x', (85, 110, 190, 96))
+        scene = QGraphicsScene()
+        self.addCleanup(scene.clear)
+        scene.addItem(item)
+        item.set_ui_guide_suppressed(True)
+        # Sample the painted rule above the frame at x=180. _render starts at (-30, -30).
+        rule = np.flatnonzero(self._render(item)[30:140, 210, 3])
+        self.assertGreater(rule.size, 0)
+        gap = QPointF(180, (rule[-1] + 110.) / 2)
+        below = scene.addRect(QRectF(176, gap.y() - 2, 8, 4))
+        below.setZValue(-1)
+        for effects in ((), (StrokeEffect(width=.04, position='outside'),)):
+            with self.subTest(effects=effects):
+                item.set_text_effects(TextEffectStack(effects=effects))
+                self.assertIs(scene.itemAt(QPointF(180, rule.mean() + .5), QTransform()), item)
+                self.assertIs(scene.itemAt(QPointF(180, 158), QTransform()), item)
+                self.assertIs(scene.itemAt(gap, QTransform()), below)
+
+    def test_overlapping_glyphs_and_outside_stroke_fade_once(self) -> None:
+        for vertical in (False, True):
+            item = self._sample('HHH', 36, vertical=vertical, alignment=1)
+            # Overlap the stems and bypass Qt's device cache with an item transform.
+            item.setLetterSpacing(.25)
+            item.set_text_transform(TextTransformStack((ProjectiveTextTransform(vertical_scale=1.2),)))
+            for effects in ((), (self._white_outline,)):
+                with self.subTest(vertical=vertical, outlined=bool(effects)):
+                    item.set_text_effects(TextEffectStack(effects=effects))
+                    solid = self._render(item)[..., 3]
+                    self.assertGreater(int(solid.max()), 200)
+                    item.setOpacity(.5)
+                    np.testing.assert_allclose(self._render(item)[..., 3], solid * .5, rtol=0, atol=1)
+
+    def test_synthetic_bold_keeps_annotations_without_an_outside_stroke(self) -> None:
+        scene = QGraphicsScene()
+        scene.setBackgroundBrush(QColor('white'))
+        bold = SyntheticBoldEffect(x=.05, y=.05)
+        for vertical in (False, True):
+            for mark in ('over', 'under', 'emphasis'):
+                with self.subTest(vertical=vertical, mark=mark):
+                    scene.clear()
+                    item = self._sample('HH', 32, (0, 0, 320, 180), vertical=vertical, alignment=1)
+                    scene.addItem(item)
+                    item.startEdit()
+                    cursor = item.textCursor()
+                    cursor.select(QTextCursor.SelectionType.Document)
+                    item.setTextCursor(cursor)
+                    if mark == 'emphasis':
+                        item.setEmphasis('filled dot', 'over right')
+                    else:
+                        item.setRuby('group', 'reading', mark)
+                    item.endEdit(keep_focus=False)
+                    item.set_text_effects(TextEffectStack(effects=(bold, self._white_outline)))
+                    outlined = self._render(item)
+                    item.set_text_effects(TextEffectStack(effects=(bold, replace(self._white_outline, enabled=False))))
+                    face = self._render(item)
+                    area = item.mapRectToScene(item.layout.annotation_ink_bounds())
+                    x, y, w, h = area.translated(30, 30).toAlignedRect().getRect()
+                    self.assertTrue(np.any(face[y:y+h, x:x+w, 0] < 128))
+                    # A white outside stroke on white must leave the face and its marks intact.
+                    np.testing.assert_allclose(face, outlined, rtol=0, atol=3)
+
+    def test_outside_stroke_follows_native_underline(self) -> None:
+        stroke = StrokeEffect(position='outside', width=.04, paint=SolidPaint((0, 0, 255)))
+        for text, family, vertical in (
+            ('한', 'Malgun Gothic', True), ('日', 'DejaVu Sans', True), ('A한日', 'Segoe UI', False),
+        ):
+            with self.subTest(text=text):
+                item = self._sample(
+                    text, 92, (10, 0, 350, 220), font_family=family, vertical=vertical,
+                    alignment=1, vertical_alignment=1, text_effects=TextEffectStack(effects=(stroke,)),
+                )
+                self.addCleanup(item.deleteLater)
+                item.set_ui_guide_suppressed(True)
+                before = self._render(item)
+                item.setFontUnderline(True)
+                after = self._render(item)
+                # Only the new rule should gain an outline. Keep the glyph above it intact.
+                np.testing.assert_array_equal(before[:len(before) // 2], after[:len(after) // 2])
+                added = (before[..., 3] <= 64) & (after[..., 3] > 64)
+                blue = after[..., 2] > 64
+                line = added & ~blue
+                contact = line[:-1] & (added & blue)[1:]
+                self.assertTrue(line.any())
+                self.assertGreaterEqual(contact.any(axis=0).sum(), line.any(axis=0).sum() / 2)
+
+    def test_vertical_overline_keeps_its_native_position_with_strokes(self) -> None:
+        item = self._overlined('日', (80, 0, 190, 220))
+        self.addCleanup(item.deleteLater)
+        item.set_ui_guide_suppressed(True)
+        original = self._render(item)[..., 3]
+        item.set_text_effects(TextEffectStack(effects=(
+            StrokeEffect(position='inside', width=.14), StrokeEffect(position='outside', width=.04),
+        )))
+        stroked = self._render(item)[..., 3]
+        self.assertTrue((original > 200).any())
+        self.assertGreater((stroked > 64).sum(), (original > 64).sum())
+        self.assertTrue(np.all(stroked[original > 200] > 64))
+
+    def test_outside_strokes_preserve_inside_color_and_card_order(self) -> None:
+        inside = StrokeEffect(width=.12, position='inside', paint=SolidPaint((195, 20, 0)))
+        white = StrokeEffect(width=.22, position='outside', paint=SolidPaint((255, 255, 255)))
+        blue = replace(white, paint=SolidPaint((0, 0, 255)))
+        for vertical in (False, True):
+            item = self._sample('Hi!', 48, vertical=vertical, alignment=1)
+            scene = QGraphicsScene()
+            scene.addItem(item)
+            scene.setBackgroundBrush(QColor('white'))
+            item.set_ui_guide_suppressed(True)
+            item.set_text_effects(TextEffectStack(effects=(inside,)))
+            face = self._render(item)
+            self.assertTrue(np.any(np.ptp(face[..., :3], axis=2) > 30))
+            for effects in ((white, inside), (inside, white)):
+                with self.subTest(vertical=vertical, first=effects[0].position):
+                    item.set_text_effects(TextEffectStack(effects=effects))
+                    np.testing.assert_allclose(self._render(item), face, atol=2, rtol=0)
+            # The topmost of two identical bands still wins on their shared side.
+            scene.setBackgroundBrush(QColor('black'))
+            item.set_text_effects(TextEffectStack(effects=(white, inside, blue)))
+            self.assertGreater(self._render(item)[..., 1].max(), 200)
+            item.set_text_effects(TextEffectStack(effects=(blue, inside, white)))
+            self.assertLess(self._render(item)[..., 1].max(), 150)
+            scene.clear()
+
+    def test_hollow_inside_stroke_respects_native_glyph_coverage(self) -> None:
+        for vertical in (False, True):
+            item = self._sample('Hi!', 48, vertical=vertical)
+            self.addCleanup(item.deleteLater)
+            item.set_ui_guide_suppressed(True)
+            native = self._render(item)[..., 3]
+            for blend in ('normal', 'multiply'):
+                with self.subTest(vertical=vertical, blend=blend):
+                    stroke = StrokeEffect(width=.24, position='inside', blend_mode=blend)
+                    item.set_text_effects(TextEffectStack(effects=(stroke, HollowEffect())))
+                    band = self._render(item)[..., 3]
+                    self.assertGreater(band.max(), 1)
+                    # Qt 5 Multiply can leave alpha one on transparent pixels.
+                    self.assertLessEqual(band[native == 0].max(), int(blend == 'multiply'))
+
+    def test_outside_stroke_follows_preedit_in_an_empty_block(self) -> None:
+        scene = self._editing_scene()
+        for vertical in (False, True):
+            item = self._sample('', 36, vertical=vertical, alignment=1)
+            scene.addItem(item)
+            item.set_text_effects(TextEffectStack(effects=(
+                StrokeEffect(width=.18, position='outside', paint=SolidPaint((255, 0, 0))),
+            )))
+            item.startEdit()
+            item.setFocus()
+            self.app.processEvents()
+            steps = item.document().availableUndoSteps()
+            for preedit in ('한', ''):
+                item.inputMethodEvent(QInputMethodEvent(preedit, []))
+                pixels = self._render(item)
+                red = (pixels[..., 0] > 200) & (pixels[..., 1] < 40) & (pixels[..., 3] > 120)
+                self.assertEqual(bool(np.any(red)), bool(preedit))
+                self.assertEqual(item.toPlainText(), '')
+                self.assertEqual(item.document().availableUndoSteps(), steps)
+            item.endEdit()
+            scene.removeItem(item)
+
+    def test_projected_synthetic_bold_stays_inside_paint_bounds(self) -> None:
+        item = self._sample('와', 48, (120.25, 80.25, 24, 88))
         item.set_export_effect_render(True)
         item.set_text_transform(TextTransformStack((
             ProjectiveTextTransform(rotation_y=25, perspective=.4),
@@ -327,6 +784,44 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         item.setPlainText('i')
         item.setPlainText('와')
         np.testing.assert_array_equal(self._render(item)[..., 3], alpha)
+
+    def test_ime_preedit_keeps_the_filled_prefix_and_suffix_in_place(self) -> None:
+        scene = self._editing_scene()
+        stack = TextEffectStack(effects=(
+            self._white_outline,
+            TextFillEffect(paint=self._constant_gradient((0, 0, 255))),
+        ))
+        item = self._sample('괜아?', 38, (20, 20, 320, 180), alignment=1, text_effects=stack)
+        scene.addItem(item)
+        item.startEdit()
+        item.setFocus()
+        self.app.processEvents()
+        with patch.object(item.geometry_controller, 'paint_deferred_cursor'):
+            for pos, angle, commit in ((0, 0, ''), (1, 0, ''), (1, 20, '찮')):
+                item.set_text_transform(TextTransformStack(glyph_slant_angle=angle))
+                cursor = item.textCursor()
+                cursor.setPosition(pos)
+                item.setTextCursor(cursor)
+                item.inputMethodEvent(QInputMethodEvent('찮', []))
+                pixels = self._render(item)
+                self.assertEqual(item.toPlainText(), '괜아?')
+                opaque = pixels[..., 3] > 160
+                composing = opaque & (pixels[..., :3].max(axis=2) < 64)
+                blue = opaque & (pixels[..., 2] > 192) & (pixels[..., 0] < 64)
+                self.assertTrue(composing.any() and blue.any())
+                # Only the inserted syllable has the original black text color.
+                x, filled = np.where(composing)[1], np.where(blue)[1]
+                self.assertEqual(filled.min() < x.min(), bool(pos))
+                self.assertLess(x.max(), filled.max())
+                event = QInputMethodEvent()
+                event.setCommitString(commit)
+                item.inputMethodEvent(event)
+                settled = self._render(item)
+                self.assertEqual(item.toPlainText(), '괜찮아?' if commit else '괜아?')
+                self.assertFalse(np.any((settled[..., 3] > 160) & (settled[..., 2] < 64)))
+                if commit:
+                    self.assertTrue(np.all(settled[..., 2][composing] > 128))
+        item.endEdit()
 
     def test_bubble_stroke_and_bold_follow_live_shape_and_toggle(self) -> None:
         shape = BubbleShape((0, 0, 320, 240), (
@@ -3276,7 +3771,7 @@ class TypedTextEffectRendererTest(unittest.TestCase):
                     np.unique(pixels[:, :, 0][visible]).size, 1
                 )
 
-    def test_hollow_bridge_failures_use_safe_fallback_and_strict_export(self):
+    def test_hollow_bridge_failures_use_safe_fallback_and_strict_export(self) -> None:
         stack = TextEffectStack(effects=(
             StrokeEffect(width=0.2, position='center'), HollowEffect()
         ))
@@ -3287,23 +3782,17 @@ class TypedTextEffectRendererTest(unittest.TestCase):
         ):
             with self.subTest(error=type(error).__name__):
                 item = self._item(TextEffectStack())
-                with patch(
-                    'ballontranslator.ui.text_engine.effects.renderer.'
-                    'pixmap2ndarray',
-                    side_effect=error,
-                ):
+                # Fail the Qt read shared by alpha-only and full RGBA captures.
+                with patch.object(QPixmap, 'toImage', side_effect=error) as read:
                     item.set_text_effects(stack)
                     pixels = self._render(item)
+                self.assertTrue(read.called)
                 self.assertGreater(np.count_nonzero(pixels[..., 3]), 0)
 
         item = self._item(stack)
         item.set_export_effect_render(True)
         try:
-            with patch(
-                'ballontranslator.ui.text_engine.effects.renderer.'
-                'pixmap2ndarray',
-                side_effect=BufferError('strict bridge failure'),
-            ):
+            with patch.object(QPixmap, 'toImage', side_effect=BufferError('strict bridge failure')):
                 self._render(item)
             self.assertIsInstance(
                 item.export_effect_error, EffectRasterAllocationError
@@ -3338,6 +3827,135 @@ class TypedTextEffectRendererTest(unittest.TestCase):
             & (pixels[..., 1] < 80)
             & visible
         ))
+
+    def test_vector_stroke_direct_keeps_foreground_without_hollow(self) -> None:
+        tiny_tiles = EffectRasterPlan('tiles', 1.0, 0, 0, 8)
+        for slant in (0.0, 15.0):
+            for vertical in (False, True):
+                with self.subTest(slant=slant, vertical=vertical):
+                    item = self._item(TextEffectStack(effects=(
+                        StrokeEffect(
+                            width=0.2,
+                            paint=SolidPaint((0, 0, 255)),
+                            position='center',
+                        ),
+                    )), vertical=vertical)
+                    self.addCleanup(item.deleteLater)
+                    if slant:
+                        item.set_text_transform(TextTransformStack(glyph_slant_angle=slant))
+                    with patch(
+                        'ballontranslator.ui.text_engine.effects.renderer.plan_effect_raster',
+                        return_value=tiny_tiles,
+                    ):
+                        for export in (False, True):
+                            item.set_export_effect_render(export)
+                            try:
+                                pixels = self._render(item)
+                                self.assertIsNone(item.export_effect_error)
+                                self.assertTrue(item.effect_renderer.direct_stroke)
+                            finally:
+                                item.set_export_effect_render(False)
+                            visible = pixels[..., 3] > 100
+                            red = (pixels[..., 0] > 180) & (pixels[..., 1] < 80) & visible
+                            blue = (pixels[..., 2] > 180) & (pixels[..., 0] < 80) & visible
+                            self.assertTrue(np.any(red))
+                            self.assertTrue(np.any(blue))
+
+    def test_non_interleaved_inner_and_outer_shadows_preserve_face_on_stroke_toggle(self) -> None:
+        scene = QGraphicsScene()
+        scene.setBackgroundBrush(QColor('white'))
+        item = self._sample('Hi!', 36, alignment=1, frgb=[22, 18, 7])
+        scene.addItem(item)
+        item.set_ui_guide_suppressed(True)
+        inner = ShadowEffect(shadow_type='inner', blend_mode='multiply')
+        outer = ShadowEffect(paint=SolidPaint((255, 255, 255)))
+        item.set_text_effects(TextEffectStack(effects=(inner, outer)))
+        expected = self._render(item)
+        item.set_text_effects(TextEffectStack(effects=(inner, self._white_outline, outer)))
+        self.assertTrue(
+            item.effect_renderer._can_group_exteriors(
+                item.effect_renderer._ordered_surface_nodes()
+            )
+        )
+        self.assertFalse(item.effect_renderer._native_stroke_alignment)
+        np.testing.assert_allclose(self._render(item), expected, atol=3, rtol=0)
+        # Exterior above interior still keeps global card order.
+        item.set_text_effects(TextEffectStack(effects=(outer, inner)))
+        self.assertFalse(
+            item.effect_renderer._can_group_exteriors(
+                item.effect_renderer._ordered_surface_nodes()
+            )
+        )
+        scene.clear()
+
+    def test_image_raster_tolerates_project_without_transparency_helper(self) -> None:
+        class _MinimalProject:
+            def load_raster_asset(self, asset, strict=False, premultiplied=True):
+                pixels = np.zeros((4, 4, 4), dtype=np.uint8)
+                pixels[..., 3] = 255
+                return pixels
+
+        scene = QGraphicsScene()
+        scene.imgtrans_proj = _MinimalProject()
+        effect = ImageEffect(asset=RasterAssetRef(f'assets/{"0" * 64}.png', 'stub.png'))
+        item = self._item(TextEffectStack(effects=(effect,)))
+        self.addCleanup(item.deleteLater)
+        scene.addItem(item)
+        try:
+            rgba = item.effect_renderer._image_raster(effect, {})
+            self.assertIsNotNone(rgba)
+        finally:
+            scene.removeItem(item)
+
+    def test_slanted_empty_block_ime_updates_ink_bounds_and_center_stroke(self) -> None:
+        scene = self._editing_scene()
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                item = self._sample('', 36, vertical=vertical, alignment=1)
+                scene.addItem(item)
+                item.set_text_transform(TextTransformStack(glyph_slant_angle=20.0))
+                item.set_text_effects(TextEffectStack(effects=(
+                    StrokeEffect(
+                        width=0.2,
+                        position='center',
+                        paint=SolidPaint((0, 0, 255)),
+                    ),
+                )))
+                item.startEdit()
+                item.setFocus()
+                self.app.processEvents()
+                item.inputMethodEvent(QInputMethodEvent('한', []))
+                self.assertFalse(item.geometry_controller.layout_renderer.ink_bounds().isEmpty())
+                pixels = self._render(item)
+                blue = (pixels[..., 2] > 180) & (pixels[..., 0] < 80) & (pixels[..., 3] > 100)
+                self.assertTrue(np.any(blue))
+                item.inputMethodEvent(QInputMethodEvent())
+                self.assertTrue(item.geometry_controller.layout_renderer.ink_bounds().isEmpty())
+                item.endEdit()
+                scene.removeItem(item)
+                item.deleteLater()
+
+    def test_bend_for_resize_keeps_uncompressed_handle_extrapolation(self) -> None:
+        from ballontranslator.ui.text_engine.transforms.bend import BendMapper
+        from ballontranslator.ui.text_engine.transforms.mapping import CompositeTextTransformMapper
+
+        logical = QRectF(0, 0, 120, 40)
+        source = logical.adjusted(-80, -80, 80, 80)
+        compressed = BendMapper(logical, source, False, 0.95)
+        uncompressed = BendMapper(logical, logical, False, 0.95)
+        self.assertTrue(compressed.flow_scale < 1.0 or compressed.inner_scale < 1.0)
+        composite = CompositeTextTransformMapper((compressed,), logical, source, False)
+        resize_mapper = composite.for_resize()
+        handle = logical.bottomRight()
+        drag_visual = uncompressed.forward_point(QPointF(handle.x() + 25.0, handle.y() + 10.0))
+        mapped = resize_mapper.inverse_point(drag_visual, handle, extrapolate=True)
+        expected = uncompressed.inverse_point(drag_visual, handle, extrapolate=True)
+        self.assertAlmostEqual(mapped.x(), expected.x(), places=6)
+        self.assertAlmostEqual(mapped.y(), expected.y(), places=6)
+        # Identity BendMapper skips margin scale setup and must remain safe.
+        identity = BendMapper(logical, source, False, 0.0)
+        identity_composite = CompositeTextTransformMapper((identity,), logical, source, False)
+        self.assertIs(identity_composite.for_resize(), identity_composite)
 
 
 if __name__ == '__main__':

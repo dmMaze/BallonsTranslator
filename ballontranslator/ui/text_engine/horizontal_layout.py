@@ -77,7 +77,6 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
         self._preedit_block: Optional[int] = None
-        self._annotation_ink_bounds = QRectF()
         self._plain_line_cache: dict[int, _PlainLineLayout] = {}
         self._plain_line_context: Optional[tuple] = None
 
@@ -812,9 +811,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
 
     def _refresh_annotation_ink_bounds(self) -> None:
         if not self._emphasis_blocks and not any(self._ruby_metrics):
-            self._annotation_ink_bounds = QRectF()
+            self._set_annotation_ink(())
             return
-        bounds = QRectF()
+        areas = []
         block = self.document().firstBlock()
         while block.isValid():
             layout = block.layout()
@@ -839,15 +838,10 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     for placement in self._ruby_line_placements(block, line)
                 )
                 for candidate in candidates:
-                    if candidate.isEmpty():
-                        continue
-                    bounds = (
-                        QRectF(candidate)
-                        if bounds.isEmpty()
-                        else bounds.united(candidate)
-                    )
+                    if not candidate.isEmpty():
+                        areas.append(candidate)
             block = block.next()
-        self._annotation_ink_bounds = bounds
+        self._set_annotation_ink(areas)
 
     def _document_position(self, block: QTextBlock, offset: int) -> int:
         position = block.position() + offset
@@ -996,7 +990,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self._caret_rects = {}
             self._ruby_metrics = []
             self._preedit_block = None
-            self._annotation_ink_bounds = QRectF()
+            self._set_annotation_ink(())
             self._last_row_advance = None
             block = doc.firstBlock()
             while block.isValid():
@@ -1393,6 +1387,9 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         selected = context.selections
         clip = context.clip if context.clip.isValid() else QRectF()
         clip_delegate = render_delegate is not None and clip.isValid()
+        # Even short runs can span hundreds of pixels on a 4x outline surface.
+        large_stroke = self._is_painting_stroke and painter.device().devicePixelRatioF() >= 4
+        min_run = 8 if large_stroke else 128
         while block.isValid():
             layout = block.layout()
             number = block.blockNumber()
@@ -1443,16 +1440,15 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                             o.length = end - start
                             o.format = sel.format
                             selections.append(o)
-                native_outline = bllen >= 128 and (
+                native_outline = bllen >= min_run and (
                     self._is_painting_stroke
                     or any(
                         entry.format.textOutline().style() != Qt.PenStyle.NoPen
                         for entry in layout.formats()
                     )
                 )
-                # Only long, outlined lines benefit from the path engine.
                 if native_outline and any(
-                    layout.lineAt(index).textLength() >= 128 for index in range(layout.lineCount())
+                    layout.lineAt(index).textLength() >= min_run for index in range(layout.lineCount())
                 ):
                     draw_native_layout(layout, painter, selections, clip)
                 else:

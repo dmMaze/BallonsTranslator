@@ -98,6 +98,14 @@ stack:
 5. Hand one padded source surface to the global transform path described in
    [Composable text transforms](text_transforms.md).
 
+Outside strokes let the native face cover their inner edge exactly once.
+Blend exterior layers with one another, then restore source-over for the
+face and its interior shading. Preserve card order where bands overlap,
+including Center strokes and interleaved shadows. A real
+Filter consumes the completed prefix. Only validated built-in identities
+and fully transparent Image layers can be omitted on that basis. Strict
+export still verifies the asset.
+
 The persistent text rectangle never includes effect padding or transformed
 overflow. Padding is derived from visible effect reach; it is paint geometry,
 not interaction geometry. Hit testing, resizing, and ordinary selection stay on
@@ -111,11 +119,10 @@ during native horizontal and vertical text editing; ordinary Filters remain
 active. Editing visibility participates in cache identity so settled Image
 pixels cannot leak into the editing surface or vice versa.
 
-Effect repaint keeps the existing surface while automatic document relayout is
-paused. The formatting transaction must resume layout and rebuild placement
-before foreground or stroke clones use the new text. The final repaint or next
-scene paint refreshes the surface; scene painting validates document revision
-and layout generation before reusing cached pixels.
+During formatting, let Qt rebuild metrics when the edit block closes. If an
+outer edit defers that notification, settle metrics before the next operation.
+Typing can reuse the last raster scale. The next paint checks the requested
+scale, document revision, and layout generation.
 
 The shared raster allocation policy bounds memory while retaining requested
 effect radii. Tile overlap includes source expansion and each effect's reach;
@@ -220,7 +227,7 @@ Caches are bounded derived state and never serialized:
 | --- | --- |
 | Completed surface or tiles | Separate committed, preview, and export namespaces keyed by stack, mask, layout, geometry, writing mode, scale, and editing visibility |
 | Pre-mask and below-filter prefixes | Reuse mask-only and Filter-only previews without replaying unchanged lower work |
-| Canonical glyph pixels and alpha | Reuse paint, Opacity, Blend, and generated-layer changes without rerasterizing text |
+| Glyph pixels and alpha | Canonical captures and static native faces share a bounded cache. Whole-pixel pans can reuse a face when the local transform, device ratio, and paint state match. |
 | Positioned Stroke coverage | Keyed by canonical source, width, and position; independent of paint and Opacity |
 | Project raster decode | Shared by Texture and Image at the project asset boundary; positive entries only |
 

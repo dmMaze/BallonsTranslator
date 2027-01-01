@@ -80,7 +80,6 @@ from ballontranslator.utils.fontformat import (
     ProjectiveTextTransform,
     TextTransformStack,
 )
-from ballontranslator.utils.proj_imgtrans import ProjImgTrans
 from ballontranslator.utils.raster_assets import RasterAssetRef
 from ballontranslator.utils.text_effects import (
     SyntheticBoldEffect,
@@ -1473,19 +1472,12 @@ class TextEffectPanelTest(unittest.TestCase):
         self.assertEqual(self.canvas.stack.count(), 1)
 
     def test_multiselect_add_effects_handles_rich_text_fragments(self):
-        project = ProjImgTrans()
-        project.load_from_json(os.path.join(
-            os.path.dirname(__file__),
-            '..',
-            'data',
-            'testpacks',
-            'textransform',
-            'imgtrans_textransform.json',
-        ))
-        items = [
-            TextBlkItem(block, index + 1)
-            for index, block in enumerate(project.pages['test copy.png'])
-        ]
+        # Keep three distinct runs without depending on a local test project.
+        rich = TextBlock(
+            _bounding_rect=[0, 0, 320, 180], translation='ABC',
+            rich_text='<span style="font-size:39pt">A<b>B</b><i>C</i></span>',
+        )
+        items = [TextBlkItem(rich, 0), self._item()]
         self.canvas.selected = items
         self.panel.set_textblk_item(None, multi_select=True)
         original_counts = [

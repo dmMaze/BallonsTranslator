@@ -2561,7 +2561,9 @@ class RichTextAnnotationTest(TextAnnotationTestCase):
         block.vertical = True
         block.fontformat.font_family = 'Source Han Sans'
         block.fontformat.font_size = 7.0
-        block.fontformat.stroke_width = 0.2
+        block.fontformat.text_effects = with_primary_stroke(
+            block.fontformat.text_effects, width=0.2, position='center',
+        )
         item = TextBlkItem(block, 0)
         document = item.document()
         revision = document.revision()
@@ -2614,7 +2616,9 @@ class RichTextAnnotationTest(TextAnnotationTestCase):
         item = TextBlkItem(block, 0)
         renderer = item.effect_renderer
         original_relayout = item.layout.reLayout
-        block.fontformat.stroke_width = 0.2
+        block.fontformat.text_effects = with_primary_stroke(
+            block.fontformat.text_effects, width=0.2, position='center',
+        )
         guard_states = []
 
         def reentrant_relayout() -> None:

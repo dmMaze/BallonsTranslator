@@ -308,11 +308,18 @@ def _selection_range(
 ) -> Optional[Tuple[int, int]]:
     start = selection.cursor.selectionStart() - block.position()
     end = selection.cursor.selectionEnd() - block.position()
-    if 0 <= start < end < block.length() and selection.format.textOutline().style() != Qt.PenStyle.NoPen:
+    if (
+        0 <= start <= end < block.length()
+        and (start < end or block.length() == 1)
+        and selection.format.textOutline().style() != Qt.PenStyle.NoPen
+    ):
         # Stroke ranges follow the temporary glyphs. User selections stay in the document.
         native = block.layout()
         if text := native.preeditAreaText():
-            return _preedit_range(start, end, native.preeditAreaPosition(), _utf16_length(text))
+            start, end = _preedit_range(
+                start, end, native.preeditAreaPosition(), _utf16_length(text)
+            )
+            return None if end <= start else (start, end)
     if end <= start:
         if (
             line is None
@@ -531,6 +538,7 @@ def glyph_geometry(
     fallbacks = []
     bounds = QRectF()
     baseline = line.y() + line.ascent() + offset.y()
+    translation_only = not angle and orientation.isIdentity()
 
     for run in line.glyphRuns(start, length):
         raw_font = run.rawFont()
@@ -538,12 +546,18 @@ def glyph_geometry(
         indexes = list(run.glyphIndexes())
         positions = list(run.positions())
         for glyph_index, position in zip(indexes, positions):
+            glyph_path = _raw_glyph_path(raw_font, glyph_index)
             translation = QTransform.fromTranslate(
                 position.x() + offset.x(), position.y() + offset.y()
             )
+            vector = not native_color_glyphs and not glyph_path.isEmpty()
+            if translation_only and vector:
+                mapped_path = translation.map(glyph_path)
+                paths.append(mapped_path)
+                bounds = bounds.united(mapped_path.boundingRect())
+                continue
             neutral_transform = _composed_transform(translation, orientation)
-            glyph_path = _raw_glyph_path(raw_font, glyph_index)
-            if not native_color_glyphs and not glyph_path.isEmpty():
+            if vector:
                 source_bounds = glyph_path.boundingRect()
             else:
                 source_bounds = raw_font.boundingRect(glyph_index)
@@ -561,7 +575,7 @@ def glyph_geometry(
                 ),
             )
             glyph_to_item = _composed_transform(neutral_transform, shear)
-            if not native_color_glyphs and not glyph_path.isEmpty():
+            if vector:
                 mapped_path = glyph_to_item.map(glyph_path)
                 glyph_bounds = mapped_path.boundingRect()
                 if not math.isclose(

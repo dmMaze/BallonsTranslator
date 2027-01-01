@@ -419,6 +419,10 @@ class TextFilterRendererTest(unittest.TestCase):
 
     def test_neutral_expanding_builtins_do_not_add_effect_padding(self):
         effects = (
+            FilterEffect('builtin:noise', params={'amount': 0.0}),
+            FilterEffect('builtin:grain', params={'amount': 0.0}),
+            FilterEffect('builtin:ink_brush', schema_version=2,
+                         params={'start_density': 0.0, 'end_density': 0.0}),
             FilterEffect('builtin:gaussian_blur', params={'radius': 0.0}),
             FilterEffect('builtin:bloom', params={
                 'threshold': 0.0, 'radius': 32.0, 'intensity': 0.0,
@@ -433,6 +437,8 @@ class TextFilterRendererTest(unittest.TestCase):
                 item = self._item(TextEffectStack(effects=(effect,)))
                 item.effect_renderer._update_effect_padding()
                 self.assertEqual(item.padding(), 0.0)
+                self.assertFalse(item.effect_renderer.has_generated_effect_layers())
+                self.assertEqual(item.effective_text_effects().effects, (effect,))
 
     def test_center_stroke_keeps_face_and_band_above_or_below_filter(self):
         effect = FilterEffect('custom:identity')
@@ -840,6 +846,18 @@ class TextFilterRendererTest(unittest.TestCase):
         # prefix, so only its cached geometry is recolored/recomposited.
         self.assertGreater(upper_batch.call_count, 0)
 
+    def test_ink_brush_stays_aligned_with_half_pixel_padding(self) -> None:
+        brush = FilterEffect('builtin:ink_brush', schema_version=2, params={
+            'start_density': 0.4, 'end_density': 0.4, 'seed': 2, 'size': 1.0,
+        })
+        # A 24 px font with this stroke has 1.5 px of effect padding.
+        item = self._item(
+            TextEffectStack(effects=(brush, StrokeEffect(width=0.075))), text='M' * 36,
+        )
+        self.addCleanup(item.deleteLater)
+        full, tiled = self._full_and_tiled_pixels(item, 1.0, tile_edge=129)
+        np.testing.assert_array_equal(full, tiled)
+
     def test_tiled_render_reuses_one_immutable_validated_plan(self):
         effects = (
             FilterEffect('custom:first'),
@@ -1012,7 +1030,6 @@ class TextFilterRendererTest(unittest.TestCase):
             source,
             QRectF(0, 0, source.width(), source.height()),
             1.0,
-            frozenset(),
             ((0, effect, runtime, 1),),
         )
         result_alpha = pixmap2ndarray(result, keep_alpha=True)[:, :, 3]
@@ -1033,7 +1050,6 @@ class TextFilterRendererTest(unittest.TestCase):
                 source,
                 QRectF(0, 0, source.width(), source.height()),
                 1.0,
-                frozenset(),
                 ((0, effect, invalid_runtime, 1),),
             )
         self.assertEqual(failure.call_count, 1)

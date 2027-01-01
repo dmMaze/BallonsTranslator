@@ -43,9 +43,12 @@ from .rendering.emphasis import (
 )
 from .rendering.glyph import (
     GLYPH_FEEDBACK_ONLY_FORMAT_PROPERTY,
+    GLYPH_STROKE_FORMAT_PROPERTY,
     STROKE_ALIGNMENT_RANGE_LENGTH,
+    draw_glyph_geometry,
     draw_slanted_line,
     glyph_geometry,
+    slanted_line_geometry,
     stroke_alignment_format,
 )
 from .rendering.indexing import (
@@ -383,7 +386,6 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._tate_chu_yoko_runs: dict[Tuple[int, int], TateChuYokoRun] = {}
         self._ruby_metrics: List[RubyBlockMetrics] = []
         self._upright_overhang: dict[tuple[int, int], QRectF] = {}
-        self._annotation_ink_bounds = QRectF()
         self._cursor_update_rect = QRectF()
         self._resize_layout_max_width = None
         self._resize_layout_available_height = None
@@ -618,7 +620,6 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         if abs(x_shift) <= 1e-9:
             return False
         self._begin_layout_generation()
-        self._selection_geometry_cache.clear()
         self._translate_columns(x_shift)
         self._refresh_base_ink_bounds()
         self._refresh_annotation_ink_bounds()
@@ -740,7 +741,6 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             self._plain_column_cache.clear()
             self._plain_column_context = context
         self._plain_column_reused.clear()
-        self._selection_geometry_cache.clear()
         for _ in self.flow_layout_passes(vertical=True):
             self._preedit = None
             self.min_height = 0
@@ -1174,10 +1174,12 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         line_number: int,
     ) -> bool:
         """Return whether one vertical layout line is a combined run."""
-        return 'text_combine_height' in self._line_record(block, line_number)
+        return bool(self.text_combine_ranges[block.blockNumber()]) and (
+            'text_combine_height' in self._line_record(block, line_number)
+        )
 
     @staticmethod
-    def _line_cursor_x(line: QTextLine, position: int) -> float:
+    def _line_cursor_x(line: VerticalTextLine, position: int) -> float:
         value = line.cursorToX(position)
         if isinstance(value, (tuple, list)):
             value = value[0]
@@ -1405,6 +1407,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         line_number: int,
     ) -> Optional[QRectF]:
         """Return the untransformed vertical cell reserved for a run."""
+        if not self.text_combine_ranges[block.blockNumber()]:
+            return None
         record = self._line_record(block, line_number)
         cell_width = record.get('text_combine_width')
         cell_height = record.get('text_combine_height')
@@ -1443,7 +1447,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         >>> callable(VerticalTextDocumentLayout._refresh_base_ink_bounds)
         True
         """
-        bounds = QRectF()
+        # Ink measurement and the outline consume the same settled cells.
+        self._selection_geometry_cache.clear()
+        cache = self._selection_geometry_cache if self.fontformat.stroke_width else None
+        base = []
         upright = []
         overhang = {}
         top = self._effect_padding
@@ -1471,19 +1478,20 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         _utf16_slice(block_text, line.textStart(), line.textLength()).lstrip()
                     ):
                         continue
-                candidate = glyph_geometry(
-                    line,
-                    line.textStart(),
-                    line.textLength(),
-                    offset,
-                    orientation,
-                    0.0,
-                ).bounds
+                if cache is None:
+                    candidate = glyph_geometry(
+                        line, line.textStart(), line.textLength(), offset, orientation, 0.0,
+                    ).bounds
+                else:
+                    candidate = slanted_line_geometry(
+                        line, offset, orientation, 0.0, cache,
+                        (self.layout_generation, block.blockNumber(), line_number),
+                    ).bounds
                 if candidate.isEmpty():
                     continue
-                bounds = bounds.united(candidate)
+                base.append(candidate)
             block = block.next()
-        self._set_native_ink(upright, bounds)
+        self._set_native_ink(upright, base)
         self._upright_overhang = overhang
 
     def _vertical_ruby_base_cell(
@@ -1587,7 +1595,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         >>> callable(VerticalTextDocumentLayout._refresh_annotation_ink_bounds)
         True
         """
-        bounds = QRectF()
+        areas = []
         block = self.document().firstBlock()
         while block.isValid():
             text_layout = block.layout()
@@ -1595,6 +1603,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 block.blockNumber() < len(self._ruby_metrics)
                 and bool(self._ruby_metrics[block.blockNumber()])
             ) or block.blockNumber() in self._emphasis_blocks
+            if not has_annotations and not self.text_combine_ranges[block.blockNumber()]:
+                block = block.next()
+                continue
             for line_number in range(text_layout.lineCount()):
                 cell = self.tate_chu_yoko_cell_rect(block, line_number)
                 if cell is None and not has_annotations:
@@ -1627,23 +1638,14 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         tate_chu_yoko_ink_bounds(line, cell),
                     ))
                 for candidate in candidates:
-                    if candidate.isEmpty():
-                        continue
-                    bounds = (
-                        QRectF(candidate)
-                        if bounds.isEmpty()
-                        else bounds.united(candidate)
-                    )
+                    if not candidate.isEmpty():
+                        areas.append(candidate)
             for placement in self._vertical_ruby_placements(block):
                 candidate = placement.ink_bounds
                 if not candidate.isEmpty():
-                    bounds = (
-                        QRectF(candidate)
-                        if bounds.isEmpty()
-                        else bounds.united(candidate)
-                    )
+                    areas.append(candidate)
             block = block.next()
-        self._annotation_ink_bounds = bounds
+        self._set_annotation_ink(areas)
 
     def _ruby_hit_test(self, point: QPointF) -> Optional[int]:
         block = self.document().firstBlock()
@@ -1844,10 +1846,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         )
         if char_offset < 0:
             return line, QPointF(), QTransform()
-        char = _utf16_char_at(block_text, char_offset)
-        char = self._line_record(block, line_number).get(
-            'orientation_char', char
-        )
+        record = self.per_char_records[block_number].get(char_offset, {})
+        char = record.get('orientation_char') or _utf16_char_at(block_text, char_offset)
         x_offset, y_offset = self._draw_offset[block_number][line_number]
         orientation = QTransform()
         if self.needs_vertical_rotation(char):
@@ -2012,11 +2012,17 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         block = doc.firstBlock()
         cursor_block = None
         context_sel = context.selections
-        has_selection = False
+        has_selection = bool(context_sel)
         render_delegate = self.render_delegate
         custom_rendering = render_delegate is not None
-        if len(context_sel) > 0:
-            has_selection = True
+        # A uniform effect selection supplies the entire pen and brush.
+        # It needs neither interactive cell backgrounds nor fragment splitting.
+        stroke = (
+            not custom_rendering and self._preedit is None and len(context_sel) == 1
+            and context_sel[0].format.property(GLYPH_STROKE_FORMAT_PROPERTY)
+            and context_sel[0].cursor.selectionStart() == 0
+            and context_sel[0].cursor.selectionEnd() == doc.characterCount() - 1
+        )
 
         while block.isValid():
             blk_no = block.blockNumber()
@@ -2062,12 +2068,13 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     continue
 
                 xoff, yoff = self._draw_offset[blk_no][ii]
-                intersects = has_selection and self._line_has_selection(
+                is_combined = self.is_tate_chu_yoko_line(block, ii)
+                uniform_stroke = stroke and not is_combined
+                intersects = has_selection and not uniform_stroke and self._line_has_selection(
                     block, line, context
                 )
                 line_context = context
                 selection_backgrounds = ()
-                is_combined = self.is_tate_chu_yoko_line(block, ii)
                 if intersects:
                     cells = self._vertical_line_cells(block, ii)
                     if is_combined:
@@ -2093,6 +2100,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                             line_context
                         )
 
+                placement = self.vertical_line_placement(block, ii)
                 if custom_rendering:
                     if not uniform_block_drawn:
                         render_delegate.draw_vertical_line(
@@ -2102,56 +2110,18 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                             line_context,
                             background_overlays=selection_backgrounds,
                         )
-                    placement = self.vertical_line_placement(block, ii)
-                    if placement is not None:
-                        placed_line, offset, orientation = placement
-                        draw_emphasis_marks(
-                            painter,
-                            block,
-                            placed_line,
-                            context,
-                            vertical=True,
-                            offset=offset,
-                            orientation=orientation,
-                            side_offsets=ruby_side_margins(
-                                block,
-                                placed_line,
-                                self._ruby_metrics[block.blockNumber()],
-                                vertical=True,
-                            ),
-                        )
-                    continue
-                placement = self.vertical_line_placement(block, ii)
-                if self.is_tate_chu_yoko_line(block, ii):
-                    if placement is not None:
-                        placed_line, offset, orientation = placement
-                        draw_slanted_line(
-                            painter,
-                            block,
-                            placed_line,
-                            offset,
-                            orientation,
-                            0.0,
-                            line_context,
-                            self._report_render_failure,
-                            background_overlays=selection_backgrounds,
-                        )
-                elif (
-                    placement is not None
-                    and intersects
-                ):
-                    placed_line, offset, orientation = placement
-                    draw_slanted_line(
-                        painter,
-                        block,
-                        placed_line,
-                        offset,
-                        orientation,
-                        0.0,
-                        line_context,
-                        self._report_render_failure,
-                        self._selection_geometry_cache,
+                elif placement is not None and uniform_stroke:
+                    geometry = slanted_line_geometry(
+                        *placement, 0.0, self._selection_geometry_cache,
                         (self.layout_generation, blk_no, ii),
+                    )
+                    draw_glyph_geometry(
+                        painter, geometry, context_sel[0].format, self._report_render_failure,
+                    )
+                elif placement is not None and (is_combined or intersects):
+                    draw_slanted_line(
+                        painter, block, *placement, 0.0, line_context, self._report_render_failure,
+                        self._selection_geometry_cache, (self.layout_generation, blk_no, ii),
                         background_overlays=selection_backgrounds,
                     )
                 elif placement is not None and not placement[2].isIdentity():
@@ -2163,7 +2133,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 else:
                     line.draw(painter, QPointF(xoff, yoff))
 
-                if placement is not None:
+                if placement is not None and blk_no in self._emphasis_blocks:
                     placed_line, offset, orientation = placement
                     draw_emphasis_marks(
                         painter,

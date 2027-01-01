@@ -4393,6 +4393,40 @@ class TextTransformRenderingTest(TextTransformTestBase):
 
 
 class TextTransformGeometryTest(TextTransformTestBase):
+    def test_warped_overhang_is_clickable_but_row_gap_is_not(self) -> None:
+        item, _ = self._make_pair(0, 'W\nW', False)
+        item.setRect([0, 0, 6, 100])
+        ink = item.layout.native_ink.boundingRect()
+        edge = QPointF(ink.right() - 1, ink.top() + 2)
+        gap = QPointF(edge.x(), ink.center().y())
+        self.assertGreater(edge.x(), item.logical_unpadded_rect().right())
+        grid = GridTextTransform(control_points=((.05, 0), (1.05, 0), (.05, 1), (1.05, 1)))
+        for transform in (grid, BendTextTransform(.04)):
+            item.set_text_transform(transform_state(transform))
+            visual = item.geometry_controller.map_source_to_visual
+            self.assertTrue(item.contains(visual(edge)))
+            self.assertFalse(item.contains(visual(gap)))
+
+    def test_vertical_hangul_overhang_gap_is_excluded_from_shape(self) -> None:
+        from ballontranslator.utils.bubble_shape import BubbleShape
+
+        item, _ = self._make_pair(0, '한한\n\n글글', True)
+        shape = BubbleShape(
+            (0, 0, 120, 14),
+            ((0, 0, 0, 0, 0, 0), (1, 0, 1, 0, 1, 0), (1, 1, 1, 1, 1, 1), (0, 1, 0, 1, 0, 1)),
+        )
+        item.set_bubble_shape(shape, True, QRectF(*shape.frame))
+        ink = item.layout.base_ink_bounds()
+        self.assertGreater(ink.bottom(), item.logical_unpadded_rect().bottom())
+        edge = QPointF(ink.right() - 2, ink.bottom() - 2)
+        gap = QPointF(ink.center().x(), ink.bottom() - 2)
+        self.assertTrue(item.contains(edge))
+        self.assertFalse(item.contains(gap))
+        item.set_text_transform(transform_state(BendTextTransform(.04)))
+        visual = item.geometry_controller.map_source_to_visual
+        self.assertTrue(item.contains(visual(edge)))
+        self.assertFalse(item.contains(visual(gap)))
+
     def test_canvas_coalesces_view_geometry_refreshes(self):
         canvas = Canvas()
         with (

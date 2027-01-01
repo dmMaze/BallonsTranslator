@@ -299,7 +299,10 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.render_delegate = None
         self.layout_generation = 0
         self.native_ink = QPainterPath()
+        self.base_ink = QPainterPath()
         self._base_ink_bounds = QRectF()
+        self.annotation_ink = QPainterPath()
+        self._annotation_ink_bounds = QRectF()
         self._ink_change_prepared = False
         self._emphasis_blocks: set[int] = set()
         self.render_failure_handler = None
@@ -382,21 +385,40 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
             self._ink_change_prepared = True
             self.overhang_changing.emit()
 
-    def _set_native_ink(self, areas: Iterable[QRectF], base: Optional[QRectF] = None) -> None:
-        """Track native ink by line so gaps between rows stay transparent to clicks.
-
-        >>> callable(SceneTextLayout._set_native_ink)
-        True
-        """
+    @staticmethod
+    def _ink_path(areas: Iterable[QRectF]) -> QPainterPath:
         path = QPainterPath()
         path.setFillRule(Qt.FillRule.WindingFill)
         for ink in areas:
             if not ink.isEmpty():
                 path.addRect(ink)
+        return path
+
+    def _set_annotation_ink(self, areas: Iterable[QRectF]) -> None:
+        self.annotation_ink = self._ink_path(areas)
+        self._annotation_ink_bounds = self.annotation_ink.boundingRect()
+
+    def _set_native_ink(
+        self,
+        areas: Iterable[QRectF],
+        base: Optional[Iterable[QRectF]] = None,
+    ) -> None:
+        """Track native ink by line so gaps between rows stay transparent to clicks.
+
+        >>> callable(SceneTextLayout._set_native_ink)
+        True
+        """
+        path = self._ink_path(areas)
+        base_path = (
+            None
+            if base is None
+            else self._ink_path((base,) if isinstance(base, QRectF) else base)
+        )
         previous, current = self.native_ink.boundingRect(), path.boundingRect()
-        if base is not None:
+        if base_path is not None:
+            base_bounds = base_path.boundingRect()
             previous = previous.united(self._base_ink_bounds)
-            current = current.united(base)
+            current = current.united(base_bounds)
         if previous != current:
             # Match the geometry controller: the raster guard is only added
             # after ink crosses the logical frame.
@@ -406,8 +428,9 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
             )
             if not frame.contains(previous.united(current)):
                 self.prepare_ink_change()
-        if base is not None:
-            self._base_ink_bounds = base
+        if base_path is not None:
+            self.base_ink = base_path
+            self._base_ink_bounds = base_bounds
         self.native_ink = path
         self._ink_change_prepared = False
 

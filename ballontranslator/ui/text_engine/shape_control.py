@@ -829,7 +829,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
             self._resize_initial_source_handle
         )
         self._resize_scene_to_source = (
-            item.geometry_controller.capture_scene_to_source_mapper()
+            item.geometry_controller.capture_scene_to_source_mapper(resize=True)
         )
 
     def finishResize(self) -> None:
