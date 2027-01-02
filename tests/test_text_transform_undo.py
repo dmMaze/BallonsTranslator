@@ -13,6 +13,7 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from qtpy import PYSIDE6
 from qtpy.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, Qt
 from qtpy.QtGui import (
     QColor,
@@ -1662,6 +1663,142 @@ class TextItemMoveTest(TextTransformTestBase):
         for item, point in zip(self.items, expected):
             self.assertAlmostEqual(item.logical_position().x(), point.x())
             self.assertAlmostEqual(item.logical_position().y(), point.y())
+
+    @patch.object(shared, 'USE_PYSIDE6', PYSIDE6)
+    def test_overlap_hover_and_click_follow_text_without_reordering(self) -> None:
+        inner = self.items[0]
+        inner.setPlainText('BBBBB')
+        outer = self.manager.addTextBlock(TextBlock(
+            [20, 20, 260, 200], _bounding_rect=[20, 20, 240, 180], translation='AAAAA',
+            fontformat=FontFormat(font_size=16, alignment=1, vertical_alignment=1),
+        ))
+        self.canvas.clearSelection()
+        self.manager.on_path_reorder_finished([0, 2, 1])
+        view = self.canvas.gv
+        for item in (inner, outer, inner):
+            point = item.mapToScene(item.layout.native_ink.boundingRect().center())
+            pos = view.mapFromScene(point)
+            self.assertEqual([i for i in self.canvas.items(point) if isinstance(i, TextBlkItem)],
+                             [outer, inner])
+            QTest.mouseMove(view.viewport(), pos)
+            self.app.processEvents()
+            self.assertIs(self.canvas.txtblkShapeControl.blk_item, item)
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+            self.assertEqual(self.canvas.selected_text_items(), [item])
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+            self.assertEqual(self.canvas.selected_text_items(), [item])
+            self.assertIs(self.panel.formatpanel.textblk_item, item)
+            self.assertEqual([inner.idx, outer.idx], [0, 1])
+            self.assertEqual(self.canvas.text_undo_stack.count(), 1)
+        QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        self.assertTrue(inner.isEditing())
+
+    @patch.object(shared, 'USE_PYSIDE6', PYSIDE6)
+    def test_overlap_double_click_selects_word_while_editing(self) -> None:
+        inner = self.items[0]
+        inner.setPlainText('BBBBB')
+        outer = self.manager.addTextBlock(TextBlock(
+            [20, 20, 260, 200], _bounding_rect=[20, 20, 240, 180], translation='AAAAA',
+            fontformat=FontFormat(font_size=16, alignment=1, vertical_alignment=1),
+        ))
+        self.canvas.clearSelection()
+        self.manager.on_path_reorder_finished([0, 2, 1])
+        view = self.canvas.gv
+        point = inner.mapToScene(inner.layout.native_ink.boundingRect().center())
+        pos = view.mapFromScene(point)
+        self.assertEqual(
+            [i for i in self.canvas.items(point) if isinstance(i, TextBlkItem)],
+            [outer, inner],
+        )
+        # First double-click enters edit on inner; second must select the word, not restart edit.
+        QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        self.assertTrue(inner.isEditing())
+        QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        self.assertTrue(inner.isEditing())
+        self.assertEqual(inner.textCursor().selectedText(), 'BBBBB')
+
+    @patch.object(shared, 'USE_PYSIDE6', PYSIDE6)
+    def test_overlap_vertical_gap_prefers_visible_text(self) -> None:
+        from ballontranslator.ui.text_engine.annotations import (
+            DEFAULT_EMPHASIS_POSITION,
+            apply_emphasis,
+        )
+
+        self.manager.deleteTextblkItemList(list(self.items), list(self.pairs))
+        cases = (
+            ('hangul', '한\n\n글', True, 0.0, False),
+            ('rotated_roman', 'AAA\n\nBBB', False, 0.0, False),
+            ('slanted_hangul', '한\n\n글', True, 15.0, False),
+            ('emphasis_gap', '漢\n\n字', True, 0.0, True),
+        )
+        view = self.canvas.gv
+        for name, text, standard_roman, slant, emphasis in cases:
+            with self.subTest(case=name):
+                smaller = self.manager.addTextBlock(TextBlock(
+                    [80, 80, 260, 240],
+                    _bounding_rect=[80, 80, 180, 160],
+                    translation=text,
+                    fontformat=FontFormat(
+                        font_size=24,
+                        vertical=True,
+                        standard_vertical_roman_alignment=standard_roman,
+                        alignment=1,
+                        vertical_alignment=1,
+                    ),
+                ))
+                if emphasis:
+                    doc = smaller.document()
+                    for blk in (doc.firstBlock(), doc.lastBlock()):
+                        cursor = QTextCursor(blk)
+                        cursor.setPosition(blk.position() + 1, QTextCursor.MoveMode.KeepAnchor)
+                        apply_emphasis(cursor, 'filled dot', DEFAULT_EMPHASIS_POSITION)
+                    smaller.layout.reLayout()
+                if slant:
+                    smaller.set_text_transform(TextTransformStack(glyph_slant_angle=slant))
+                self.app.processEvents()
+                larger = None
+                try:
+                    if emphasis:
+                        union_rect = smaller.layout.annotation_ink_bounds()
+                    else:
+                        union_rect = smaller.geometry_controller.layout_ink_bounds()
+                    self.assertFalse(union_rect.isEmpty())
+                    gap_local = union_rect.center()
+                    gap_scene = smaller.mapToScene(gap_local)
+
+                    larger = self.manager.addTextBlock(TextBlock(
+                        [20, 20, 380, 300],
+                        _bounding_rect=[20, 20, 360, 280],
+                        translation='I',
+                        fontformat=FontFormat(font_size=24, alignment=1, vertical_alignment=1),
+                    ))
+                    self.app.processEvents()
+                    b_ink_scene = larger.mapToScene(larger.layout.native_ink.boundingRect().center())
+                    larger.setPos(larger.pos() + (gap_scene - b_ink_scene))
+                    self.app.processEvents()
+
+                    self.canvas.clearSelection()
+                    hits = [i for i in self.canvas.items(gap_scene) if isinstance(i, TextBlkItem)]
+                    self.assertEqual(set(hits), {smaller, larger})
+                    self.assertIs(self.canvas.text_item_at(gap_scene), larger)
+                    pos = view.mapFromScene(gap_scene)
+                    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+                    self.assertEqual(self.canvas.selected_text_items(), [larger])
+
+                    # Clicking directly on smaller's visible glyph still selects smaller.
+                    glyph_local = QPointF(union_rect.right() - 4.0, union_rect.center().y())
+                    glyph_scene = smaller.mapToScene(glyph_local)
+                    self.assertIs(self.canvas.text_item_at(glyph_scene), smaller)
+                finally:
+                    to_delete = [item for item in (larger, smaller) if item is not None]
+                    self.manager.deleteTextblkItemList(
+                        to_delete,
+                        [self.manager.pairwidget_list[item.idx] for item in to_delete],
+                    )
+                    self.app.processEvents()
 
     def test_move_selection_axes_commit_and_undo_preserve_text_and_transforms(self) -> None:
         first, second = self.items

@@ -305,6 +305,8 @@ class TextItemGeometryController:
         return tuple(paths)
 
     def shape(self) -> QPainterPath:
+        if not self.item.isEnabled():
+            return QPainterPath()
         frame = self.logical_rect()
         extra_ink = self._extra_ink_paths(frame)
         mapper = self.visual_mapper
@@ -324,6 +326,24 @@ class TextItemGeometryController:
 
     def contains(self, point: QPointF) -> bool:
         return self.shape().contains(QPointF(point))
+
+    def hit_priority(self, scene_pos: QPointF) -> tuple[bool, float, float]:
+        """Prefer text under the pointer, then the smaller enclosing frame."""
+        point = self.map_visual_to_source(self.item.mapFromScene(scene_pos))
+        layout = self.item.layout
+        text = (
+            (
+                self.layout_ink_path().contains(point)
+                if self.layout_renderer is not None
+                else (
+                    layout.native_ink.contains(point)
+                    or layout.base_ink.contains(point)
+                )
+            )
+            or layout.annotation_ink.contains(point)
+        )
+        frame = self.logical_rect()
+        return not text, frame.width() * frame.height(), (point - frame.center()).manhattanLength()
 
     def visual_outline_in_item(self) -> QPainterPath:
         if self.visual_mapper is not None:

@@ -1287,6 +1287,9 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self._vertical_navigation_y = None
+        if self._text_target(self.mapToScene(event.pos())) is not self:
+            event.ignore()
+            return
         if not self.isEditing():
             self.startEdit(pos=event.pos())
             return
@@ -1357,6 +1360,9 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self._vertical_navigation_y = None
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._text_target(event.scenePos()) is not self:
+                event.ignore()
+                return
             if self.isEditing():
                 self.geometry_controller.begin_input_mapping()
             self._old_pos = self.pos()
@@ -1404,9 +1410,15 @@ class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
         finally:
             self.geometry_controller.end_input_mapping()
 
-    def hoverEnterEvent(self, event: QGraphicsSceneHoverEvent) -> None:
-        self.hover_enter.emit(self.idx)
-        return super().hoverEnterEvent(event)
+    def _text_target(self, pos: QPointF) -> 'TextBlkItem':
+        pick = getattr(self.scene(), 'text_item_at', None)
+        return (pick(pos) if pick else None) or self
+
+    def hoverMoveEvent(self, event: QGraphicsSceneHoverEvent) -> None:
+        item = self._text_target(event.scenePos())
+        if not item.under_ctrl:
+            item.hover_enter.emit(item.idx)
+        return super().hoverMoveEvent(event)
 
     def toHtml(self) -> str:
         html = super().toHtml()
