@@ -161,12 +161,19 @@ The effective render paths are:
 | Glyph Slant, no nonlinear stage | Custom glyph layout | Identity or matrix | No |
 | Any active nonlinear stage | Native or custom glyph layout | Composite mapper | Once |
 
-For nonlinear output, capture the completed typed-effect/Gradient
-Overlay/Hollow output and its block-owned alpha mask into one padded source
-surface, inverse-map it once,
-and draw editing UI over the mapped destination where necessary. Matrix-only
-stacks stay on Qt's native path. Effect padding changes the source rectangle,
-not the persistent logical text rectangle.
+Capture the completed effects and alpha mask in one padded surface. Invert
+the warp once and draw editing feedback at the destination. Each inverse
+stage uses the painted bounds produced by the preceding stages. Map
+per-line overhang into the hit path, leaving effect padding and gaps between
+rows available to items underneath.
+
+The logical frame sets the Bend sweep. Only overflow near the seam and
+circle center contracts, with matching forward and inverse mappings.
+Projective controls stay centered on the stage's logical input. The projection
+plane includes overflowing ink, so a wide glyph stays stable in a narrow
+box. Outside strokes expand the sampling bounds independently. Expand the
+plane too if the stroke reaches the horizon or exceeds the warp budget.
+Matrix-only stacks stay on Qt's native path.
 
 Typed Stroke/Shadow/Hollow output uses the same bounded, device-scale-aware
 effect raster policy for neutral, Glyph Slant, matrix, and nonlinear paths.

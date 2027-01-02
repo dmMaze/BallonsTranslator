@@ -51,6 +51,8 @@ RASTER_ASSET_MAX_SOURCE_BYTES = 32 * 1024 * 1024
 # large number of tiny decoded entries from accumulating.
 RASTER_ASSET_DECODE_CACHE_ITEMS = 16
 RASTER_ASSET_DECODE_CACHE_MAX_BYTES = RASTER_ASSET_MAX_DECODED_BYTES * 2
+# File signature, immutable RGBA, lazy premultiplied pixels, fully transparent.
+_RasterEntry = Tuple[Tuple[int, int, int, int], np.ndarray, Optional[np.ndarray], bool]
 LLM_VISUAL_SUMMARY_VERSION = 1
 LLM_COMPACT_MEMORY_VERSION = 1
 _RASTER_ASSET_RGBA8_MODES = {
@@ -137,14 +139,7 @@ class ProjImgTrans:
 
     def __init__(self, directory: str = None):
         self._load_identity = object()
-        self._raster_asset_cache: Dict[
-            str,
-            Tuple[
-                Tuple[int, int, int, int],
-                np.ndarray,
-                Optional[np.ndarray],
-            ],
-        ] = {}
+        self._raster_asset_cache: Dict[str, _RasterEntry] = {}
         self.type = 'imgtrans'
         self.directory: str = None
         self.pages: Dict[str, List[TextBlock]] = {}
@@ -333,21 +328,20 @@ class ProjImgTrans:
     ) -> None:
         key = asset.path
         self._raster_asset_cache.pop(key, None)
-        self._raster_asset_cache[key] = (signature, rgba, None)
+        self._raster_asset_cache[key] = (signature, rgba, None, not rgba[..., 3].any())
         self._trim_raster_asset_cache(key)
 
+    def cached_raster_is_transparent(self, asset: RasterAssetRef) -> bool:
+        """Consult the loaded pixels only after normal asset validation."""
+        entry = self._raster_asset_cache.get(asset.path)
+        return entry is not None and entry[3]
+
     @staticmethod
-    def _raster_asset_cache_entry_bytes(
-        cached: Tuple[
-            Tuple[int, int, int, int],
-            np.ndarray,
-            Optional[np.ndarray],
-        ],
-    ) -> int:
+    def _raster_asset_cache_entry_bytes(cached: _RasterEntry) -> int:
         """Count unique straight and premultiplied storage in one entry.
 
         >>> rgba = np.zeros((2, 3, 4), dtype=np.uint8)
-        >>> cached = ((0, 0, 0, 0), rgba, rgba)
+        >>> cached = ((0, 0, 0, 0), rgba, rgba, True)
         >>> ProjImgTrans._raster_asset_cache_entry_bytes(cached)
         24
         """
@@ -384,11 +378,7 @@ class ProjImgTrans:
     def _cached_raster_asset_pixels(
         self,
         asset: RasterAssetRef,
-        cached: Tuple[
-            Tuple[int, int, int, int],
-            np.ndarray,
-            Optional[np.ndarray],
-        ],
+        cached: _RasterEntry,
         *,
         premultiplied: bool,
     ) -> np.ndarray:
@@ -407,7 +397,7 @@ class ProjImgTrans:
                 premultiplied_rgba = np.array(rgba, copy=True, order='C')
                 premultiply_rgba_in_place(premultiplied_rgba)
                 premultiplied_rgba.flags.writeable = False
-            cached = (cached[0], rgba, premultiplied_rgba)
+            cached = (cached[0], rgba, premultiplied_rgba, cached[3])
             self._raster_asset_cache[asset.path] = cached
             self._trim_raster_asset_cache(asset.path)
         assert cached[2] is not None

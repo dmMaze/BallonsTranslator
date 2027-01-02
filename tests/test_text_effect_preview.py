@@ -283,7 +283,9 @@ class TextEffectPreviewTest(unittest.TestCase):
             self.assertFalse(renderer.faster_preview)
             self.assertEqual(render.call_count, 0)
 
-            self._render_scene(scene, 2.0)
+            with patch.object(item, 'update', wraps=item.update) as update:
+                self._render_scene(scene, 2.0)
+                update.assert_not_called()  # The preview was consumed by this paint.
             self.assertEqual(scratch.background_pixmap_scale, 2.0)
 
             item.set_text_effects(target)

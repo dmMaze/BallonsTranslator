@@ -2,6 +2,7 @@
 
 import math
 import threading
+from typing import Optional, Tuple, Union
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF
@@ -169,7 +170,13 @@ class GridMapper:
         )
         return output, slope
 
-    def _cell_coordinates(self, x, y):
+    def _cell_coordinates(
+        self, x: np.ndarray, y: np.ndarray,
+    ) -> Tuple[Union[int, np.ndarray], Union[int, np.ndarray], np.ndarray, np.ndarray]:
+        if self.horizontal == self.vertical == 1:
+            # Broadcast one set of corners. Keep the precision of subtracting
+            # the int64 indices used by subdivided grids.
+            return 0, 0, x.astype(np.float64, copy=False), y.astype(np.float64, copy=False)
         scaled_x = x * self.horizontal
         scaled_y = y * self.vertical
         column = np.clip(
@@ -373,8 +380,8 @@ class GridMapper:
         resolved = np.zeros(failed.shape, dtype=bool)
         points = self._array_points
         guard = np.float32(1e-5)
-        for row_offset in (-1, 0, 1):
-            for column_offset in (-1, 0, 1):
+        for row_offset in ((0,) if self.vertical == 1 else (-1, 0, 1)):
+            for column_offset in ((0,) if self.horizontal == 1 else (-1, 0, 1)):
                 pending = ~resolved
                 if not np.any(pending):
                     return source_x, source_y, valid
@@ -483,7 +490,10 @@ class GridMapper:
         x, y = self._normalized_to_source(float(source_x), float(source_y))
         return QPointF(x, y)
 
-    def inverse_arrays(self, visual_x, visual_y, *, return_valid=False):
+    def inverse_arrays(
+        self, visual_x: np.ndarray, visual_y: np.ndarray, *,
+        return_valid: bool = False, sample_rect: Optional[QRectF] = None,
+    ) -> Union[Tuple[np.ndarray, np.ndarray], Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         normalized_x, normalized_y = self._source_to_normalized(
             visual_x, visual_y
         )
@@ -492,7 +502,7 @@ class GridMapper:
             if self.transform.interpolation == 'catmull_rom'
             else self._array_points
         )
-        source_bounds = self._normalized_source_bounds()
+        source_bounds = self._normalized_source_bounds(sample_rect)
         compiled = _compiled_inverse_grid_arrays(
             points,
             self.horizontal,
@@ -541,14 +551,12 @@ class GridMapper:
             return x, y, valid
         return x, y
 
-    def _normalized_source_bounds(self):
-        source_left, source_top = self._source_to_normalized(
-            self.source_rect.left(), self.source_rect.top()
-        )
-        source_right, source_bottom = self._source_to_normalized(
-            self.source_rect.right(), self.source_rect.bottom()
-        )
-        return source_left, source_top, source_right, source_bottom
+    def _normalized_source_bounds(
+        self, rect: Optional[QRectF] = None,
+    ) -> Tuple[float, float, float, float]:
+        rect = self.source_rect if rect is None else rect
+        return (*self._source_to_normalized(rect.left(), rect.top()),
+                *self._source_to_normalized(rect.right(), rect.bottom()))
 
     def control_source_points(self):
         return tuple(

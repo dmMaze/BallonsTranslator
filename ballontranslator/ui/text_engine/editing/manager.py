@@ -283,19 +283,24 @@ class PasteBlkItemsCommand(QUndoCommand):
 
 
 class PasteSrcItemsCommand(QUndoCommand):
-    def __init__(self, src_list: List[SourceTextEdit], paste_list: List[str]):
+    def __init__(self, src_list: List[SourceTextEdit], paste_list: List[str]) -> None:
         super().__init__()
-        self.src_list = src_list
-        self.paste_list = paste_list
-        self.ori_text_list = [src.toPlainText() for src in src_list]
+        self.edits = [(src, text) for src, text in zip(src_list, paste_list) if src.toPlainText() != text]
+        self.setObsolete(not self.edits)
+        self.first = True
 
-    def redo(self):
-        for src, text in zip(self.src_list, self.paste_list):
-            src.setPlainText(text)
+    def redo(self) -> None:
+        # setPlainText clears the document steps owned by earlier canvas commands.
+        for src, text in self.edits:
+            if self.first:
+                propagate_user_edit(src, 0, src.document().characterCount() - 1, text)
+            else:
+                src.redo()
+        self.first = False
 
-    def undo(self):
-        for src, text in zip(self.src_list, self.ori_text_list):
-            src.setPlainText(text)
+    def undo(self) -> None:
+        for src, _ in self.edits:
+            src.undo()
 
 
 class RearrangeBlksCommand(QUndoCommand):
@@ -1272,7 +1277,7 @@ class SceneTextManager(QObject):
             if blk_item.isEditing():
                 blk_item.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             propagate_user_edit(
-                blk_item, pos, removed, added_text, joint_previous
+                blk_item, pos, removed, added_text, joint_previous, input_method=edit.input_method,
             )
         if joint_previous:
             self._on_merged_text_edit(edit)

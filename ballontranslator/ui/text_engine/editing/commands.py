@@ -2,7 +2,7 @@ from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from qtpy.QtGui import QTextCharFormat, QTextCursor, QTextDocument
-from qtpy.QtCore import QPointF, QRectF
+from qtpy.QtCore import QPointF, QRectF, Qt
 try:
     from qtpy.QtWidgets import QUndoCommand
 except:
@@ -10,6 +10,7 @@ except:
 
 from ..item import TextBlkItem, TextBlock
 from ..annotations import insert_plain_text, prepare_ruby_insertion
+from .input_method import InputMethod
 from ..rendering.indexing import _utf16_boundaries
 from .widgets import TransTextEdit, SourceTextEdit
 from ballontranslator.utils.fontformat import (
@@ -27,11 +28,13 @@ from ballontranslator.utils.text_processing import capitalize_sentences
 
 
 def propagate_user_edit(
-    target_edit: Union[TransTextEdit, TextBlkItem],
+    target_edit: Union[SourceTextEdit, TextBlkItem],
     pos: int,
     removed: int,
     added_text: str,
     joint_previous: bool = False,
+    *,
+    input_method: Optional[InputMethod] = None,
 ) -> None:
     """Replay one raw Qt UTF-16 edit in the paired document.
 
@@ -66,6 +69,8 @@ def propagate_user_edit(
     try:
         if isinstance(target_edit, TextBlkItem):
             prepare_ruby_insertion(cursor, added_text)
+            if input_method is not None and input_method.pending is not None:
+                input_method.preserve_format(cursor, added_text)
             insert_plain_text(
                 cursor, added_text, vertical=target_edit.fontformat.vertical,
             )
@@ -595,7 +600,18 @@ class TextItemEditCommand(QUndoCommand):
                 self.new_ffmt_values[k] = getattr(blkitem.fontformat, k)
         self.formatpanel = formatpanel
 
-    def redo(self):
+    def _refresh_format(self) -> None:
+        item = self.blkitem
+        editing = item.isEditing()
+        if editing and item.hasFocus():
+            # Reflow can move an unchanged cursor outside the viewport.
+            caret = item.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle)
+            item.ensureVisible(QRectF(caret), 0, 0)
+        if self.formatpanel is not None and item == self.formatpanel.textblk_item:
+            multi_size = not editing and item.isMultiFontSize()
+            self.formatpanel.set_active_format(item.get_fontformat(), multi_size)
+
+    def redo(self) -> None:
         if self.op_counter == 0:
             self.op_counter += 1
             return
@@ -609,14 +625,12 @@ class TextItemEditCommand(QUndoCommand):
         if self.num_steps > 0:
             self.blkitem.repaint_background()
 
-        if self.is_formatting and self.blkitem == self.formatpanel.textblk_item:
-            multi_size = not self.blkitem.isEditing() and self.blkitem.isMultiFontSize()
-            self.formatpanel.set_active_format(self.blkitem.get_fontformat(), multi_size)
-
-        if self.edit is not None and not self.is_formatting:
+        if self.is_formatting:
+            self._refresh_format()
+        elif self.edit is not None:
             self.edit.redo()
 
-    def undo(self):
+    def undo(self) -> None:
         self.blkitem.repaint_on_changed = False
         if self.old_ffmt_values is not None:
             for k, v in self.old_ffmt_values.items():
@@ -626,11 +640,9 @@ class TextItemEditCommand(QUndoCommand):
         if self.num_steps > 0:
             self.blkitem.repaint_background()
 
-        if self.is_formatting and self.blkitem == self.formatpanel.textblk_item:
-            multi_size = not self.blkitem.isEditing() and self.blkitem.isMultiFontSize()
-            self.formatpanel.set_active_format(self.blkitem.get_fontformat(), multi_size)
-
-        if self.edit is not None and not self.is_formatting:
+        if self.is_formatting:
+            self._refresh_format()
+        elif self.edit is not None:
             self.edit.undo()
 
 

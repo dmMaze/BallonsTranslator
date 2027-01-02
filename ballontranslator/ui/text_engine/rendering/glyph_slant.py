@@ -10,6 +10,7 @@ from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QBrush,
     QPainter,
+    QPainterPath,
     QPen,
     QTextBlock,
     QTextCharFormat,
@@ -23,6 +24,7 @@ from .glyph import (
     GLYPH_STROKE_FORMAT_PROPERTY,
     GLOBAL_GLYPH_GEOMETRY_CACHE,
     GLOBAL_GLYPH_PREVIEW_GEOMETRY_CACHE,
+    _selection_range,
     draw_slanted_glyph_mask,
     draw_slanted_line,
     draw_uniform_glyph_geometries,
@@ -108,6 +110,7 @@ class GlyphSlantLayoutRenderer:
         self.bounds_cache = {}
         self.geometry_plan = None
         self.geometry_plan_bounds = QRectF()
+        self.geometry_plan_ink = QPainterPath()
         self.geometry_cache = LayoutGlyphGeometryCache(self)
 
     def ensure_layout_generation(self) -> None:
@@ -119,6 +122,7 @@ class GlyphSlantLayoutRenderer:
         self.bounds_cache.clear()
         self.geometry_plan = None
         self.geometry_plan_bounds = QRectF()
+        self.geometry_plan_ink = QPainterPath()
 
     def render_cache_key(self) -> tuple:
         """Return state that changes the delegated glyph source image."""
@@ -178,13 +182,7 @@ class GlyphSlantLayoutRenderer:
             if context.clip.isValid():
                 painter.setClipRect(context.clip)
             for selection in context.selections:
-                selection_start = selection.cursor.selectionStart()
-                selection_end = selection.cursor.selectionEnd()
-                if selection_end <= selection_start:
-                    continue
-                self._draw_glyph_range(
-                    painter, selection_start, selection_end
-                )
+                self._draw_glyph_range(painter, selection)
             if include_annotations:
                 self._draw_annotation_selection(painter, context)
         finally:
@@ -257,35 +255,43 @@ class GlyphSlantLayoutRenderer:
                 self.layout, '_vertical_ruby_placements', None
             )
             if ruby_placements is not None:
+                block_start = block.position()
+                selection_ranges = [
+                    (block_start + lo, block_start + hi)
+                    for selection in context.selections
+                    if (bounds := _selection_range(block, selection)) is not None
+                    for lo, hi in (bounds,)
+                ]
                 for placement in ruby_placements(
                     block, paint_context
                 ):
                     if any(
-                        selection.cursor.selectionStart() < placement.unit.end
-                        and placement.unit.start
-                        < selection.cursor.selectionEnd()
-                        for selection in context.selections
+                        start < placement.unit.end
+                        and placement.unit.start < end
+                        for start, end in selection_ranges
                     ):
                         draw_ruby_placement(painter, placement)
             block = block.next()
 
     def _draw_glyph_range(
-        self, painter: QPainter, selection_start: int, selection_end: int
+        self,
+        painter: QPainter,
+        selection: QAbstractTextDocumentLayout.Selection,
     ) -> None:
-        block = self.document().firstBlock()
-        while block.isValid():
-            block_start = block.position()
-            block_end = block_start + block.length() - 1
-            if selection_start >= block_end:
+        block = self.document().findBlock(selection.cursor.selectionStart())
+        end = selection.cursor.selectionEnd()
+        while block.isValid() and block.position() <= end:
+            bounds = _selection_range(block, selection)
+            if bounds is None:
                 block = block.next()
                 continue
-            if selection_end <= block_start:
-                break
-
-            local_start = max(0, selection_start - block_start)
-            local_end = min(block_end - block_start, selection_end - block_start)
+            local_start, local_end = bounds
             block_number = block.blockNumber()
-            block_text = block.text()
+            block_text = (
+                self.layout._layout_text(block)
+                if hasattr(self.layout, '_layout_text')
+                else block.text()
+            )
             block_text_length = _utf16_length(block_text)
             layout = block.layout()
             line_spaces = self.line_spaces_lst[block_number]
@@ -444,6 +450,7 @@ class GlyphSlantLayoutRenderer:
         self.bounds_cache.clear()
         self.geometry_plan = None
         self.geometry_plan_bounds = QRectF()
+        self.geometry_plan_ink = QPainterPath()
         self.geometry_cache.clear_transient()
 
     def release_caches(self) -> None:
@@ -451,6 +458,7 @@ class GlyphSlantLayoutRenderer:
         self.bounds_cache.clear()
         self.geometry_plan = None
         self.geometry_plan_bounds = QRectF()
+        self.geometry_plan_ink = QPainterPath()
         self.geometry_cache.invalidate_generation()
 
     def apply(
@@ -557,6 +565,8 @@ class GlyphSlantLayoutRenderer:
         if self.geometry_plan is not None:
             return QRectF(self.geometry_plan_bounds)
         bounds = QRectF()
+        ink = QPainterPath()
+        ink.setFillRule(Qt.FillRule.WindingFill)
         geometry_plan = {}
         placements = (
             self._iter_glyph_line_placements()
@@ -576,6 +586,7 @@ class GlyphSlantLayoutRenderer:
             line_bounds = geometry.bounds
             if line_bounds.isEmpty():
                 continue
+            ink.addRect(line_bounds)
             bounds = (
                 QRectF(line_bounds)
                 if bounds.isNull()
@@ -586,7 +597,30 @@ class GlyphSlantLayoutRenderer:
             for block_number, geometries in geometry_plan.items()
         }
         self.geometry_plan_bounds = QRectF(bounds)
+        self.geometry_plan_ink = ink
         return bounds
+
+    def ink_path(self) -> QPainterPath:
+        if getattr(self.layout, 'publishing_size_enlargement', False):
+            if not self.geometry_plan_ink.isEmpty():
+                return QPainterPath(self.geometry_plan_ink)
+            path = QPainterPath()
+            path.setFillRule(Qt.FillRule.WindingFill)
+            settled = next(
+                iter(self.bounds_cache.values()), self.geometry_plan_bounds
+            )
+            if not settled.isEmpty():
+                path.addRect(settled)
+            return path
+        self.ensure_layout_generation()
+        document = self.layout.document()
+        if (
+            document.isEmpty()
+            and not document.firstBlock().layout().preeditAreaText()
+        ):
+            return QPainterPath()
+        self._ensure_geometry_plan()
+        return QPainterPath(self.geometry_plan_ink)
 
     def ink_bounds(self) -> QRectF:
         if getattr(self.layout, 'publishing_size_enlargement', False):
@@ -596,7 +630,10 @@ class GlyphSlantLayoutRenderer:
             return QRectF(settled)
         self.ensure_layout_generation()
         document = self.layout.document()
-        if document.isEmpty():
+        if (
+            document.isEmpty()
+            and not document.firstBlock().layout().preeditAreaText()
+        ):
             return QRectF()
         key = (
             document.revision(),

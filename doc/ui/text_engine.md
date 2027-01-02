@@ -132,10 +132,11 @@ popups. Transient selection signals while these are active retain the target and
 drafts; actual target changes settle pending edits. Multi-item panels project the
 primary selection without merging persisted state or reordering targets.
 
-Qt positions and removal lengths are UTF-16 units. Replay
-`(position, charsRemoved, insertedText)` rather than infer ranges from Python
-string length or glyph count. IME preedit stays transient until Qt commits;
-reset native composition before detaching the paired editor.
+Replay Qt's committed `(position, charsRemoved, insertedText)` in UTF-16
+units. A focused replacement in either translation editor is one undoable
+edit. Read changed text with a cursor on the document because Qt can clear
+the widget cursor during replacement. Use the live cursor for the end of
+a paste. Keep IME preedit transient and reset it before detaching the editor.
 
 ## Invalidation and verification
 

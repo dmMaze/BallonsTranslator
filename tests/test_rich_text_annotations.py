@@ -29,7 +29,6 @@ from qtpy.QtGui import (
 )
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import (
-    QApplication,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
@@ -40,6 +39,7 @@ try:
 except ImportError:
     from qtpy.QtWidgets import QUndoStack
 
+from _text_annotation_test_support import TextAnnotationTestCase
 from ballontranslator.ui import shared_widget as SW
 from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.text_engine import horizontal_layout
@@ -165,11 +165,7 @@ def _line_spacing_at(
     )
 
 
-class RichTextAnnotationTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
+class RichTextAnnotationTest(TextAnnotationTestCase):
     @staticmethod
     def _make_item(
         vertical: bool = False,
@@ -803,7 +799,9 @@ class RichTextAnnotationTest(unittest.TestCase):
             )
 
         wrapped = self._make_item(
-            True, bounds=(0, 0, 200, 45), text='Ast'
+            # Force a wrap between A and the ligature on both rounded and
+            # fractional font metrics. Two 22px cells fit a hardcoded 45px box.
+            True, bounds=(0, 0, 200, cell_height * 1.5), text='Ast'
         )
         wrapped.setFontFamily('DejaVu Serif')
         wrapped.setLetterSpacing(1.0)
@@ -1671,6 +1669,23 @@ class RichTextAnnotationTest(unittest.TestCase):
             'all',
         )
 
+    def test_text_combine_maps_the_original_line_to_block_positions(self) -> None:
+        item = self._make_item(True, text='😀１２話')
+        cursor = QTextCursor(item.document())
+        cursor.setPosition(2)
+        cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+        apply_text_combine_upright(cursor, True)
+        item.layout.reLayout()
+        block = item.document().firstBlock()
+        line, _, _ = item.layout.vertical_line_placement(block, 1)
+        self.assertTrue(line.isValid())
+        self.assertEqual((line.textStart(), line.textLength()), (2, 2))
+        self.assertFalse(line.glyphRuns(0, 2))
+        self.assertTrue(line.glyphRuns(3, 1))
+        for pos in range(2, 5):
+            x = line.cursorToX(pos)
+            self.assertEqual(line.xToCursor(x[0] if isinstance(x, tuple) else x), pos)
+
     def test_text_combine_fits_one_vertical_cell(self):
         font = QFont('Noto Sans')
         if QFontInfo(font).family() != 'Noto Sans':
@@ -2477,13 +2492,7 @@ class RichTextAnnotationTest(unittest.TestCase):
             )
         finally:
             painter.end()
-        byte_count = (
-            image.sizeInBytes()
-            if hasattr(image, 'sizeInBytes')
-            else image.byteCount()
-        )
-        pixels = bytes(image.bits().asstring(byte_count))
-        self.assertTrue(any(pixels[3::4]))
+        self.assertTrue(pixmap2ndarray(image)[..., 3].any())
 
     def test_annotation_effect_cache_tracks_render_scale(self):
         for effect in ('stroke', 'shadow'):
@@ -2552,7 +2561,9 @@ class RichTextAnnotationTest(unittest.TestCase):
         block.vertical = True
         block.fontformat.font_family = 'Source Han Sans'
         block.fontformat.font_size = 7.0
-        block.fontformat.stroke_width = 0.2
+        block.fontformat.text_effects = with_primary_stroke(
+            block.fontformat.text_effects, width=0.2, position='center',
+        )
         item = TextBlkItem(block, 0)
         document = item.document()
         revision = document.revision()
@@ -2605,7 +2616,9 @@ class RichTextAnnotationTest(unittest.TestCase):
         item = TextBlkItem(block, 0)
         renderer = item.effect_renderer
         original_relayout = item.layout.reLayout
-        block.fontformat.stroke_width = 0.2
+        block.fontformat.text_effects = with_primary_stroke(
+            block.fontformat.text_effects, width=0.2, position='center',
+        )
         guard_states = []
 
         def reentrant_relayout() -> None:
@@ -3060,8 +3073,12 @@ class RichTextAnnotationTest(unittest.TestCase):
         )
         tag_type = getattr(QFont, 'Tag', None)
         if tag_type is not None and hasattr(derived.font(), 'featureValue'):
-            ruby_tag = tag_type.fromString('ruby')
-            self.assertEqual(derived.font().featureValue(ruby_tag), 1)
+            if hasattr(tag_type, 'fromString'):
+                ruby_tag = tag_type.fromString('ruby')
+                self.assertEqual(derived.font().featureValue(ruby_tag), 1)
+            else:
+                # PySide6 6.8 exposes Tag but cannot construct a named tag.
+                self.assertEqual(derived.font().featureTags(), font.featureTags())
         self.assertFalse(first.glyph_bounds.isEmpty())
         self.assertTrue(first.ink_bounds.contains(first.glyph_bounds))
         self.assertGreater(first.ink_bounds.width(), first.glyph_bounds.width())

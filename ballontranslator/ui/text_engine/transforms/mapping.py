@@ -153,8 +153,9 @@ def projective_transform_matrix(
     ... )
     >>> matrix.type() == QTransform.TransformationType.TxProject
     True
-    >>> matrix.map(QPointF(50, 25))
-    PyQt6.QtCore.QPointF(50.0, 25.0)
+    >>> center = matrix.map(QPointF(50, 25))
+    >>> center.x(), center.y()
+    (50.0, 25.0)
     """
     if transform.is_neutral():
         return QTransform()
@@ -296,7 +297,10 @@ def projective_transform_stage(
     context: TransformStageContext,
 ) -> QTransform:
     """Build one precompiled native projective stack stage."""
-    return projective_transform_matrix(transform, context.source_bounds)
+    tilted = transform.perspective and (transform.rotation_x or transform.rotation_y)
+    return projective_transform_matrix(
+        transform, context.source_bounds if tilted else context.logical_bounds,
+    )
 
 
 def bend_transform_stage(
@@ -402,26 +406,20 @@ class MatrixTransformMapper:
         Tuple[np.ndarray, np.ndarray, np.ndarray],
     ]:
         matrix = self.inverse
-        denominator = (
-            matrix.m13() * visual_x
-            + matrix.m23() * visual_y
-            + matrix.m33()
-        )
-        valid = np.isfinite(denominator) & (np.abs(denominator) > 1e-12)
-        safe_denominator = np.where(valid, denominator, 1.0)
-        source_x = (
-            matrix.m11() * visual_x
-            + matrix.m21() * visual_y
-            + matrix.m31()
-        ) / safe_denominator
-        source_y = (
-            matrix.m12() * visual_x
-            + matrix.m22() * visual_y
-            + matrix.m32()
-        ) / safe_denominator
-        valid &= np.isfinite(source_x) & np.isfinite(source_y)
+        # Scale and translation do not need projective denominator arrays.
+        if (matrix.m12() == matrix.m21() == matrix.m13() == matrix.m23() == 0
+                and matrix.m33() == 1):
+            source_x = matrix.m11() * visual_x + matrix.m31()
+            source_y = matrix.m22() * visual_y + matrix.m32()
+            valid = True
+        else:
+            denominator = matrix.m13() * visual_x + matrix.m23() * visual_y + matrix.m33()
+            valid = np.isfinite(denominator) & (np.abs(denominator) > 1e-12)
+            safe = np.where(valid, denominator, 1.0)
+            source_x = (matrix.m11() * visual_x + matrix.m21() * visual_y + matrix.m31()) / safe
+            source_y = (matrix.m12() * visual_x + matrix.m22() * visual_y + matrix.m32()) / safe
         if return_valid:
-            return source_x, source_y, valid
+            return source_x, source_y, np.isfinite(source_x) & np.isfinite(source_y) & valid
         return source_x, source_y
 
     def visual_bounds(self, source_rect: QRectF) -> QRectF:
@@ -483,14 +481,8 @@ class CompositeTextTransformMapper:
             type(self),
             tuple(stage.geometry_key for stage in self.stages),
             self.vertical,
-            self.logical_rect.x(),
-            self.logical_rect.y(),
-            self.logical_rect.width(),
-            self.logical_rect.height(),
-            self.source_rect.x(),
-            self.source_rect.y(),
-            self.source_rect.width(),
-            self.source_rect.height(),
+            *self.logical_rect.getRect(),
+            *self.source_rect.getRect(),
         )
 
     def forward_point(self, source: QPointF) -> QPointF:
@@ -508,6 +500,26 @@ class CompositeTextTransformMapper:
                 visual_x, visual_y
             )
         return visual_x, visual_y
+
+    def for_resize(self) -> CompositeTextTransformMapper:
+        """Continue the logical bend past a handle without compressing the drag."""
+        # Use the same extension in both directions. Each previous drag sample
+        # travels forward through the stack to choose the next inverse branch.
+        stages = tuple(
+            BendMapper(stage.logical_rect, stage.logical_rect, stage.vertical, stage.bend)
+            if (
+                isinstance(stage, BendMapper)
+                and not stage.is_identity
+                and (stage.flow_scale < 1.0 or stage.inner_scale < 1.0)
+            )
+            else stage
+            for stage in self.stages
+        )
+        if stages == self.stages:
+            return self
+        return CompositeTextTransformMapper(
+            stages, self.logical_rect, self.source_rect, self.vertical
+        )
 
     def _previous_stage_sources(
         self, previous_source: Optional[QPointF]
@@ -544,18 +556,24 @@ class CompositeTextTransformMapper:
         visual_y: np.ndarray,
         *,
         return_valid: bool = False,
+        sample_rect: Optional[QRectF] = None,
     ) -> Union[
         Tuple[np.ndarray, np.ndarray],
         Tuple[np.ndarray, np.ndarray, np.ndarray],
     ]:
         source_x, source_y = visual_x, visual_y
         valid = np.ones_like(visual_x, dtype=bool)
-        for stage in reversed(self.stages):
-            source_x, source_y, stage_valid = stage.inverse_arrays(
-                source_x,
-                source_y,
-                return_valid=True,
-            )
+        for i in reversed(range(len(self.stages))):
+            stage = self.stages[i]
+            if sample_rect is not None and isinstance(stage, (BendMapper, GridMapper)):
+                bounds = self._stage_bounds(sample_rect)[i] if i else sample_rect
+                source_x, source_y, stage_valid = stage.inverse_arrays(
+                    source_x, source_y, return_valid=True, sample_rect=bounds,
+                )
+            else:
+                source_x, source_y, stage_valid = stage.inverse_arrays(
+                    source_x, source_y, return_valid=True,
+                )
             valid &= stage_valid
         if return_valid:
             return source_x, source_y, valid
@@ -589,7 +607,8 @@ class CompositeTextTransformMapper:
                 )
             ) <= self.OUTLINE_TOLERANCE
         ):
-            points.append(mapped_end)
+            # Reuse the sampled midpoint so tight arcs keep their clickable edge.
+            points.extend((mapped_mid, mapped_end))
             return
         self._append_mapped_edge(
             points,
@@ -623,9 +642,13 @@ class CompositeTextTransformMapper:
         for polygon in path.toSubpathPolygons():
             if not polygon:
                 continue
-            points = [self.forward_point(polygon[0])]
-            for start, end in zip(polygon, polygon[1:]):
+            # PySide6 QPolygonF does not support slicing.
+            edges = iter(polygon)
+            start = next(edges)
+            points = [self.forward_point(start)]
+            for end in edges:
                 self._append_mapped_edge(points, start, end, points[-1], self.forward_point(end), 0)
+                start = end
             mapped.moveTo(points[0])
             for point in points[1:]:
                 mapped.lineTo(point)
@@ -639,12 +662,7 @@ class CompositeTextTransformMapper:
             rect == self.logical_rect
             or rect == self.source_rect
         )
-        cache_key = (
-            rect.x(),
-            rect.y(),
-            rect.width(),
-            rect.height(),
-        )
+        cache_key = rect.getRect()
         if cacheable:
             cached = self._rect_path_cache.get(cache_key)
             if cached is not None:
@@ -689,17 +707,21 @@ class CompositeTextTransformMapper:
         self, source_rect: Optional[QRectF] = None
     ) -> QRectF:
         rect = self.source_rect if source_rect is None else source_rect
-        cache_key = (
-            rect.x(), rect.y(), rect.width(), rect.height()
-        )
-        cached = self._visual_bounds_cache.get(cache_key)
-        if cached is not None:
-            return QRectF(cached)
-        bounds = QRectF(rect)
-        for stage in self.stages:
-            bounds = stage.visual_bounds(bounds)
-        self._visual_bounds_cache[cache_key] = QRectF(bounds)
-        return bounds
+        return QRectF(self._stage_bounds(rect)[-1])
+
+    def _stage_bounds(self, rect: QRectF) -> list[QRectF]:
+        # The same forward pass supplies the paint bounds and each inverse
+        # stage's sampling domain. Folded matrix runs count as one stage.
+        key = rect.getRect()
+        cached = self._visual_bounds_cache.get(key)
+        if cached is None:
+            cached = [QRectF(rect)]
+            for stage in self.stages:
+                cached.append(stage.visual_bounds(cached[-1]))
+            if len(self._visual_bounds_cache) >= 4:
+                self._visual_bounds_cache.clear()
+            self._visual_bounds_cache[key] = cached
+        return cached
 
     def local_tangent(self, source: QPointF) -> QPointF:
         flow = QPointF(0.0, 1.0) if self.vertical else QPointF(1.0, 0.0)

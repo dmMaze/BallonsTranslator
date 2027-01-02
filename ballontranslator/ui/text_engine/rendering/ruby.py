@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Optional
 
 from qtpy.QtCore import QPointF, QRectF, Qt
@@ -23,7 +23,7 @@ from qtpy.QtGui import (
     QTransform,
 )
 
-from ..layout import get_punc_rect
+from ..layout import font_point_size, get_punc_rect
 from ..annotations import (
     AnnotationProperty,
     RubyContainerRange,
@@ -40,9 +40,11 @@ from .glyph import (
 )
 from .indexing import (
     _grapheme_ranges,
+    _text_with_preedit,
     _utf16_char_at,
     _utf16_length,
     _utf16_slice,
+    visible_formats,
 )
 from .native_document import (
     NativeTextDocument,
@@ -52,7 +54,9 @@ from .native_document import (
 
 
 RUBY_FONT_SCALE = 0.5
-RUBY_GAP_SCALE = 0.06
+# Qt rounds font metrics at each size. Measure the gap from the same
+# annotation font for both column allocation and final glyph placement.
+RUBY_GAP_SCALE = 0.06 / RUBY_FONT_SCALE
 RUBY_LAYOUT_SPACING_PROPERTY = int(AnnotationProperty.RUBY_POSITION) + 20
 
 
@@ -86,6 +90,9 @@ class RubyUnitMetrics:
 class RubyFormatIndex:
     """Block-local fragment lookup shared by Ruby measurement and paint."""
 
+    text: str
+    preedit_start: int
+    preedit_length: int
     block_format: QTextCharFormat
     starts: tuple[int, ...]
     ends: tuple[int, ...]
@@ -94,32 +101,45 @@ class RubyFormatIndex:
 
     @classmethod
     def from_block(cls, block: QTextBlock) -> RubyFormatIndex:
+        text = block.text()
+        layout = block.layout()
+        preedit = layout.preeditAreaText()
+        at = layout.preeditAreaPosition()
+        size = _utf16_length(preedit)
+        if preedit:
+            text = _text_with_preedit(text, at, preedit)
         starts = []
         ends = []
         formats = []
-        iterator = block.begin()
-        while not iterator.atEnd():
-            fragment = iterator.fragment()
-            if fragment.isValid() and fragment.length() > 0:
-                start = fragment.position() - block.position()
-                starts.append(start)
-                ends.append(start + fragment.length())
-                formats.append(fragment.charFormat())
-            iterator += 1
+        for start, end, fmt in visible_formats(block, 0, block.length() - 1 + size):
+            starts.append(start)
+            ends.append(end)
+            formats.append(fmt)
         layout_formats = tuple(
             format_range
-            for format_range in block.layout().formats()
+            for format_range in layout.formats()
             if not bool(format_range.format.property(
                 RUBY_LAYOUT_SPACING_PROPERTY
             ))
         )
         return cls(
+            text, block.position() + at, size,
             QTextCharFormat(block.charFormat()),
             tuple(starts),
             tuple(ends),
             tuple(formats),
             layout_formats,
         )
+
+    def layout_unit(self, unit: RubyUnitRange) -> RubyUnitRange:
+        # Only an insertion strictly inside a group extends the reading's base.
+        # Boundary insertions stay outside it, just as on commit.
+        if self.preedit_length:
+            if self.preedit_start <= unit.start:
+                return replace(unit, start=unit.start + self.preedit_length)
+            if self.preedit_start < unit.end:
+                return replace(unit, length=unit.length + self.preedit_length)
+        return unit
 
     def format_at(self, position: int) -> QTextCharFormat:
         index = bisect_right(self.starts, position) - 1
@@ -428,25 +448,7 @@ def _format_at(
 ) -> QTextCharFormat:
     if format_index is not None:
         return format_index.format_at(position)
-    absolute = block.position() + position
-    result = QTextCharFormat(block.charFormat())
-    iterator = block.begin()
-    while not iterator.atEnd():
-        fragment = iterator.fragment()
-        if (
-            fragment.isValid()
-            and fragment.position() <= absolute
-            and absolute < fragment.position() + fragment.length()
-        ):
-            result = QTextCharFormat(fragment.charFormat())
-            break
-        iterator += 1
-    for format_range in block.layout().formats():
-        start = int(format_range.start)
-        if start <= position < start + int(format_range.length):
-            if not bool(format_range.format.property(RUBY_LAYOUT_SPACING_PROPERTY)):
-                result.merge(format_range.format)
-    return result
+    return RubyFormatIndex.from_block(block).format_at(position)
 
 
 def ruby_char_format(
@@ -536,13 +538,14 @@ def horizontal_ruby_metrics(
     block: QTextBlock,
 ) -> RubyBlockMetrics:
     metrics = []
-    block_text = block.text()
     containers = ruby_containers_in_block(block)
     if not containers:
         return RubyBlockMetrics.empty()
     format_index = RubyFormatIndex.from_block(block)
+    block_text = format_index.text
     for container in containers:
         for unit in container.units:
+            unit = format_index.layout_unit(unit)
             local_start = unit.start - block.position()
             base_text = _utf16_slice(
                 block_text, local_start, unit.length
@@ -582,13 +585,14 @@ def vertical_ruby_metrics(
 ) -> RubyBlockMetrics:
     """Measure upright base and annotation runs along a vertical column."""
     metrics = []
-    block_text = block.text()
     containers = ruby_containers_in_block(block)
     if not containers:
         return RubyBlockMetrics.empty()
     format_index = RubyFormatIndex.from_block(block)
+    block_text = format_index.text
     for container in containers:
         for unit in container.units:
+            unit = format_index.layout_unit(unit)
             local_start = unit.start - block.position()
             base_text = _utf16_slice(block_text, local_start, unit.length)
             base_advance = 0.0
@@ -602,7 +606,7 @@ def vertical_ruby_metrics(
                 reference_height = get_punc_rect(
                     '木',
                     font.family(),
-                    font.pointSizeF(),
+                    font_point_size(font),
                     font.weight(),
                     font.italic(),
                 )[0].height()
@@ -671,17 +675,18 @@ def prepare_horizontal_ruby_layout(
     """Reserve and distribute a shorter base with transient native spacing."""
     formats, _removed = _remove_ruby_spacing_formats(block)
     metrics = horizontal_ruby_metrics(block)
+    format_index = metrics.format_index
+    if format_index is None:
+        return metrics
+    block_text = format_index.text
     added = False
     for metric in metrics:
         if metric.extra <= 1e-6:
             continue
         local_start = metric.unit.start - block.position()
-        base_text = _utf16_slice(block.text(), local_start, metric.unit.length)
+        base_text = _utf16_slice(block_text, local_start, metric.unit.length)
         graphemes = _grapheme_ranges(base_text)
         if not graphemes:
-            continue
-        format_index = metrics.format_index
-        if format_index is None:
             continue
         spacing_ends = frozenset(metric.base_opportunity_ends)
         if not spacing_ends:
@@ -707,7 +712,6 @@ def prepare_horizontal_ruby_layout(
             spacing_targets.append((
                 start, end, char_format, existing_spacing
             ))
-        block_text = block.text()
         probe_text, probe_formats = _horizontal_base_probe(
             block_text, format_index, local_start, metric.unit.length
         )
@@ -796,14 +800,8 @@ def ruby_side_margins(
             unit.start - block.position(),
             format_index=metrics.format_index,
         )
-        font_metrics = QFontMetricsF(char_format.font())
-        gap = QFontMetricsF(_format_at(
-            block, unit.start - block.position(), metrics.format_index
-        ).font()).height() * RUBY_GAP_SCALE
-        extent = (
-            metric.annotation_cross_extent
-            if vertical else font_metrics.height()
-        ) + gap
+        height = QFontMetricsF(char_format.font()).height()
+        extent = (metric.annotation_cross_extent if vertical else height) + height * RUBY_GAP_SCALE
         if metric.container.position == 'over':
             first = max(first, extent)
         else:
@@ -873,8 +871,7 @@ def _horizontal_runs(
     position: str,
     glyph_slant_angle: float,
 ) -> tuple[RubyPaintRun, ...]:
-    base_height = QFontMetricsF(char_format.font()).height() / RUBY_FONT_SCALE
-    gap = base_height * RUBY_GAP_SCALE
+    gap = QFontMetricsF(char_format.font()).height() * RUBY_GAP_SCALE
     target_y = (
         cell.top() - gap
         if position == 'over'
@@ -940,8 +937,7 @@ def _vertical_runs(
         ))
     if not source:
         return ()
-    base_height = QFontMetricsF(char_format.font()).height() / RUBY_FONT_SCALE
-    gap = base_height * RUBY_GAP_SCALE
+    gap = QFontMetricsF(char_format.font()).height() * RUBY_GAP_SCALE
     cross_extent = max(
         geometry.bounds.width()
         for _grapheme, _baseline, geometry, _inline_center in source
@@ -989,23 +985,8 @@ def ruby_placement(
         0.0 if vertical else inline_offset,
         inline_offset if vertical else 0.0,
     )
-    paint_runs = (
-        _vertical_runs(
-            unit.text,
-            char_format,
-            annotation_cell,
-            container.position,
-            glyph_slant_angle,
-        )
-        if vertical
-        else _horizontal_runs(
-            unit.text,
-            char_format,
-            annotation_cell,
-            container.position,
-            glyph_slant_angle,
-        )
-    )
+    runs = _vertical_runs if vertical else _horizontal_runs
+    paint_runs = runs(unit.text, char_format, annotation_cell, container.position, glyph_slant_angle)
     return RubyPlacement(unit, QRectF(cell), paint_runs, char_format)
 
 

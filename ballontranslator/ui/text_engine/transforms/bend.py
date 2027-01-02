@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Iterator, Optional, Tuple, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF
@@ -16,30 +16,11 @@ BEND_OUTLINE_TOLERANCE = 0.25
 BEND_OUTLINE_MAX_SEGMENTS = 512
 
 
-def _rect_edge_samples(rect: QRectF, segments: int) -> Iterator[QPointF]:
-    """Yield one clockwise sampled rectangle boundary without duplicates."""
-    left, right = rect.left(), rect.right()
-    top, bottom = rect.top(), rect.bottom()
-    for index in range(segments):
-        ratio = index / segments
-        yield QPointF(left + rect.width() * ratio, top)
-    for index in range(segments):
-        ratio = index / segments
-        yield QPointF(right, top + rect.height() * ratio)
-    for index in range(segments):
-        ratio = index / segments
-        yield QPointF(right - rect.width() * ratio, bottom)
-    for index in range(segments):
-        ratio = index / segments
-        yield QPointF(left, bottom - rect.height() * ratio)
-
-
 class BendMapper:
     """Map a source rectangle to an invertible circular strip.
 
-    The same analytic mapping is used by geometry, interaction, and raster
-    sampling. The padded source extent may reduce the maximum logical sweep so
-    effects never overlap across the near-closed seam.
+    Geometry, interaction and raster sampling share the same mapping. The
+    logical box fixes the arc. Only overflow near the seam or center contracts.
 
     >>> mapper = BendMapper(
     ...     QRectF(0, 0, 100, 20), QRectF(0, 0, 100, 20), False, 0.5
@@ -71,40 +52,24 @@ class BendMapper:
 
         if bend == 0.0:
             return
-        flow_length = (
-            self.logical_rect.height()
-            if self.vertical
-            else self.logical_rect.width()
-        )
-        source_flow_length = (
-            self.source_rect.height()
-            if self.vertical
-            else self.source_rect.width()
-        )
-        if flow_length <= 0.0 or source_flow_length <= 0.0:
+        if self.logical_rect.isEmpty() or self.source_rect.isEmpty():
             raise ValueError('bend rectangles must have positive dimensions')
 
-        requested_sweep = abs(bend) * MAX_BEND_SWEEP
-        padded_sweep_limit = (
-            MAX_BEND_SWEEP * flow_length / source_flow_length
-        )
-        self.sweep = min(requested_sweep, padded_sweep_limit)
-        self.radius = flow_length / self.sweep
-        self.source_angle_limit = (
-            self.sweep * source_flow_length / flow_length / 2.0
-        )
+        self.half_flow, self.half_cross = self._flow_cross(self.logical_rect.bottomRight())
+        self.sweep = min(abs(bend), 1.0) * MAX_BEND_SWEEP
+        self.radius = 2 * self.half_flow / self.sweep
+        self.cross_scale = min(1.0, self.radius * (1 - BEND_RADIAL_GUARD_RATIO) / self.half_cross)
 
-        cross_min, cross_max = self._cross_range(self.source_rect)
-        radial_extent = max(
-            self.direction * cross_min,
-            self.direction * cross_max,
-            0.0,
-        )
-        if radial_extent > 0.0:
-            available_radius = self.radius * (
-                1.0 - BEND_RADIAL_GUARD_RATIO
-            )
-            self.cross_scale = min(1.0, available_radius / radial_extent)
+        # Reserve half the angular and radial guards for edge interpolation.
+        start, lo = self._flow_cross(self.source_rect.topLeft())
+        end, hi = self._flow_cross(self.source_rect.bottomRight())
+        flow_room = self.radius * (math.tau + MAX_BEND_SWEEP) / 4 - self.half_flow
+        inner_room = self.radius * (1 - BEND_RADIAL_GUARD_RATIO / 2) / self.cross_scale - self.half_cross
+        flow_margin = max(-start, end, self.half_flow) - self.half_flow
+        inner_margin = (hi if bend > 0 else -lo) - self.half_cross
+        self.flow_scale = flow_room / flow_margin if flow_margin > flow_room else 1.0
+        self.inner_scale = inner_room / inner_margin if inner_margin > inner_room else 1.0
+        self.source_angle_limit = (self.half_flow + flow_margin * self.flow_scale) / self.radius
 
         raw_logical_bounds = self._raw_mapped_path(
             self.logical_rect
@@ -119,19 +84,7 @@ class BendMapper:
 
     @property
     def geometry_key(self) -> tuple:
-        return (
-            type(self),
-            self.bend,
-            self.vertical,
-            self.logical_rect.x(),
-            self.logical_rect.y(),
-            self.logical_rect.width(),
-            self.logical_rect.height(),
-            self.source_rect.x(),
-            self.source_rect.y(),
-            self.source_rect.width(),
-            self.source_rect.height(),
-        )
+        return type(self), self.bend, self.vertical, self.logical_rect.getRect(), self.source_rect.getRect()
 
     def _flow_cross(self, point: QPointF) -> Tuple[float, float]:
         if self.vertical:
@@ -143,19 +96,22 @@ class BendMapper:
             return QPointF(self.center.x() + cross, self.center.y() + flow)
         return QPointF(self.center.x() + flow, self.center.y() + cross)
 
-    def _cross_range(self, rect: QRectF) -> Tuple[float, float]:
-        if self.vertical:
-            return rect.left() - self.center.x(), rect.right() - self.center.x()
-        return rect.top() - self.center.y(), rect.bottom() - self.center.y()
+    def _map_margins(
+        self, flow: Union[float, np.ndarray], cross: Union[float, np.ndarray], *, inverse: bool = False,
+    ) -> Tuple[Union[float, np.ndarray], Union[float, np.ndarray]]:
+        """Scale excess distances from the logical edges in either direction."""
+        if self.flow_scale < 1:
+            slope = 1 / self.flow_scale if inverse else self.flow_scale
+            excess = np.maximum(abs(flow) - self.half_flow, 0)
+            flow = flow + np.copysign(excess, flow) * (slope - 1)
+        if self.inner_scale < 1:
+            slope = 1 / self.inner_scale if inverse else self.inner_scale
+            excess = np.maximum(self.direction * cross - self.half_cross, 0)
+            cross = cross + self.direction * excess * (slope - 1)
+        return flow, cross
 
-    def _raw_forward(self, source: QPointF) -> QPointF:
-        flow, cross = self._flow_cross(source)
-        flow_length = (
-            self.logical_rect.height()
-            if self.vertical
-            else self.logical_rect.width()
-        )
-        angle = self.sweep * flow / flow_length
+    def _raw_forward(self, flow: float, cross: float) -> QPointF:
+        angle = flow / self.radius
         radial = self.radius - self.direction * self.cross_scale * cross
         mapped_flow = radial * math.sin(angle)
         mapped_cross = self.direction * (
@@ -167,7 +123,7 @@ class BendMapper:
         source = QPointF(source)
         if self.is_identity:
             return source
-        return self._raw_forward(source) + self.translation
+        return self._raw_forward(*self._map_margins(*self._flow_cross(source))) + self.translation
 
     def forward_arrays(
         self, source_x: np.ndarray, source_y: np.ndarray
@@ -176,15 +132,9 @@ class BendMapper:
         source_y = np.asarray(source_y, dtype=np.float64)
         if self.is_identity:
             return source_x, source_y
-        if self.vertical:
-            flow = source_y - self.center.y()
-            cross = source_x - self.center.x()
-            flow_length = self.logical_rect.height()
-        else:
-            flow = source_x - self.center.x()
-            cross = source_y - self.center.y()
-            flow_length = self.logical_rect.width()
-        angle = self.sweep * flow / flow_length
+        x, y = source_x - self.center.x(), source_y - self.center.y()
+        flow, cross = self._map_margins(y, x) if self.vertical else self._map_margins(x, y)
+        angle = flow / self.radius
         radial = self.radius - self.direction * self.cross_scale * cross
         mapped_flow = radial * np.sin(angle)
         mapped_cross = self.direction * (
@@ -219,37 +169,14 @@ class BendMapper:
             mapped_flow,
             -self.direction * circle_cross,
         )
-        flow_length = (
-            self.logical_rect.height()
-            if self.vertical
-            else self.logical_rect.width()
-        )
         if extrapolate and previous_source is not None:
-            previous_flow, _ = self._flow_cross(previous_source)
-            previous_angle = self.sweep * previous_flow / flow_length
-            angle += round(
-                (previous_angle - angle) / (2.0 * math.pi)
-            ) * (2.0 * math.pi)
-        elif (
-            angle < -self.source_angle_limit
-            or angle > self.source_angle_limit
-        ):
-            if previous_source is not None:
-                previous_flow, _ = self._flow_cross(previous_source)
-                angle = math.copysign(
-                    self.source_angle_limit,
-                    previous_flow if previous_flow != 0.0 else angle,
-                )
-            else:
-                angle = min(
-                    max(angle, -self.source_angle_limit),
-                    self.source_angle_limit,
-                )
-        flow = flow_length * angle / self.sweep
-        cross = (
-            self.direction * (self.radius - radial) / self.cross_scale
-        )
-        return self._from_flow_cross(flow, cross)
+            previous_flow, _ = self._map_margins(*self._flow_cross(previous_source))
+            angle += round((previous_flow / self.radius - angle) / math.tau) * math.tau
+        elif abs(angle) > self.source_angle_limit:
+            previous_flow = self._flow_cross(previous_source)[0] if previous_source is not None else 0
+            angle = math.copysign(self.source_angle_limit, previous_flow or angle)
+        cross = self.direction * (self.radius - radial) / self.cross_scale
+        return self._from_flow_cross(*self._map_margins(angle * self.radius, cross, inverse=True))
 
     def inverse_arrays(
         self,
@@ -257,6 +184,7 @@ class BendMapper:
         visual_y: np.ndarray,
         *,
         return_valid: bool = False,
+        sample_rect: Optional[QRectF] = None,
     ) -> Union[
         Tuple[np.ndarray, np.ndarray],
         Tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -268,36 +196,26 @@ class BendMapper:
                     visual_x, dtype=bool
                 )
             return visual_x, visual_y
-        raw_x = visual_x - self.translation.x()
-        raw_y = visual_y - self.translation.y()
-        if self.vertical:
-            mapped_flow = raw_y - self.center.y()
-            mapped_cross = raw_x - self.center.x()
-        else:
-            mapped_flow = raw_x - self.center.x()
-            mapped_cross = raw_y - self.center.y()
+        center = self.center + self.translation
+        x, y = visual_x - center.x(), visual_y - center.y()
+        mapped_flow, mapped_cross = (y, x) if self.vertical else (x, y)
         circle_cross = mapped_cross - self.direction * self.radius
         radial = np.hypot(mapped_flow, circle_cross)
         angle = np.arctan2(
             mapped_flow,
             -self.direction * circle_cross,
         )
-        valid = (
-            (angle >= -self.source_angle_limit)
-            & (angle <= self.source_angle_limit)
-        )
-        angle = np.clip(
-            angle, -self.source_angle_limit, self.source_angle_limit
-        )
-        flow_length = (
-            self.logical_rect.height()
-            if self.vertical
-            else self.logical_rect.width()
-        )
-        flow = flow_length * angle / self.sweep
-        cross = (
-            self.direction * (self.radius - radial) / self.cross_scale
-        )
+        # Keep the edge samples required by the raster interpolation kernel.
+        limit = self.source_angle_limit
+        if sample_rect is not None:
+            start, _ = self._flow_cross(sample_rect.topLeft())
+            end, _ = self._flow_cross(sample_rect.bottomRight())
+            limit = min(math.pi, self._map_margins(max(-start, end), 0)[0] / self.radius)
+        valid = np.abs(angle) <= limit
+        if sample_rect is None or not return_valid:
+            angle = np.clip(angle, -limit, limit)
+        cross = self.direction * (self.radius - radial) / self.cross_scale
+        flow, cross = self._map_margins(angle * self.radius, cross, inverse=True)
         if self.vertical:
             source_x = self.center.x() + cross
             source_y = self.center.y() + flow
@@ -308,47 +226,22 @@ class BendMapper:
             return source_x, source_y, valid
         return source_x, source_y
 
-    def _segment_count(self) -> int:
-        full_angle = self.source_angle_limit * 2.0
-        cross_min, cross_max = self._cross_range(self.source_rect)
-        maximum_radius = max(
-            self.radius - self.direction * self.cross_scale * cross_min,
-            self.radius - self.direction * self.cross_scale * cross_max,
-        )
-        if maximum_radius <= BEND_OUTLINE_TOLERANCE:
-            maximum_segment_angle = math.pi
-        else:
-            maximum_segment_angle = 2.0 * math.acos(
-                max(
-                    -1.0,
-                    1.0 - BEND_OUTLINE_TOLERANCE / maximum_radius,
-                )
-            )
-            if maximum_segment_angle == 0.0:
-                maximum_segment_angle = math.sqrt(
-                    8.0
-                    * BEND_OUTLINE_TOLERANCE
-                    / maximum_radius
-                )
-        return max(
-            8,
-            min(
-                BEND_OUTLINE_MAX_SEGMENTS,
-                math.ceil(full_angle / maximum_segment_angle),
-            ),
-        )
-
     def _raw_mapped_path(self, rect: QRectF) -> QPainterPath:
-        points = [
-            self._raw_forward(point)
-            for point in _rect_edge_samples(rect, self._segment_count())
-        ]
-        path = QPainterPath()
-        if points:
-            path.moveTo(points[0])
-            for point in points[1:]:
-                path.lineTo(point)
-            path.closeSubpath()
+        # Subdivide the two arcs uniformly after compressing the margins.
+        # The connecting radial edges are straight.
+        start, lo = self._map_margins(*self._flow_cross(rect.topLeft()))
+        end, hi = self._map_margins(*self._flow_cross(rect.bottomRight()))
+        radius = self.radius - self.cross_scale * min(self.direction * lo, self.direction * hi)
+        # The sagitta of a chord is 2r sin²(angle / 4).
+        step = 4 * math.asin(math.sqrt(min(.5, BEND_OUTLINE_TOLERANCE / (2 * radius))))
+        count = math.ceil((end - start) / (self.radius * step))
+        count = max(8, min(BEND_OUTLINE_MAX_SEGMENTS, count))
+        path = QPainterPath(self._raw_forward(start, lo))
+        for i in range(1, count + 1):
+            path.lineTo(self._raw_forward(start + (end - start) * i / count, lo))
+        for i in reversed(range(count + 1)):
+            path.lineTo(self._raw_forward(start + (end - start) * i / count, hi))
+        path.closeSubpath()
         return path
 
     def map_rect_path(self, rect: QRectF) -> QPainterPath:
@@ -370,21 +263,8 @@ class BendMapper:
         """Return the mapped unit-flow tangent at ``source``."""
         if self.is_identity:
             return QPointF(0.0, 1.0) if self.vertical else QPointF(1.0, 0.0)
-        flow, cross = self._flow_cross(source)
-        flow_length = (
-            self.logical_rect.height()
-            if self.vertical
-            else self.logical_rect.width()
-        )
-        angle = self.sweep * flow / flow_length
-        radial = self.radius - self.direction * self.cross_scale * cross
-        derivative = radial * self.sweep / flow_length
-        mapped_flow = derivative * math.cos(angle)
-        mapped_cross = self.direction * derivative * math.sin(angle)
-        tangent = (
-            QPointF(mapped_cross, mapped_flow)
-            if self.vertical
-            else QPointF(mapped_flow, mapped_cross)
-        )
-        length = math.hypot(tangent.x(), tangent.y())
-        return tangent / length if length else QPointF(1.0, 0.0)
+        flow, _ = self._map_margins(*self._flow_cross(source))
+        angle = flow / self.radius
+        mapped_flow = math.cos(angle)
+        mapped_cross = self.direction * math.sin(angle)
+        return QPointF(mapped_cross, mapped_flow) if self.vertical else QPointF(mapped_flow, mapped_cross)

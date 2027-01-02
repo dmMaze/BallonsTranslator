@@ -1,12 +1,13 @@
 from bisect import bisect_right
 from functools import cached_property, lru_cache
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
-from qtpy.QtCore import QPointF, QRectF, Signal, QSizeF
+from qtpy.QtCore import QPointF, QRectF, Signal, QSizeF, Qt
 from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QFont,
     QFontMetricsF,
+    QPainterPath,
     QPixmap,
     QRawFont,
     QTextBlock,
@@ -273,6 +274,8 @@ class DocumentFontSizes:
 
 class SceneTextLayout(QAbstractTextDocumentLayout):
     size_enlarged = Signal()
+    overhang_changing = Signal()
+
     def __init__(self, doc: QTextDocument, fontformat: FontFormat) -> None:
         super().__init__(doc)
         self.max_height = 0
@@ -295,6 +298,13 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.fontformat = fontformat
         self.render_delegate = None
         self.layout_generation = 0
+        self.native_ink = QPainterPath()
+        self.base_ink = QPainterPath()
+        self._base_ink_bounds = QRectF()
+        self.annotation_ink = QPainterPath()
+        self._annotation_ink_bounds = QRectF()
+        self._ink_change_prepared = False
+        self._emphasis_blocks: set[int] = set()
         self.render_failure_handler = None
         self.defer_cursor_paint = False
         self.deferred_cursor_position = -1
@@ -309,6 +319,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         # layout.  Nonlinear visual effects can therefore restore source
         # coordinates here without replacing Qt's editing state machine.
         self.input_point_mapper = None
+        self.native_mouse_input = False
 
         self.x_offset_lst = []
         self.y_offset_lst = []
@@ -365,8 +376,63 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         return QRectF()
 
     def base_ink_bounds(self) -> QRectF:
-        """Return layout-owned base-text paint overflow, when required."""
-        return QRectF()
+        """Return the cached bounds of base lines with non-native orientation."""
+        return QRectF(self._base_ink_bounds)
+
+    def prepare_ink_change(self) -> None:
+        """Invalidate the old scene bounds once, before replacing either ink cache."""
+        if not self._ink_change_prepared:
+            self._ink_change_prepared = True
+            self.overhang_changing.emit()
+
+    @staticmethod
+    def _ink_path(areas: Iterable[QRectF]) -> QPainterPath:
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for ink in areas:
+            if not ink.isEmpty():
+                path.addRect(ink)
+        return path
+
+    def _set_annotation_ink(self, areas: Iterable[QRectF]) -> None:
+        self.annotation_ink = self._ink_path(areas)
+        self._annotation_ink_bounds = self.annotation_ink.boundingRect()
+
+    def _set_native_ink(
+        self,
+        areas: Iterable[QRectF],
+        base: Optional[Iterable[QRectF]] = None,
+    ) -> None:
+        """Track native ink by line so gaps between rows stay transparent to clicks.
+
+        >>> callable(SceneTextLayout._set_native_ink)
+        True
+        """
+        path = self._ink_path(areas)
+        base_path = (
+            None
+            if base is None
+            else self._ink_path((base,) if isinstance(base, QRectF) else base)
+        )
+        previous, current = self.native_ink.boundingRect(), path.boundingRect()
+        if base_path is not None:
+            base_bounds = base_path.boundingRect()
+            previous = previous.united(self._base_ink_bounds)
+            current = current.united(base_bounds)
+        if previous != current:
+            # Match the geometry controller: the raster guard is only added
+            # after ink crosses the logical frame.
+            frame = QRectF(
+                self._effect_padding, self._effect_padding,
+                self.available_width, self.available_height,
+            )
+            if not frame.contains(previous.united(current)):
+                self.prepare_ink_change()
+        if base_path is not None:
+            self.base_ink = base_path
+            self._base_ink_bounds = base_bounds
+        self.native_ink = path
+        self._ink_change_prepared = False
 
     def _begin_layout_generation(self):
         self.layout_generation += 1
@@ -405,6 +471,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         """
         from .bubble_layout import BubbleFlow, measure_flow_units
 
+        self._emphasis_blocks.clear()
         self.flow_overflow = False
         self.flow_breaks = None
         self.flow_ink = None
@@ -459,7 +526,8 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
             self.flow_overflow = True
             return
 
-        units = measure_flow_units(self, vertical)
+        limit = flow.inline - 2 * flow.inset if vertical else float('inf')
+        units = measure_flow_units(self, vertical, limit)
         # Native Qt widths can differ from summed advances. Check the best
         # measured plan first and try alternatives if shaping disagrees.
         for plan in flow.ranked_plans(units, self.flow_axis):
@@ -469,6 +537,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
             self.flow_overflow = False
             yield
             if not self.flow_overflow and self.flow_actual_ends == self.flow_breaks:
+                self.flow_overflow = any(unit.split_word for unit in units)
                 return
 
         # Keep native shaping for Ruby/bidi, long documents and continuation

@@ -238,6 +238,7 @@ class Canvas(QGraphicsScene):
         self._brush_stroke_button = Qt.MouseButton.NoButton
         self._brush_line_drawing = False
         self.editing_textblkitem: TextBlkItem = None
+        self._text_press_target: Optional[TextBlkItem] = None
         self._path_reorder_active = False
         self._path_reorder_drawing = False
         self._path_reorder_path = QPainterPath()
@@ -1186,6 +1187,18 @@ class Canvas(QGraphicsScene):
         if len(touched_ids) >= 2:
             self.path_reorder_finished.emit(touched_ids)
 
+    def text_item_at(self, pos: QPointF, items: Optional[List[QGraphicsItem]] = None) -> Optional[TextBlkItem]:
+        # Qt offers one press to successive items until the chosen box accepts it.
+        if self._text_press_target is not None:
+            return self._text_press_target
+        hits = [i for i in (self.items(pos) if items is None else items)
+                if isinstance(i, TextBlkItem) and i.acceptedMouseButtons() & Qt.MouseButton.LeftButton]
+        if len(hits) < 2:
+            return hits[0] if hits else None
+        if self.editing_textblkitem in hits:
+            return self.editing_textblkitem
+        return min(hits, key=lambda i: i.geometry_controller.hit_priority(pos))
+
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.text_move_session.handle_mouse_move(event):
             event.accept()
@@ -1442,7 +1455,7 @@ class Canvas(QGraphicsScene):
                         on_update=self._select_scene_items_in_rect,
                     )
 
-        if btn == Qt.MouseButton.LeftButton and self.txtblkShapeControl.isVisible():
+        if btn == Qt.MouseButton.LeftButton and (self.textEditMode() or self.txtblkShapeControl.isVisible()):
             items_at = self.items(event.scenePos())
             # Transform controllers own their outside-click gestures and
             # lifecycle; this path only dismisses the ordinary shape frame.
@@ -1452,8 +1465,12 @@ class Canvas(QGraphicsScene):
                 for item in items_at
             ):
                 self.txtblkShapeControl.setBlkItem(None)
-
-        return super().mousePressEvent(event)
+            elif self.textEditMode():
+                self._text_press_target = self.text_item_at(event.scenePos(), items_at)
+        try:
+            return super().mousePressEvent(event)
+        finally:
+            self._text_press_target = None
 
     @property
     def creating_normal_rect(self) -> bool:
@@ -1532,7 +1549,12 @@ class Canvas(QGraphicsScene):
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self._rubber_band_target == 'grid':
             self.hide_rubber_band()
-        return super().mouseDoubleClickEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self.textEditMode():
+            self._text_press_target = self.text_item_at(event.scenePos())
+        try:
+            return super().mouseDoubleClickEvent(event)
+        finally:
+            self._text_press_target = None
 
     def _is_grid_rubber_origin(
         self,

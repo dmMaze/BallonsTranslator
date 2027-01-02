@@ -12,6 +12,7 @@ from qtpy.QtCore import QPointF, QRectF
 from qtpy.QtGui import QColor, QImage, QPainter, QPixmap, QTextCursor
 from qtpy.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
 
+from _text_annotation_test_support import TextAnnotationTestCase
 from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.canvas import Canvas
 from ballontranslator.ui.text_engine.annotations import (
@@ -105,11 +106,7 @@ class TextAlphaMaskRasterTest(unittest.TestCase):
             )
 
 
-class TextAlphaMaskRendererTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class TextAlphaMaskRendererTest(TextAnnotationTestCase):
     @classmethod
     def _item(
         cls,
@@ -485,6 +482,22 @@ class TextAlphaMaskRendererTest(unittest.TestCase):
             self.assertEqual(render.call_count, 3)
             item.endReshape()
             self.assertEqual(render.call_count, 4)
+
+    def test_erasing_empty_space_keeps_the_translucent_outline(self) -> None:
+        outside = StrokeEffect(width=.18, position='outside', paint=SolidPaint((255, 255, 255)))
+        mask = TextAlphaMask(strokes=(AlphaBrushStroke('erase', 10, ((5, 5),)),))
+        for effects in ((outside,), (outside, ShadowEffect())):
+            with self.subTest(effects=effects):
+                item = self._item(TextEffectStack(effects=effects, overall_opacity=.5), text='HHH')
+                self.addCleanup(item.deleteLater)
+                item.setAlignment(1)
+                before = self._render(item)[..., 3]
+                self.assertGreater(before.max(), 110)
+                self.assertLessEqual(before.max(), 128)
+                item.set_text_alpha_mask(mask, preview=True)
+                np.testing.assert_allclose(self._render(item)[..., 3], before, rtol=0, atol=1)
+                item.set_text_alpha_mask(mask)
+                np.testing.assert_allclose(self._render(item)[..., 3], before, rtol=0, atol=1)
 
     def test_mask_preview_reuses_expensive_stroke_shadow_composite(self):
         stack = TextEffectStack(effects=(

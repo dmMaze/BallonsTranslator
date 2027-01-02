@@ -158,6 +158,22 @@ class ImageEffectRendererTest(unittest.TestCase):
             self.assertTrue(np.any(rendered[..., 3] > 128))
             scene.removeItem(item)
 
+    def test_transparent_image_preserves_outlined_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = ProjImgTrans()
+            project.directory = directory
+            _, asset = self._import(project, directory, 'blank.png', np.zeros((4, 4, 4), np.uint8))
+            stroke = StrokeEffect(width=.2)
+            item = self._item(stack=TextEffectStack(effects=(stroke,)))
+            scene = self._attach(item, project)
+            expected = self._render(item)
+            item.set_text_effects(TextEffectStack(effects=(_image(asset), stroke)))
+            np.testing.assert_array_equal(self._render(item), expected)
+            item.set_export_effect_render(True)
+            np.testing.assert_array_equal(self._render(item), expected)
+            self.assertIsNone(item.export_effect_error)
+            scene.removeItem(item)
+
     def test_non_integer_scaling_interpolates_source_pixels(self):
         with tempfile.TemporaryDirectory() as directory:
             project = ProjImgTrans()

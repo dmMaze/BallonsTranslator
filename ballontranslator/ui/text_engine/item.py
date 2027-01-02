@@ -1,6 +1,7 @@
 import numpy as np
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Callable, List, Optional, Tuple, Union
+from typing import ContextManager, Iterator, List, Optional, Tuple, Union
 
 from qtpy import QT6
 from qtpy.QtWidgets import (
@@ -46,11 +47,14 @@ from .font_family import (
     qfont_with_family,
 )
 from .editing.context_menu import create_text_edit_context_menu
+from .editing.input_method import (
+    InputMethod, TextEditHistoryMixin, align_preedit_cursor, inserted_text, prepare_preedit_key, publish_change,
+)
 from ..misc import td_pattern, table_pattern
 from .horizontal_layout import HorizontalTextDocumentLayout
 from .layout import DocumentFontSizes, font_point_size
 from .vertical_layout import VerticalTextDocumentLayout
-from .rendering.indexing import _grapheme_ranges
+from .rendering.indexing import _grapheme_ranges, _utf16_length
 from .effects.renderer import TextEffectRenderer
 from .geometry import TextItemGeometryController
 from .annotations import (
@@ -59,6 +63,7 @@ from .annotations import (
     LIGATURE_CONTEXTUAL,
     LIGATURE_DISCRETIONARY,
     TEXT_COMBINE_ALL,
+    _rewrite_cursor_char_formats,
     apply_emphasis,
     apply_ligature_axis,
     apply_oldstyle_nums,
@@ -173,7 +178,7 @@ class _OrderBadgeItem(QGraphicsItem):
         self.update()
 
 
-class TextBlkItem(QGraphicsTextItem):
+class TextBlkItem(TextEditHistoryMixin, QGraphicsTextItem):
 
     begin_edit = Signal(int)
     end_edit = Signal(int)
@@ -196,6 +201,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.geometry_controller = TextItemGeometryController(self)
         self.effect_renderer = TextEffectRenderer(self)
         self.pre_editing = False
+        self._preedit_cursor: Optional[int] = None
         self._resetting_ime = False
         self.blk: TextBlock = None
         self.fontformat: FontFormat = None
@@ -222,9 +228,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.change_from: int = 0
         self.change_removed: int = 0
         self.change_added: int = 0
-        self.input_method_from = -1
-        self.input_method_removed = 0
-        self.input_method_text = ''
+        self.input_method = InputMethod()
         self.block_change_signal = False
         self._vertical_navigation_y: Optional[float] = None
 
@@ -256,70 +260,27 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
         self._vertical_navigation_y = None
-        if not self.pre_editing:
-            cursor = self.textCursor()
-            self.input_method_from = cursor.selectionStart()
-            self.input_method_removed = (
-                cursor.selectionEnd() - cursor.selectionStart()
+        preedit = e.preeditString()
+        self.pre_editing = bool(preedit)
+        self._preedit_cursor = None
+        if preedit:
+            # Qt encodes the preedit caret as -(offset + 2). Candidate
+            # placement may be queried before the first paint.
+            length = _utf16_length(preedit)
+            offset = next((attr.start for attr in e.attributes()
+                           if attr.type == QInputMethodEvent.AttributeType.Cursor), length)
+            self._preedit_cursor = -(max(0, min(offset, length)) + 2)
+        cursor = self.textCursor()
+        if isinstance(self.layout, VerticalTextDocumentLayout):
+            self.layout.preedit_group = (
+                text_combine_upright_values(cursor.charFormat())[1] if preedit else ''
             )
-        if e.preeditString() == '':
-            self.pre_editing = False
-            self.input_method_text = e.commitString()
-        else:
-            self.pre_editing = True
-        replacement_length = e.replacementLength()
-        replacement_start = None
-        replacement_end = None
-        if replacement_length > 0:
-            cursor = self.textCursor()
-            document_end = max(0, self.document().characterCount() - 1)
-            replacement_start = max(
-                0,
-                min(
-                    document_end,
-                    cursor.position() + e.replacementStart(),
-                ),
-            )
-            replacement_end = min(
-                document_end, replacement_start + replacement_length
-            )
-            self.input_method_from = replacement_start
-            self.input_method_removed = replacement_end - replacement_start
-        if e.commitString():
-            cursor = self.textCursor()
-            # Qt deletes a selection when preedit starts. Keep the eventual
-            # commit in that same document command, as in the paired editor.
-            if (
-                self.input_method_removed > 0
-                and self.document().availableUndoSteps() > self.old_undo_steps
-            ):
-                cursor.joinPreviousEditBlock()
-            else:
-                cursor.beginEditBlock()
-            prepare_cursor = QTextCursor(cursor)
-            if replacement_start is not None:
-                prepare_cursor.setPosition(replacement_start)
-                prepare_cursor.setPosition(
-                    replacement_end, QTextCursor.MoveMode.KeepAnchor
-                )
-            prepare_ruby_insertion(prepare_cursor, e.commitString())
-            if replacement_length == 0:
-                cursor = prepare_cursor
-            super().setTextCursor(cursor)
-            try:
-                super().inputMethodEvent(e)
-            finally:
-                cursor.endEditBlock()
-        else:
-            super().inputMethodEvent(e)
-        if (
-            e.preeditString() == ''
-            and not e.commitString()
-            and replacement_length == 0
-        ):
-            self.input_method_from = -1
-            self.input_method_removed = 0
-            self.input_method_text = ''
+        with self.input_method.dispatch(
+            cursor, e, super().inputMethodEvent, super().setTextCursor,
+        ) as changes:
+            if not self.block_change_signal and not self.in_redo_undo:
+                for change in changes:
+                    publish_change(self, *change, formatting=False)
         # Preedit text and attributes live in QTextLayout, so they need an
         # explicit surface invalidation even when the document revision does
         # not change. The next paint is cached until another IME event.
@@ -430,78 +391,46 @@ class TextBlkItem(QGraphicsTextItem):
     def _emit_inline_format_changed(self) -> None:
         self.inline_format_changed.emit()
 
-    def _update_nonlinear_editing_ui(self) -> None:
+    def _update_nonlinear_editing_ui(self, rect: Optional[QRectF] = None) -> None:
         controller = getattr(self, 'geometry_controller', None)
-        # Qt's source-local dirty rectangles cannot cover warped UI pixels.
-        if (
-            controller is not None
-            and self.isEditing()
-            and controller.uses_surface_warp()
-        ):
+        if controller is None or not self.isEditing():
+            return
+        # Qt clips selection and caret updates to the document. Warped UI
+        # needs a full repaint, but a blinking caret supplies its own bounds.
+        if controller.uses_surface_warp():
             self.update()
+        elif rect is not None:
+            if not controller.source_rect().contains(rect):
+                self.update(rect)
+        else:
+            ink = self.layout.native_ink.boundingRect()
+            if not ink.isEmpty() and not controller.source_rect().contains(ink):
+                self.update()
         
     def on_content_changed(self) -> None:
         self.geometry_controller.invalidate_surface_cache()
-        # Reset may finish after focus has left. Any selection deletion Qt
-        # already performed still belongs to the normal paired undo path.
         if (
-            (self.hasFocus() or self.is_formatting or self._resetting_ime)
-            and not self.pre_editing
-            and not self.block_change_signal
+            (self.hasFocus() or self.is_formatting)
+            and not self.input_method.active and not self.block_change_signal
+            and not self.in_redo_undo
         ):
-            if not self.in_redo_undo:
-                undo_steps = self.document().availableUndoSteps()
-                new_steps = undo_steps - self.old_undo_steps
-                joint_previous = new_steps == 0
-
-                if not self.is_formatting:
-                    change_from = self.change_from
-                    removed = self.change_removed
-                    added_text = ''
-                    if self.input_method_from != -1:
-                        added_text = self.input_method_text
-                        change_from = self.input_method_from
-                        removed = self.input_method_removed
-                        self.input_method_from = -1
-                        self.input_method_removed = 0
-
-                    elif self.change_added > 0:
-                        cursor = QTextCursor(self.document())
-                        cursor.setPosition(change_from)
-                        # QTextLayout range changes can make Qt report the
-                        # terminal document separator as part of a full-range
-                        # edit. It is not a selectable character.
-                        selection_end = min(
-                            change_from + self.change_added,
-                            self.document().characterCount() - 1,
-                        )
-                        cursor.setPosition(
-                            selection_end,
-                            QTextCursor.MoveMode.KeepAnchor,
-                        )
-                        added_text = cursor.selectedText()
-
-                    if removed > 0 or added_text:
-                        self.propagate_user_edited.emit(
-                            change_from,
-                            removed,
-                            added_text,
-                            joint_previous,
-                        )
-                self.change_added = 0
-                self.change_removed = 0
-
-                if new_steps > 0:
-                    self.old_undo_steps = undo_steps
-                    self.push_undo_stack.emit(new_steps, self.is_formatting)
+            text = '' if self.is_formatting else inserted_text(
+                self.document(), self.change_from, self.change_added,
+            )
+            publish_change(
+                self, self.change_from, self.change_removed, text, formatting=self.is_formatting,
+            )
+            self.change_added = 0
+            self.change_removed = 0
 
         if not (self.hasFocus() and self.pre_editing):
             # Text edits can change glyph overhang and effect extents without
             # changing the FontFormat.
             self._update_effect_padding()
-            if self.repaint_on_changed:
-                if not self.repainting:
-                    self.repaint_background()
+            if self.repaint_on_changed and not self.repainting:
+                # Preserve both cached stroke widths at the current zoom.
+                # A speculative 1x repaint would evict their 2x paths.
+                self.repaint_background(self.effect_renderer.background_pixmap_scale or 1.0)
             self.update()
 
     def repaint_background(self, render_scale: float = 1.0):
@@ -533,12 +462,17 @@ class TextBlkItem(QGraphicsTextItem):
     def _update_effect_padding(self):
         return self.effect_renderer._update_effect_padding()
 
-    def docSizeChanged(self):
+    def _on_overhang_changing(self) -> None:
+        # Connecting the C++ method directly retains discarded spacing previews.
+        self.prepareGeometryChange()
+
+    def docSizeChanged(self) -> None:
         # A padding change routes through setRect(), which synchronizes the
         # origin after updating the display rectangle. If padding is unchanged,
         # line reflow can still move the logical center, so sync it directly.
         if not self._update_effect_padding():
             self.geometry_controller.sync_origin()
+            self.geometry_controller.sync_ink_geometry()
 
     def initTextBlock(self, blk: TextBlock = None, set_format: bool = True) -> None:
         self.blk = blk
@@ -561,18 +495,6 @@ class TextBlkItem(QGraphicsTextItem):
         if blk.angle != 0:
             self.setRotation(blk.angle)
         
-        set_char_fmt = False
-        if blk.translation:
-            set_char_fmt = True
-
-        font_fmt = blk.fontformat
-        if set_format:
-            self.set_fontformat(
-                font_fmt,
-                set_char_format=set_char_fmt,
-                set_stroke_width=False,
-            )
-
         # Import restores HTML, annotation formats, and the initial cursor in
         # several synchronous document changes. Keep layout/signals live, but
         # rasterize effects only after the complete saved text is restored.
@@ -580,6 +502,11 @@ class TextBlkItem(QGraphicsTextItem):
         was_repainting = self.repainting
         self.repainting = True
         try:
+            if set_format:
+                self.set_fontformat(blk.fontformat, set_char_format=bool(blk.translation))
+            else:
+                self.set_text_effects(blk.fontformat.text_effects)
+
             if not blk.rich_text:
                 if blk.translation:
                     self.setPlainText(blk.translation)
@@ -592,7 +519,6 @@ class TextBlkItem(QGraphicsTextItem):
                 cursor.setCharFormat(cfmt)
                 cursor.setBlockCharFormat(cfmt)
                 self.setTextCursor(cursor)
-            self.setStrokeWidth(font_fmt.stroke_width, repaint_background=False)
         finally:
             self.repainting = was_repainting
         self.repaint_background()
@@ -785,17 +711,20 @@ class TextBlkItem(QGraphicsTextItem):
 
     def boundingRect(self) -> QRectF:
         controller = getattr(self, 'geometry_controller', None)
-        base_rect = super().boundingRect()
-        return base_rect if controller is None else controller.bounding_rect(base_rect)
+        return super().boundingRect() if controller is None else controller.bounding_rect()
 
     def padding(self) -> float:
+        """Return the visible effect margin, including paint-only strokes."""
+        return self.effect_renderer.outside_padding or self.layout_padding()
+
+    def layout_padding(self) -> float:
         if self.layout is None:
             return 0.0
         return self.layout.effectPadding()
 
-    def setPadding(self, p: float):
+    def setPadding(self, p: float) -> bool:
         p = max(0.0, float(p))
-        _p = self.padding()
+        _p = self.layout_padding()
         if _p == p:
             return False
         abr = self.absBoundingRect(qrect=True)
@@ -827,14 +756,15 @@ class TextBlkItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return self.geometry_controller.contains(point)
 
-    def inputMethodQuery(self, query):
+    def inputMethodQuery(self, query: Qt.InputMethodQuery) -> object:
         value = super().inputMethodQuery(query)
         if (
             query == Qt.InputMethodQuery.ImCursorRectangle
             and self.layout is not None
         ):
+            position = self._preedit_cursor if self.pre_editing else None
             cursor_rect = self.layout.source_cursor_rect(
-                self.textCursor().position()
+                self.textCursor().position() if position is None else position
             )
             if cursor_rect is not None:
                 value = cursor_rect
@@ -902,6 +832,9 @@ class TextBlkItem(QGraphicsTextItem):
                     self.fontformat.vertical = vertical
                 return
             self.layout.size_enlarged.disconnect(self.on_document_enlarged)
+            # setDocumentLayout deletes the old layout and its connections.
+            # Invalidate its ink while the scene can still query those bounds.
+            self.prepareGeometryChange()
             self.layout.documentSizeChanged.disconnect(self.docSizeChanged)
         else:
             valid_layout = False
@@ -990,6 +923,8 @@ class TextBlkItem(QGraphicsTextItem):
                 persistent_cache=controller.preview is None,
             )
             layout.size_enlarged.connect(self.on_document_enlarged)
+            layout.update.connect(self._update_nonlinear_editing_ui)
+            layout.overhang_changing.connect(self._on_overhang_changing)
             layout.documentSizeChanged.connect(self.docSizeChanged)
 
             if valid_layout:
@@ -1041,22 +976,12 @@ class TextBlkItem(QGraphicsTextItem):
         enabled = bool(enabled)
         if self.fontformat.standard_vertical_roman_alignment == enabled:
             return
-        vertical_layout = isinstance(
-            self.layout, VerticalTextDocumentLayout
-        )
-        if vertical_layout:
-            # Orientation changes can expose ink outside the logical box.
-            self.prepareGeometryChange()
+        vertical = isinstance(self.layout, VerticalTextDocumentLayout)
+        if vertical:
+            self.layout.prepare_ink_change()
         self.fontformat.standard_vertical_roman_alignment = enabled
-        if not vertical_layout:
-            return
-
-        self.layout.reLayout()
-        self.geometry_controller.flush_deferred_compilation()
-        if repaint_background:
-            self.repaint_background()
-        self.update()
-        self.visual_geometry_changed.emit()
+        if vertical:
+            self.refresh_layout(repaint_background)
 
     def refreshVerticalLayout(
         self,
@@ -1068,7 +993,7 @@ class TextBlkItem(QGraphicsTextItem):
 
     def refresh_layout(self, repaint_background: bool = True) -> None:
         """Reflow existing text after a layout preference changes, preserving its frame."""
-        self.prepareGeometryChange()
+        self.layout.prepare_ink_change()
         self.layout.reLayout()
         self.geometry_controller.flush_deferred_compilation()
         if repaint_background:
@@ -1076,17 +1001,9 @@ class TextBlkItem(QGraphicsTextItem):
         self.update()
         self.visual_geometry_changed.emit()
 
-    def _on_undo_available_changed(self, available: bool) -> None:
-        # HTML/style replacement can clear history without calling undo().
-        # Reset the baseline before the next user edit is counted.
-        if not available:
-            self.updateUndoSteps()
-
-    def updateUndoSteps(self) -> None:
-        self.old_undo_steps = self.document().availableUndoSteps()
-
-    def on_content_changing(self, from_: int, removed: int, added: int):
-        if not self.pre_editing:
+    def on_content_changing(self, from_: int, removed: int, added: int) -> None:
+        if not self.input_method.active:
+            self.input_method.reset()
             if self.hasFocus():
                 self.change_from = from_
                 self.change_removed = removed
@@ -1094,15 +1011,11 @@ class TextBlkItem(QGraphicsTextItem):
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
 
+        arrow = e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+        before = prepare_preedit_key(self, e)
         vertical_arrow_navigation = (
-            self.isEditing()
+            arrow and self.isEditing()
             and isinstance(self.layout, VerticalTextDocumentLayout)
-            and e.key() in (
-                Qt.Key.Key_Left,
-                Qt.Key.Key_Right,
-                Qt.Key.Key_Up,
-                Qt.Key.Key_Down,
-            )
             and e.modifiers() in (
                 Qt.KeyboardModifier.NoModifier,
                 Qt.KeyboardModifier.ShiftModifier,
@@ -1122,6 +1035,8 @@ class TextBlkItem(QGraphicsTextItem):
                     e.key() == Qt.Key.Key_Down,
                     keep_anchor,
                 )
+            if before is not None:
+                align_preedit_cursor(self, before)
             e.accept()
             return
         self._vertical_navigation_y = None
@@ -1136,51 +1051,31 @@ class TextBlkItem(QGraphicsTextItem):
             e.accept()
             return
 
-        if e.modifiers() == Qt.KeyboardModifier.ControlModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.undo_signal.emit()
-                return
-            elif e.key() == Qt.Key.Key_Y:
-                e.accept()
-                self.redo_signal.emit()
-                return
-            elif e.key() == Qt.Key.Key_X:
-                cursor = self.textCursor()
-                if cursor.hasSelection():
-                    self._copy_selected_text()
-                    cursor.removeSelectedText()
-                    self.setTextCursor(cursor)
-                e.accept()
-                return
-        elif e.modifiers() == Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier:
-            if e.key() == Qt.Key.Key_Z:
-                e.accept()
-                self.redo_signal.emit()
-                return
-        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            e.accept()
-            self.insert_plain_text_at_cursor('\n')
+        if self._history_shortcut(e):
             return
-        elif e.text() and e.text().isprintable():
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        if e.modifiers() == ctrl and e.key() == Qt.Key.Key_X:
+            cursor = self.textCursor()
+            if cursor.hasSelection():
+                self._copy_selected_text()
+                cursor.removeSelectedText()
+                self.setTextCursor(cursor)
             e.accept()
-            self.insert_plain_text_at_cursor(e.text())
             return
+        if e.modifiers() not in (ctrl, ctrl | Qt.KeyboardModifier.ShiftModifier):
+            if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                e.accept()
+                self.insert_plain_text_at_cursor('\n')
+                return
+            if e.text() and e.text().isprintable():
+                e.accept()
+                self.insert_plain_text_at_cursor(e.text())
+                return
         super().keyPressEvent(e)
+        if before is not None:
+            align_preedit_cursor(self, before)
         self._emit_inline_format_changed()
         self._update_nonlinear_editing_ui()
-
-    def undo(self) -> None:
-        self.in_redo_undo = True
-        self.document().undo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
-
-    def redo(self) -> None:
-        self.in_redo_undo = True
-        self.document().redo()
-        self.in_redo_undo = False
-        self.old_undo_steps = self.document().availableUndoSteps()
 
     def on_document_enlarged(self):
         size = self.documentSize()
@@ -1392,6 +1287,9 @@ class TextBlkItem(QGraphicsTextItem):
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self._vertical_navigation_y = None
+        if self._text_target(self.mapToScene(event.pos())) is not self:
+            event.ignore()
+            return
         if not self.isEditing():
             self.startEdit(pos=event.pos())
             return
@@ -1462,11 +1360,24 @@ class TextBlkItem(QGraphicsTextItem):
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self._vertical_navigation_y = None
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._text_target(event.scenePos()) is not self:
+                event.ignore()
+                return
             if self.isEditing():
                 self.geometry_controller.begin_input_mapping()
             self._old_pos = self.pos()
             self.leftbutton_pressed.emit(self.idx)
-        result = super().mousePressEvent(event)
+        layout = self.layout
+        if (self.pre_editing and isinstance(layout, VerticalTextDocumentLayout)
+                and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            layout.preedit_press_hits = {}
+            try:
+                result = super().mousePressEvent(event)
+            finally:
+                layout.preedit_press_hits = None
+        else:
+            result = super().mousePressEvent(event)
         self._emit_inline_format_changed()
         self._update_nonlinear_editing_ui()
         return result
@@ -1499,9 +1410,15 @@ class TextBlkItem(QGraphicsTextItem):
         finally:
             self.geometry_controller.end_input_mapping()
 
-    def hoverEnterEvent(self, event: QGraphicsSceneHoverEvent) -> None:
-        self.hover_enter.emit(self.idx)
-        return super().hoverEnterEvent(event)
+    def _text_target(self, pos: QPointF) -> 'TextBlkItem':
+        pick = getattr(self.scene(), 'text_item_at', None)
+        return (pick(pos) if pick else None) or self
+
+    def hoverMoveEvent(self, event: QGraphicsSceneHoverEvent) -> None:
+        item = self._text_target(event.scenePos())
+        if not item.under_ctrl:
+            item.hover_enter.emit(item.idx)
+        return super().hoverMoveEvent(event)
 
     def toHtml(self) -> str:
         html = super().toHtml()
@@ -1603,8 +1520,7 @@ class TextBlkItem(QGraphicsTextItem):
     def set_fontformat(
         self,
         ffmat: FontFormat,
-        set_char_format=False,
-        set_stroke_width=True,
+        set_char_format: bool = False,
     ) -> None:
         was_repainting = self.repainting
         self.repainting = True
@@ -1667,15 +1583,11 @@ class TextBlkItem(QGraphicsTextItem):
         # https://stackoverflow.com/questions/37160039/set-default-character-format-in-qtextdocument
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.setTextCursor(cursor)
-        # Apply while the canonical model still contains the previous stack;
-        # merging first would skip renderer/cache invalidation.
+        # Apply the complete stack before merge so the renderer sees changes.
+        # The legacy stroke_width reads zero for hidden or transparent strokes.
         self.set_text_effects(ffmat.text_effects)
         self.stroke_qcolor = QColor(*ffmat.stroke_color())
 
-        if set_stroke_width:
-            self.setStrokeWidth(ffmat.stroke_width, repaint_background=False)
-        self.setOpacity(ffmat.opacity)
-        
         self.setAlignment(ffmat.alignment, repaint_background=False)
         self.setVerticalAlignment(ffmat.vertical_alignment, repaint_background=False)
         
@@ -1703,78 +1615,84 @@ class TextBlkItem(QGraphicsTextItem):
         self.fontformat.merge(ffmat)
 
         self.repainting = was_repainting
-        if set_stroke_width:
+        if not was_repainting:
             self.repaint_background()
 
     def updateBlkFormat(self):
         fmt = self.get_fontformat()
         self.blk.fontformat.merge(fmt)
 
-    def set_cursor_cfmt(self, cursor: QTextCursor, cfmt: QTextCharFormat, merge_char: bool = False):
+    def set_cursor_cfmt(
+        self, cursor: QTextCursor, cfmt: QTextCharFormat, merge_char: bool = False,
+    ) -> None:
         doc_is_empty = self.document().isEmpty()
         if merge_char:
+            blocked = self.block_change_signal
             self.block_change_signal = True
-            cursor.mergeCharFormat(cfmt)
-            self.block_change_signal = False
+            try:
+                cursor.mergeCharFormat(cfmt)
+            finally:
+                self.block_change_signal = blocked
         cursor.mergeBlockCharFormat(cfmt)
         cursor.clearSelection()
         self.setTextCursor(cursor)
         if doc_is_empty:
             self.document().setDefaultFont(cursor.blockCharFormat().font())
 
-    def _before_set_ffmt(self, set_selected: bool, restore_cursor: bool):
-        self.is_formatting = True
-        cursor = self.textCursor()
+    @contextmanager
+    def _format_edit(
+        self, set_selected: bool, restore_cursor: bool, repaint: bool = False,
+        *, metrics: bool = False, clip_size: bool = False, allow_caret: bool = False,
+    ) -> Iterator[QTextCursor]:
+        """Apply one undoable style edit and settle geometry before repainting.
 
-        cursor_pos = None
-        if restore_cursor:
-            cursor_pos = (cursor.position(), cursor.anchor().__pos__()) if restore_cursor else None
-
-        if set_selected:
-            has_set_all = not cursor.hasSelection()
-            if has_set_all:
-                cursor.select(QTextCursor.SelectionType.Document)
-        else:
-            has_set_all = False
-            cursor = QTextCursor(self.document())
+        >>> callable(TextBlkItem._format_edit)
+        True
+        """
+        original = self.textCursor()
+        cursor = QTextCursor(original if set_selected else self.document())
+        if not cursor.hasSelection() and not (set_selected and allow_caret):
             cursor.select(QTextCursor.SelectionType.Document)
-
+        layout = self.layout
+        relayout = layout.relayout_on_changed
+        formatting, auto_repaint = self.is_formatting, self.repaint_on_changed
+        self.is_formatting = True
+        self.repaint_on_changed = False
         cursor.beginEditBlock()
-        return cursor, dict(cursor_pos=cursor_pos, has_set_all=has_set_all)
-
-    def _after_set_ffmt(self, cursor: QTextCursor, repaint_background: bool, restore_cursor: bool, cursor_pos: Tuple, has_set_all: bool):
-        
-        if restore_cursor:
-            if cursor_pos is not None:
-                pos1, pos2 = cursor_pos
-                if has_set_all:
-                    cursor.setPosition(pos1)
-                else:
-                    # Restore the original active end as well as the range.
-                    # Selection direction controls Qt's insertion format.
-                    cursor.setPosition(pos2)
-                    cursor.setPosition(
-                        pos1, QTextCursor.MoveMode.KeepAnchor
-                    )
+        try:
+            try:
+                # Applying a document default can notify Qt mid-edit.
+                if metrics:
+                    layout.relayout_on_changed = False
+                yield cursor
+                if restore_cursor:
+                    # Keep the active end, which determines Qt's insertion format.
+                    cursor.setPosition(original.anchor())
+                    cursor.setPosition(original.position(), QTextCursor.MoveMode.KeepAnchor)
+            finally:
+                layout.relayout_on_changed = relayout
+                generation = layout.layout_generation
+                cursor.endEditBlock()
+            if restore_cursor or allow_caret:
                 self.setTextCursor(cursor)
-
-        cursor.endEditBlock()
-        self.geometry_controller.flush_deferred_compilation()
-        if repaint_background:
+            # An outer resize command may delay Qt's documentChanged notification.
+            if metrics and layout.layout_generation == generation:
+                layout.reLayoutEverything()
+                self._update_effect_padding()
+            if clip_size and layout.flow_profile is None:
+                self.squeezeBoundingRect(cond_on_alignment=True, repaint=False)
+            self.geometry_controller.flush_deferred_compilation()
+        finally:
+            self.is_formatting, self.repaint_on_changed = formatting, auto_repaint
+        if repaint or auto_repaint:
             self.repaint_background()
-
-        self.is_formatting = False
 
     def setFontFamily(
         self, value: Union[str, FontEntry], repaint_background: bool = True,
         set_selected: bool = False, restore_cursor: bool = False,
     ) -> None:
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        self.layout.relayout_on_changed = False
-        self._doc_set_font_family(value, cursor)
-        self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        with self._format_edit(set_selected, restore_cursor, repaint_background, metrics=True) as cursor:
+            self._doc_set_font_family(value, cursor)
 
     def setFontFamilyAndWeight(
         self,
@@ -1789,33 +1707,9 @@ class TextBlkItem(QGraphicsTextItem):
         >>> callable(TextBlkItem.setFontFamilyAndWeight)
         True
         """
-        cursor, after_kwargs = self._before_set_ffmt(
-            set_selected, restore_cursor
-        )
-        selection_start = cursor.selectionStart()
-        selection_end = cursor.selectionEnd()
-        self.layout.relayout_on_changed = False
-        try:
-            self._doc_set_font_family(family, cursor)
-            cursor.setPosition(selection_start)
-            cursor.setPosition(
-                selection_end,
-                QTextCursor.MoveMode.KeepAnchor,
-            )
-            char_format = QTextCharFormat()
-            char_format.setFontWeight(
-                QFont.Weight(font_weight_to_qt(weight, qt6=QT6))
-            )
-            self.set_cursor_cfmt(cursor, char_format, True)
-        finally:
-            self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._after_set_ffmt(
-            cursor,
-            repaint_background,
-            restore_cursor,
-            **after_kwargs,
-        )
+        with self._format_edit(set_selected, restore_cursor, repaint_background, metrics=True) as cursor:
+            self._doc_set_font_family(family, QTextCursor(cursor))
+            self._set_font_weight(cursor, weight)
 
     def _doc_set_font_family(
         self,
@@ -1823,42 +1717,17 @@ class TextBlkItem(QGraphicsTextItem):
         cursor: QTextCursor,
     ) -> None:
         doc = self.document()
-        lastpos = doc.rootFrame().lastPosition()
-        if cursor.selectionStart() == 0 and \
-            cursor.selectionEnd() == lastpos:
+        if cursor.selectionStart() == 0 and cursor.selectionEnd() == doc.characterCount() - 1:
             doc.setDefaultFont(qfont_with_family(doc.defaultFont(), value))
 
-        sel_start = cursor.selectionStart()
-        sel_end = cursor.selectionEnd()
-        ranges: list[tuple[int, int, QTextCharFormat]] = []
-        block = doc.firstBlock()
-        while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                
-                frag_start = fragment.position()
-                frag_end = frag_start + fragment.length()
-                pos2 = min(frag_end, sel_end)
-                pos1 = max(frag_start, sel_start)
-                if pos1 < pos2:
-                    cfmt = fragment.charFormat()
-                    under_line = cfmt.fontUnderline()
-                    cfmt.setFont(qfont_with_family(cfmt.font(), value))
-                    cfmt.setFontUnderline(under_line)
-                    ranges.append((pos1, pos2, cfmt))
-                it += 1
-            block = block.next()
+        def change_family(fmt: QTextCharFormat) -> None:
+            underline = fmt.underlineStyle()
+            fmt.setFont(qfont_with_family(fmt.font(), value))
+            fmt.setUnderlineStyle(underline)
 
-        # QTextCursor formatting can invalidate a live fragment iterator.
-        for pos1, pos2, cfmt in ranges:
-            cursor.setPosition(pos1)
-            cursor.setPosition(pos2, QTextCursor.MoveMode.KeepAnchor)
-            cursor.setCharFormat(cfmt)
-
-        cfmt = cursor.charFormat()
-        cfmt.setFont(qfont_with_family(cfmt.font(), value))
-        self.set_cursor_cfmt(cursor, cfmt)
+        _rewrite_cursor_char_formats(cursor, change_family)
+        cursor.clearSelection()
+        self.setTextCursor(cursor)
 
     def setFontWeight(
         self,
@@ -1867,27 +1736,25 @@ class TextBlkItem(QGraphicsTextItem):
         set_selected: bool = False,
         restore_cursor: bool = False,
     ) -> None:
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
+        with self._format_edit(set_selected, restore_cursor, repaint_background) as cursor:
+            self._set_font_weight(cursor, value)
+
+    def _set_font_weight(self, cursor: QTextCursor, value: FontWeight) -> None:
         cfmt = QTextCharFormat()
-        cfmt.setFontWeight(
-            QFont.Weight(font_weight_to_qt(value, qt6=QT6))
-        )
+        cfmt.setFontWeight(QFont.Weight(font_weight_to_qt(value, qt6=QT6)))
         self.set_cursor_cfmt(cursor, cfmt, True)
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
 
     def setFontItalic(self, value: bool, repaint_background: bool = True, set_selected: bool = False, restore_cursor: bool = False):
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        cfmt = QTextCharFormat()
-        cfmt.setFontItalic(value)
-        self.set_cursor_cfmt(cursor, cfmt, True)
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        with self._format_edit(set_selected, restore_cursor, repaint_background) as cursor:
+            cfmt = QTextCharFormat()
+            cfmt.setFontItalic(value)
+            self.set_cursor_cfmt(cursor, cfmt, True)
 
     def setFontUnderline(self, value: bool, repaint_background: bool = True, set_selected: bool = False, restore_cursor: bool = False):
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        cfmt = QTextCharFormat()
-        cfmt.setFontUnderline(value)
-        self.set_cursor_cfmt(cursor, cfmt, True)
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+        with self._format_edit(set_selected, restore_cursor, repaint_background) as cursor:
+            cfmt = QTextCharFormat()
+            cfmt.setFontUnderline(value)
+            self.set_cursor_cfmt(cursor, cfmt, True)
 
     def _active_char_format(self) -> QTextCharFormat:
         """Return a direction-independent format for panel synchronization."""
@@ -1934,60 +1801,22 @@ class TextBlkItem(QGraphicsTextItem):
             self.fontformat.line_spacing_type,
         )
 
-    def _apply_text_format(
-        self,
-        apply_format: Callable[[QTextCursor], None],
-        *,
-        select_document: bool = False,
-    ) -> None:
-        """Run one selection/caret formatting transaction."""
-        cursor = self.textCursor()
-        restore_cursor = not self.isEditing() or select_document
-        cursor_position = cursor.position()
-        cursor_anchor = cursor.anchor()
-        if not self.isEditing() or select_document:
-            cursor.select(QTextCursor.SelectionType.Document)
-        self.is_formatting = True
-        try:
-            cursor.beginEditBlock()
-            try:
-                apply_format(cursor)
-            finally:
-                cursor.endEditBlock()
-                if restore_cursor:
-                    cursor.setPosition(cursor_anchor)
-                    if cursor_position != cursor_anchor:
-                        cursor.setPosition(
-                            cursor_position,
-                            QTextCursor.MoveMode.KeepAnchor,
-                        )
-                self.setTextCursor(cursor)
-            self.geometry_controller.flush_deferred_compilation()
-        finally:
-            self.is_formatting = False
+    def _inline_edit(self, *, whole_item: bool = False) -> ContextManager[QTextCursor]:
+        """Inline annotations can change the insertion format at an empty selection."""
+        local = self.isEditing() and not whole_item
+        return self._format_edit(local, not local, allow_caret=True)
 
     def setEmphasis(self, style: str, position: str) -> None:
-        """Apply emphasis to a selection or the active insertion format."""
-        self._apply_text_format(
-            lambda cursor: apply_emphasis(cursor, style, position)
-        )
+        with self._inline_edit() as cursor:
+            apply_emphasis(cursor, style, position)
 
     def setLigatureAxis(self, axis: str, state: str) -> None:
-        """Apply one ligature axis to the active text range."""
-        self._apply_text_format(
-            lambda cursor: apply_ligature_axis(
-                cursor,
-                axis,
-                state,
-                vertical=self.fontformat.vertical,
-            )
-        )
+        with self._inline_edit() as cursor:
+            apply_ligature_axis(cursor, axis, state, vertical=self.fontformat.vertical)
 
     def setOldstyleNums(self, state: str) -> None:
-        """Apply oldstyle figures to the active text range."""
-        self._apply_text_format(
-            lambda cursor: apply_oldstyle_nums(cursor, state)
-        )
+        with self._inline_edit() as cursor:
+            apply_oldstyle_nums(cursor, state)
 
     def tate_chu_yoko_enabled(self) -> bool:
         value, _group_id = text_combine_upright_values(
@@ -1997,13 +1826,8 @@ class TextBlkItem(QGraphicsTextItem):
 
     def setTateChuYoko(self, enabled: bool) -> None:
         """Combine one selected run, or change the insertion format."""
-        self._apply_text_format(
-            lambda cursor: apply_text_combine_upright(
-                cursor,
-                enabled,
-                vertical=self.fontformat.vertical,
-            )
-        )
+        with self._inline_edit() as cursor:
+            apply_text_combine_upright(cursor, enabled, vertical=self.fontformat.vertical)
 
     def ruby_editor_values(
         self,
@@ -2081,12 +1905,8 @@ class TextBlkItem(QGraphicsTextItem):
             # ApplyFontformatCommand already owns this whole-item transaction.
             self.block_change_signal = True
         try:
-            self._apply_text_format(
-                lambda cursor: apply_line_spacing(
-                    cursor, canonical_value, canonical_type
-                ),
-                select_document=whole_item,
-            )
+            with self._inline_edit(whole_item=whole_item) as cursor:
+                apply_line_spacing(cursor, canonical_value, canonical_type)
         finally:
             self.block_change_signal = previous_block_change
             self.old_ffmt_values = None
@@ -2135,22 +1955,16 @@ class TextBlkItem(QGraphicsTextItem):
             self.fontformat.letter_spacing = value
             self.layout.letter_spacing = value
         try:
-            self._apply_text_format(
-                lambda cursor: apply_letter_spacing(
-                    cursor,
-                    value,
-                    vertical=self.fontformat.vertical,
-                )
-            )
+            with self._inline_edit() as cursor:
+                apply_letter_spacing(cursor, value, vertical=self.fontformat.vertical)
         finally:
             self.old_ffmt_values = None
 
     def setFontColor(self, value: Tuple, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, force=False):
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        cfmt = QTextCharFormat()
-        cfmt.setForeground(QColor(*value))
-        self.set_cursor_cfmt(cursor, cfmt, True)
-        self._after_set_ffmt(cursor, repaint_background=repaint_background, restore_cursor=restore_cursor, **after_kwargs)
+        with self._format_edit(set_selected, restore_cursor, repaint_background) as cursor:
+            cfmt = QTextCharFormat()
+            cfmt.setForeground(QColor(*value))
+            self.set_cursor_cfmt(cursor, cfmt, True)
 
     def setStrokeColor(self, scolor, **kwargs):
         color = scolor if isinstance(scolor, QColor) else QColor(*scolor)
@@ -2164,28 +1978,18 @@ class TextBlkItem(QGraphicsTextItem):
         )
 
     def setStrokeWidth(self, stroke_width: float, padding=True, repaint_background=True, restore_cursor=False, **kwargs):
-        
-        cursor, after_kwargs = self._before_set_ffmt(set_selected=False, restore_cursor=restore_cursor)
-
         current = self.fontformat.text_effects
         target = (
             current
             if primary_stroke(current) is None and stroke_width == 0
             else with_primary_stroke(current, width=stroke_width)
         )
-        if repaint_background:
+        was_repainting = self.repainting
+        self.repainting = was_repainting or not repaint_background
+        try:
             self.set_text_effects(target)
-        else:
-            was_repainting = self.repainting
-            self.repainting = True
-            try:
-                self.set_text_effects(target)
-            finally:
-                self.repainting = was_repainting
-
-        self._after_set_ffmt(
-            cursor, False, restore_cursor, **after_kwargs
-        )
+        finally:
+            self.repainting = was_repainting
 
     def setRelFontSize(
         self,
@@ -2197,45 +2001,22 @@ class TextBlkItem(QGraphicsTextItem):
         sizes: Optional[DocumentFontSizes] = None,
         **kwargs,
     ) -> None:
-        cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
-        # Nested edits need metrics before the outer command ends. Keep the
-        # explicit rebuild, but skip its duplicate at Qt's endEditBlock().
-        relayout = self.layout.relayout_on_changed
-        self.layout.relayout_on_changed = False
-        try:
+        with self._format_edit(
+            set_selected, restore_cursor, repaint_background, metrics=True, clip_size=clip_size,
+        ) as cursor:
             (sizes or DocumentFontSizes(self.document())).apply(cursor, value)
-            self.layout.reLayoutEverything()
-            self._update_effect_padding()
-            if self.effect_renderer.has_generated_effect_layers():
-                repaint_background = True
-            # Active contours constrain the text; squeezing their frame would reshape them.
-            if clip_size and self.layout.flow_profile is None:
-                self.squeezeBoundingRect(True, repaint=False)
 
-            self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
-        finally:
-            self.layout.relayout_on_changed = relayout
-        
-
-    def setFontSize(self, value: float, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, clip_size: bool = False, **kwargs):
-        '''
-        value should be point size
-        '''
-        
-        cursor, after_kwargs = self._before_set_ffmt(set_selected=set_selected, restore_cursor=restore_cursor)
-        self.layout.relayout_on_changed = False
-        if self.effect_renderer.has_generated_effect_layers():
-            repaint_background = True
-        cfmt = QTextCharFormat()
-        cfmt.setFontPointSize(value)
-        self.set_cursor_cfmt(cursor, cfmt, True)
-        self.layout.relayout_on_changed = True
-        self.layout.reLayoutEverything()
-        self._update_effect_padding()
-        if clip_size and self.layout.flow_profile is None:
-            self.squeezeBoundingRect(cond_on_alignment=True)
-
-        self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
+    def setFontSize(
+        self, value: float, repaint_background: bool = False, set_selected: bool = False,
+        restore_cursor: bool = False, clip_size: bool = False, **kwargs,
+    ) -> None:
+        """Set the font size in points."""
+        with self._format_edit(
+            set_selected, restore_cursor, repaint_background, metrics=True, clip_size=clip_size,
+        ) as cursor:
+            cfmt = QTextCharFormat()
+            cfmt.setFontPointSize(value)
+            self.set_cursor_cfmt(cursor, cfmt, True)
 
     def _set_alignment_state(self, value: int) -> bool:
         value = int(value)
@@ -2310,10 +2091,11 @@ class TextBlkItem(QGraphicsTextItem):
             replace(self.fontformat.text_effects, overall_opacity=opacity)
         )
 
-    def setPlainTextAndKeepUndoStack(self, text: str):
-        cursor = QTextCursor(self.document())
-        cursor.select(QTextCursor.SelectionType.Document)
-        cursor.insertText(text)
+    def setPlainText(self, text: str) -> None:
+        if self.hasFocus() and self.isEditing() and not self.block_change_signal and not self.in_redo_undo:
+            self.setPlainTextAndKeepUndoStack(text)
+        else:
+            super().setPlainText(text)
 
     def squeezeBoundingRect(self, cond_on_alignment: bool = False, repaint=True):
         mh, mw = self.layout.minSize()
@@ -2330,7 +2112,7 @@ class TextBlkItem(QGraphicsTextItem):
                 mw = br.width()
 
         if np.abs(br_w - mw) > 0.001 or np.abs(br_h - mh) > 0.001:
-            P = self.padding() * 2
+            P = self.layout_padding() * 2
             mh += P
             mw += P
             self.set_size(mw, mh, set_layout_maxsize=True, set_blk_size=True)

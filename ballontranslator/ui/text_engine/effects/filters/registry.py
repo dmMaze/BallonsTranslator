@@ -145,6 +145,23 @@ class FilterRuntime:
             self, 'params', MappingProxyType(dict(self.params))
         )
 
+    def is_identity(self) -> bool:
+        """Only bypass known built-ins after schema migration and normalization."""
+        if not getattr(self.spec, 'builtin', False):
+            return False
+        name, p = self.spec.filter_id, self.params
+        if name in ('builtin:noise', 'builtin:grain'):
+            return p['amount'] == 0
+        if name == 'builtin:ink_brush':
+            return p['start_density'] == p['end_density'] == 0
+        if name == 'builtin:gaussian_blur':
+            return p['radius'] == 0
+        if name == 'builtin:bloom':
+            return p['intensity'] == 0
+        if name == 'builtin:glitch':
+            return p['activity'] == 0 or p['shift'] == p['rgb_split'] == 0
+        return False
+
 
 def _source_signature(path: Path) -> _SOURCE_SIGNATURE:
     stat = path.stat()

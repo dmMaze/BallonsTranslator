@@ -3,7 +3,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 import math
-from typing import Iterator, Optional, TYPE_CHECKING
+from typing import Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRect, QRectF, QSizeF, Qt
@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
     QGraphicsItem,
     QGraphicsTextItem,
     QStyleOptionGraphicsItem,
+    QWidget,
 )
 
 from ballontranslator.utils.fontformat import (
@@ -64,6 +65,7 @@ class TextItemGeometryController:
             TextTransformStack(), QTransform()
         )
         self._compiled_input_key = None
+        self._native_bounds = None
         self._compile_deferred = False
         self._compile_defer_depth = 0
         self.layout_renderer = None
@@ -71,7 +73,6 @@ class TextItemGeometryController:
         self.surface_renderer = None
         self._retained_effect_preview_surface = None
         self._surface_cursor_position = -1
-        self._input_mapping_active = False
         self._input_previous_source = None
         self.installing = False
         self._update_depth = 1
@@ -86,6 +87,7 @@ class TextItemGeometryController:
             self.canonical(), QTransform()
         )
         self._compiled_input_key = None
+        self._native_bounds = None
         self._compile_deferred = False
         self._compile_defer_depth = 0
         self._retained_effect_preview_surface = None
@@ -213,82 +215,135 @@ class TextItemGeometryController:
             rotation_pivot,
         )
 
-    def bounding_rect(self, base_rect: QRectF) -> QRectF:
-        """Return the Qt paint bounds with the managed display size."""
-        rect = QRectF(base_rect)
-        rect.setSize(self.display_rect.size())
-        source_paint_rect = self.source_paint_rect()
-        rect = rect.united(source_paint_rect)
+    def bounding_rect(self) -> QRectF:
+        """Reuse settled native bounds across scene culling and integer pans."""
+        layout = getattr(self.item, 'layout', None)
+        if (layout is not None and self.visual_mapper is None
+                and self.layout_renderer is None and not self._compile_deferred):
+            # Each completed layout replaces native_ink, including rotated
+            # text. Ruby and emphasis may update independently of that path.
+            key = (self.display_rect.width(), self.display_rect.height(), layout.effectPadding(),
+                   self.item.effect_renderer.outside_padding, layout.annotation_ink_bounds())
+            cache = self._native_bounds
+            if cache is None or cache[0] is not layout.native_ink or cache[1] != key:
+                self._native_bounds = layout.native_ink, key, self.source_paint_rect()
+            return QRectF(self._native_bounds[2])
+        rect = self.source_paint_rect()
         if self.visual_mapper is not None:
-            rect = rect.united(
-                self.visual_mapper.visual_bounds(source_paint_rect)
-            )
+            source, target = NonlinearTextSurfaceRenderer.raster_bounds(self.visual_mapper, rect)
+            rect = source.united(target)
         return rect
 
     def source_rect(self) -> QRectF:
         """Return the unwarped local paint surface, including effect padding."""
-        return QRectF(QPointF(), self.display_rect.size())
+        return QRectF(0, 0, self.display_rect.width(), self.display_rect.height())
 
     def _source_ink_bounds(self) -> QRectF:
         """Return the one layout-owned source-ink union."""
         bounds = self.layout_ink_bounds()
         layout = getattr(self.item, 'layout', None)
-        if layout is None:
-            return bounds
-        annotation_bounds = layout.annotation_ink_bounds()
-        if annotation_bounds.isEmpty():
-            return bounds
-        return (
-            QRectF(annotation_bounds)
-            if bounds.isEmpty()
-            else bounds.united(annotation_bounds)
-        )
+        return bounds if layout is None else bounds.united(layout.annotation_ink_bounds())
 
-    def source_paint_rect(self) -> QRectF:
-        """Include derived ink overhang without changing logical geometry."""
+    def _native_overhang(self, frame: QRectF) -> Optional[QPainterPath]:
+        layout = getattr(self.item, 'layout', None)
+        if layout is None or self.layout_renderer is not None or self._compile_deferred:
+            return None
+        ink = layout.native_ink
+        if ink.isEmpty() or frame.contains(ink.boundingRect()):
+            return None
+        # Transient IME ink must not resize the nonlinear sampling grid.
+        return None if self.item.pre_editing and self.effective().has_nonlinear else ink
+
+    def source_paint_rect(self, *, projection_depth: float = 0.0) -> QRectF:
+        """Include complete glyphs without changing the wrapping frame."""
         rect = self.source_rect()
-        ink_bounds = self._source_ink_bounds()
-        if not ink_bounds.isEmpty():
-            padding = self.item.padding()
-            rect = rect.united(
-                ink_bounds.adjusted(
-                    -padding, -padding, padding, padding
-                )
-            )
-        return rect
+        frame = self.unpad_rect(rect)
+        bounds = self._source_ink_bounds()
+        overhang = self._native_overhang(frame)
+        if overhang is not None:
+            # Allow for Qt's fractional raster rounding without moving the
+            # logical frame, texture origin, or wrap boundary.
+            origin = frame.topLeft()
+            ink = overhang.boundingRect().translated(-origin)
+            ink = QRectF(ink.toAlignedRect()).adjusted(-1, -1, 1, 1)
+            bounds = bounds.united(ink.translated(origin))
+        if not bounds.isEmpty():
+            rect = rect.united(self.pad_rect(bounds))
+        # A tilted projection uses the ink as its plane. The compiler checks
+        # the full painted bounds separately, including through other stages.
+        margin = 0 if projection_depth else self.item.effect_renderer.outside_padding
+        return rect.adjusted(-margin, -margin, margin, margin)
 
     def logical_rect(self) -> QRectF:
         """Return the untransformed, effect-free local rectangle."""
         return self.unpad_rect(self.source_rect())
 
     def pad_rect(self, rect: QRectF) -> QRectF:
-        padding = self.item.padding()
+        padding = self.item.layout_padding()
         return rect.adjusted(-padding, -padding, padding, padding)
 
     def unpad_rect(self, rect: QRectF) -> QRectF:
-        padding = self.item.padding()
+        padding = self.item.layout_padding()
         return rect.adjusted(padding, padding, -padding, -padding)
 
+    def _extra_ink_paths(self, frame: QRectF) -> tuple[QPainterPath, ...]:
+        layout = getattr(self.item, 'layout', None)
+        if layout is None:
+            return ()
+        paths = []
+        for ink in (
+            self._native_overhang(frame),
+            self.layout_ink_path(),
+            layout.annotation_ink,
+        ):
+            if (
+                ink is not None
+                and not ink.isEmpty()
+                and not frame.contains(ink.boundingRect())
+            ):
+                paths.append(ink)
+        return tuple(paths)
+
     def shape(self) -> QPainterPath:
-        ink_bounds = self._source_ink_bounds()
-        if self.visual_mapper is not None:
-            path = self.visual_mapper.map_rect_path(self.logical_rect())
-            if not ink_bounds.isEmpty():
-                path = path.united(
-                    self.visual_mapper.map_rect_path(ink_bounds)
-                )
+        if not self.item.isEnabled():
+            return QPainterPath()
+        frame = self.logical_rect()
+        extra_ink = self._extra_ink_paths(frame)
+        mapper = self.visual_mapper
+        if mapper is not None:
+            path = mapper.map_rect_path(frame)
+            for ink in extra_ink:
+                # Preserve gaps between lines and exclude the effect margin.
+                path = path.united(mapper.map_path(ink))
             return path
         path = QPainterPath()
         # Effect padding is a paint/culling bound, never an input target.
-        path.addRect(self.logical_rect())
-        if not ink_bounds.isEmpty():
-            ink_path = QPainterPath()
-            ink_path.addRect(ink_bounds)
-            path = path.united(ink_path)
+        path.setFillRule(Qt.FillRule.WindingFill)
+        path.addRect(frame)
+        for ink in extra_ink:
+            path.addPath(ink)
         return path
 
     def contains(self, point: QPointF) -> bool:
         return self.shape().contains(QPointF(point))
+
+    def hit_priority(self, scene_pos: QPointF) -> tuple[bool, float, float]:
+        """Prefer text under the pointer, then the smaller enclosing frame."""
+        point = self.map_visual_to_source(self.item.mapFromScene(scene_pos))
+        layout = self.item.layout
+        text = (
+            (
+                self.layout_ink_path().contains(point)
+                if self.layout_renderer is not None
+                else (
+                    layout.native_ink.contains(point)
+                    or layout.base_ink.contains(point)
+                )
+            )
+            or layout.annotation_ink.contains(point)
+        )
+        frame = self.logical_rect()
+        return not text, frame.width() * frame.height(), (point - frame.center()).manhattanLength()
 
     def visual_outline_in_item(self) -> QPainterPath:
         if self.visual_mapper is not None:
@@ -324,19 +379,20 @@ class TextItemGeometryController:
         mapper = self.visual_mapper
         if mapper is None:
             return QPointF(point)
-        if previous_source is None and self._input_mapping_active:
+        if previous_source is None and self.item.layout.native_mouse_input:
             previous_source = self._input_previous_source
         source = mapper.inverse_point(point, previous_source)
-        if self._input_mapping_active:
+        if self.item.layout.native_mouse_input:
             self._input_previous_source = QPointF(source)
         return source
 
     def begin_input_mapping(self) -> None:
-        self._input_mapping_active = True
+        self.item.layout.native_mouse_input = True
         self._input_previous_source = None
 
     def end_input_mapping(self) -> None:
-        self._input_mapping_active = False
+        if self.item.layout is not None:
+            self.item.layout.native_mouse_input = False
         self._input_previous_source = None
 
     def map_source_to_scene(self, point: QPointF) -> QPointF:
@@ -409,8 +465,10 @@ class TextItemGeometryController:
         record = stages[stack_index]
         if not isinstance(record.transform, ProjectiveTextTransform):
             return None
-        source = record.context.source_bounds.center()
-        for prefix in reversed(stages[:stack_index]):
+        # The control follows the logical box. The projected paint plane can
+        # be wider on one side to keep an overflowing glyph at its native size.
+        source = record.context.logical_bounds.center()
+        for prefix in reversed(stages[:stack_index + 1]):
             if prefix.mapper is not None:
                 source = prefix.mapper.inverse_point(
                     source, extrapolate=True
@@ -535,7 +593,7 @@ class TextItemGeometryController:
 
         return map_points
 
-    def capture_scene_to_source_mapper(self):
+    def capture_scene_to_source_mapper(self, *, resize: bool = False):
         """Freeze the item mapping used for one shape-controller drag.
 
         Resizing changes both the nonlinear mapper and the item's position.
@@ -546,6 +604,10 @@ class TextItemGeometryController:
         if not invertible:
             return None
         visual_mapper = self.visual_mapper
+        if resize and visual_mapper is not None:
+            for_resize = getattr(visual_mapper, 'for_resize', None)
+            if for_resize is not None:
+                visual_mapper = for_resize()
 
         def map_point(
             scene_point: QPointF,
@@ -791,6 +853,16 @@ class TextItemGeometryController:
     def requires_custom_resize(self) -> bool:
         return not self.compiled.is_identity
 
+    def sync_ink_geometry(self) -> None:
+        # A resize publishes its own settled geometry after relayout. A text
+        # edit can move the projected ink even when the same frame is reused.
+        if (
+            self.compiled.needs_local_handle_frames
+            and self.compiled.stages[0].context.logical_bounds == self.logical_rect()
+            and self.refresh_compiled_geometry()
+        ):
+            self.item.visual_geometry_changed.emit()
+
     def _set_surface_mapper(self, mapper) -> bool:
         """Install the compiler's sole optional nonlinear surface mapper."""
         if mapper is None:
@@ -828,35 +900,31 @@ class TextItemGeometryController:
         self._compile_deferred = False
         state = self.effective()
         logical_rect = self.logical_rect()
-        source_rect = self.source_rect()
-        input_key = (
-            state.transforms,
-            self.item.fontformat.vertical,
-            logical_rect.x(),
-            logical_rect.y(),
-            logical_rect.width(),
-            logical_rect.height(),
-            source_rect.x(),
-            source_rect.y(),
-            source_rect.width(),
-            source_rect.height(),
-        )
+        depth = state.projection_depth
+        source_rect = (self.source_paint_rect(projection_depth=depth)
+                       if depth or state.has_nonlinear else self.source_rect())
+        margin = self.item.effect_renderer.outside_padding if depth else 0
+        vertical = self.item.fontformat.vertical
+        input_key = (state.transforms, vertical, logical_rect.getRect(), source_rect.getRect(), margin)
         previous = self.compiled
         if input_key != self._compiled_input_key:
-            if (
-                logical_rect.width() <= 0.0
-                or logical_rect.height() <= 0.0
-                or source_rect.width() <= 0.0
-                or source_rect.height() <= 0.0
-            ):
+            if logical_rect.isEmpty() or source_rect.isEmpty():
                 compiled = CompiledTextTransform(state, QTransform())
+            elif margin:
+                try:
+                    compiled = compile_text_transform_stack(
+                        state, logical_rect, source_rect, vertical, outside_padding=margin,
+                    )
+                    if compiled.surface_mapper is not None:
+                        NonlinearTextSurfaceRenderer.raster_plan(
+                            compiled.surface_mapper, compiled.surface_mapper.source_rect, 1.0,
+                        )
+                except (ValueError, EffectRasterAllocationError):
+                    # A stroke can cross the horizon or exceed the final warp
+                    # budget. Only then expand the plane to include the paint.
+                    compiled = compile_text_transform_stack(state, logical_rect, self.source_paint_rect(), vertical)
             else:
-                compiled = compile_text_transform_stack(
-                    state,
-                    logical_rect,
-                    source_rect,
-                    self.item.fontformat.vertical,
-                )
+                compiled = compile_text_transform_stack(state, logical_rect, source_rect, vertical)
             self.compiled = compiled
             self._compiled_input_key = input_key
         else:
@@ -864,9 +932,7 @@ class TextItemGeometryController:
 
         # Reapply cached output as well as reusing it: page/layout lifecycle
         # code may have released the mapper or changed Qt's installed matrix.
-        surface_changed = self._set_surface_mapper(
-            compiled.surface_mapper
-        )
+        surface_changed = self._set_surface_mapper(compiled.surface_mapper)
         box_changed = self._apply_box(compiled)
         return (
             surface_changed
@@ -915,6 +981,7 @@ class TextItemGeometryController:
         self.detach_layout_renderer()
         self.detach_surface_mapper()
         self.item.effect_renderer.release_caches()
+        self._native_bounds = None
 
     def invalidate_surface_cache(self) -> None:
         self.invalidate_effect_preview_surface()
@@ -957,12 +1024,9 @@ class TextItemGeometryController:
             if base_key is None or cached_key is None
             else base_key + cached_key[-2:]
         )
-        if self._remap_key_is_current(cached_remap_key):
-            renderer.cached_remap = cached_remap
-            renderer.cached_remap_key = cached_remap_key
-        else:
-            renderer.cached_remap = None
-            renderer.cached_remap_key = None
+        # _warp validates the complete geometry and tier before any reuse.
+        renderer.cached_remap = cached_remap
+        renderer.cached_remap_key = cached_remap_key
         if (
             cached_pixmap is None
             or self._surface_semantic_key(cached_key)
@@ -997,32 +1061,6 @@ class TextItemGeometryController:
             cache_key[-1],
         )
 
-    def _remap_key_is_current(self, remap_key) -> bool:
-        if (
-            remap_key is None
-            or len(remap_key) < 12
-            or self.visual_mapper is None
-        ):
-            return False
-        source_rect = self.source_paint_rect()
-        destination_rect = self.visual_mapper.visual_bounds(source_rect)
-        scale = remap_key[9]
-        expected = (
-            self.visual_mapper.geometry_key,
-            source_rect.x(),
-            source_rect.y(),
-            source_rect.width(),
-            source_rect.height(),
-            destination_rect.x(),
-            destination_rect.y(),
-            destination_rect.width(),
-            destination_rect.height(),
-            scale,
-            max(1, math.ceil(destination_rect.width() * scale)),
-            max(1, math.ceil(destination_rect.height() * scale)),
-        )
-        return remap_key == expected
-
     def paint_deferred_cursor(
         self,
         painter: QPainter,
@@ -1041,7 +1079,8 @@ class TextItemGeometryController:
         cursor_position = layout.deferred_cursor_position
         cursor_changed = cursor_position != self._surface_cursor_position
         self._surface_cursor_position = cursor_position
-        if cursor_position < 0:
+        # Positions below -1 encode the caret inside active IME composition.
+        if cursor_position == -1:
             if cursor_changed:
                 self.item.update()
             return
@@ -1105,7 +1144,10 @@ class TextItemGeometryController:
         _, export_render = effect_renderer.surface_cache_state()
         cache_key = self.surface_cache_key()
 
-        def paint_source(source_painter, source_option, source_widget):
+        def paint_source(
+            source_painter: QPainter, source_option: QStyleOptionGraphicsItem,
+            source_widget: Optional[QWidget],
+        ) -> Optional[Tuple[int, int, int]]:
             layout = self.item.layout
             previous = layout.defer_cursor_paint
             layout.defer_cursor_paint = True
@@ -1116,31 +1158,22 @@ class TextItemGeometryController:
                     source_widget,
                     base_paint,
                 )
+                return effect_renderer.surface_matte()
             finally:
                 layout.defer_cursor_paint = previous
 
-        low_quality_effect_preview = (
-            effect_renderer.uses_faster_preview_surface()
-        )
-        interactive = (
-            self.item.isEditing()
-            or self.item.reshaping
-            or self.preview is not None
-            or effect_renderer.has_text_alpha_mask_preview()
-            or low_quality_effect_preview
-        )
         degraded = (
             self.item.reshaping
             or self.preview is not None
             or effect_renderer.has_text_alpha_mask_preview()
-            or low_quality_effect_preview
+            or effect_renderer.uses_faster_preview_surface()
         )
         if export_render:
             maximum_scale = None
         elif degraded:
             maximum_scale = 0.5
         else:
-            maximum_scale = 2.0 if interactive else None
+            maximum_scale = 2.0 if self.item.isEditing() else None
         try:
             cache_hit = renderer.paint(
                 painter,
@@ -1252,6 +1285,20 @@ class TextItemGeometryController:
             return renderer.ink_bounds()
         layout = getattr(self.item, 'layout', None)
         return QRectF() if layout is None else layout.base_ink_bounds()
+
+    def layout_ink_path(self) -> QPainterPath:
+        renderer = self.layout_renderer
+        if renderer is not None:
+            ink_path = getattr(renderer, 'ink_path', None)
+            if ink_path is not None:
+                return ink_path()
+            bounds = renderer.ink_bounds()
+            path = QPainterPath()
+            if not bounds.isEmpty():
+                path.addRect(bounds)
+            return path
+        layout = getattr(self.item, 'layout', None)
+        return QPainterPath() if layout is None else layout.base_ink
 
     def has_layout_distortion(self) -> bool:
         """Return whether glyph painting is delegated to a transform renderer."""
@@ -1395,6 +1442,7 @@ class TextItemGeometryController:
         geometry_changed = (
             self.refresh_compiled_geometry()
             if self.compiled.stack.transforms != target.transforms
+            or (layout_changed and self.compiled.needs_local_handle_frames)
             else False
         )
         finalized = self._finalize_neutral(

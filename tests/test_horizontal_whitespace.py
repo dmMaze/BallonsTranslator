@@ -9,13 +9,17 @@ from qtpy.QtGui import (
     QAbstractTextDocumentLayout,
     QImage,
     QInputMethodEvent,
+    QPaintEvent,
     QPainter,
     QTextCharFormat,
     QTextCursor,
 )
+from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
 
+from ballontranslator.ui.text_engine.annotations import apply_ruby
 from ballontranslator.ui.text_engine.item import TextBlkItem
+from ballontranslator.ui.text_engine.rendering.native_document import line_glyph_bounds
 from ballontranslator.utils.bubble_shape import BubbleShape
 from ballontranslator.utils.fontformat import TextAlignment
 from ballontranslator.utils.textblock import TextBlock
@@ -42,6 +46,35 @@ class HorizontalWhitespaceTest(unittest.TestCase):
         block.fontformat.letter_spacing = 1.0
         block.fontformat.line_spacing = 1.0
         return TextBlkItem(block, 0)
+
+    def test_click_accent_above_first_row(self) -> None:
+        item = self._make_item('CHẮC', width=320)
+        self.addCleanup(item.deleteLater)
+        line = item.document().firstBlock().layout().lineAt(0)
+        accent = line_glyph_bounds(line, 2, 1)
+        if accent.top() >= line.y():
+            self.skipTest('The available font keeps the accent within the row')
+        point = QPointF(accent.center().x(), (accent.top() + line.y()) / 2)
+        self.assertTrue(item.contains(point))
+        item.startEdit(point)
+        self.assertEqual(item.textCursor().position(), line.xToCursor(point.x()))
+
+    def test_click_end_caret_of_glyph_wider_than_frame(self) -> None:
+        item = self._make_item('W', width=6)
+        self.addCleanup(item.deleteLater)
+        item.startEdit()
+        for ruby in (False, True):
+            with self.subTest(ruby=ruby):
+                if ruby:
+                    apply_ruby(item.document().find('W'), 'group', 'x')
+                    item.layout.reLayoutEverything()
+                cursor = item.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                item.setTextCursor(cursor)
+                caret = QRectF(item.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle))
+                self.assertGreater(caret.center().x(), item.logical_unpadded_rect().right())
+                self.assertTrue(item.contains(caret.center()))
+                self.assertEqual(item.layout.hitTest(caret.center(), Qt.HitTestAccuracy.FuzzyHit), 1)
 
     def test_overflowing_spaces_consume_a_row_before_following_text(self):
         spaced = self._make_item('AAAA        B')
@@ -159,6 +192,40 @@ class HorizontalWhitespaceTest(unittest.TestCase):
             Qt.InputMethodQuery.ImCursorRectangle
         )
         self.assertEqual(QRectF(queried), final_caret)
+
+    def test_selection_and_caret_repaint_beyond_wrap_width(self) -> None:
+        regions = []
+
+        class View(QGraphicsView):
+            def paintEvent(self, event: QPaintEvent) -> None:
+                regions.append(event.region())
+                super().paintEvent(event)
+
+        item = self._make_item('W', width=6)
+        scene = QGraphicsScene()
+        scene.addItem(item)
+        view = View(scene)
+        self.addCleanup(scene.deleteLater)
+        self.addCleanup(view.close)
+        view.show()
+        view.setFocus()
+        item.startEdit()
+        ink = item.layout.native_ink.boundingRect()
+        caret = QRectF(ink.right() - 1, ink.top(), 1, ink.height())
+        self.assertGreater(caret.left(), item.logical_unpadded_rect().right())
+        target = view.mapFromScene(item.mapToScene(caret.center()))
+        QTest.qWait(10)
+        regions.clear()
+        QTest.keyClick(view.viewport(), Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.qWait(10)
+        self.assertEqual(item.textCursor().selectedText(), 'W')
+        self.assertTrue(any(region.contains(target) for region in regions))
+
+        # Deliver the layout's blink damage without waiting for a timer.
+        regions.clear()
+        item.layout.update.emit(caret)
+        QTest.qWait(10)
+        self.assertTrue(any(region.contains(target) for region in regions))
 
     def test_selection_uses_relocated_space_cells(self):
         item = self._make_item('AAAA        BBB')

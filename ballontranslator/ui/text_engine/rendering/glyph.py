@@ -47,6 +47,7 @@ from qtpy.QtGui import (
 )
 
 from ballontranslator.ui.misc import ndarray2pixmap, pixmap2ndarray
+from .indexing import _preedit_range, _utf16_length, visible_formats
 from .morphology import dilate_alpha_disc
 
 
@@ -300,29 +301,6 @@ def _composed_transform(*transforms: QTransform) -> QTransform:
     )
 
 
-def _format_at(block: QTextBlock, local_position: int) -> QTextCharFormat:
-    layout = block.document().documentLayout()
-    indexed_ranges = getattr(layout, 'fragment_format_ranges', None)
-    if indexed_ranges is not None:
-        ranges = indexed_ranges(
-            block.blockNumber(), local_position, local_position + 1
-        )
-        if ranges:
-            return QTextCharFormat(ranges[0][2])
-    absolute = block.position() + local_position
-    iterator = block.begin()
-    while not iterator.atEnd():
-        fragment = iterator.fragment()
-        if (
-            fragment.isValid()
-            and fragment.position() <= absolute
-            and absolute < fragment.position() + fragment.length()
-        ):
-            return QTextCharFormat(fragment.charFormat())
-        iterator += 1
-    return QTextCharFormat(block.charFormat())
-
-
 def _selection_range(
     block: QTextBlock,
     selection: QAbstractTextDocumentLayout.Selection,
@@ -330,6 +308,18 @@ def _selection_range(
 ) -> Optional[Tuple[int, int]]:
     start = selection.cursor.selectionStart() - block.position()
     end = selection.cursor.selectionEnd() - block.position()
+    if (
+        0 <= start <= end < block.length()
+        and (start < end or block.length() == 1)
+        and selection.format.textOutline().style() != Qt.PenStyle.NoPen
+    ):
+        # Stroke ranges follow the temporary glyphs. User selections stay in the document.
+        native = block.layout()
+        if text := native.preeditAreaText():
+            start, end = _preedit_range(
+                start, end, native.preeditAreaPosition(), _utf16_length(text)
+            )
+            return None if end <= start else (start, end)
     if end <= start:
         if (
             line is None
@@ -374,27 +364,9 @@ def resolve_paint_spans(
         return ()
     boundaries = {line_start, line_end}
 
-    layout = block.document().documentLayout()
-    indexed_ranges = getattr(layout, 'fragment_format_ranges', None)
-    fragment_ranges = (
-        indexed_ranges(block.blockNumber(), line_start, line_end)
-        if indexed_ranges is not None else ()
-    )
-    if fragment_ranges:
-        for start, end, _char_format in fragment_ranges:
-            boundaries.update((start, end))
-    else:
-        iterator = block.begin()
-        while not iterator.atEnd():
-            fragment = iterator.fragment()
-            if fragment.isValid():
-                start = fragment.position() - block.position()
-                end = start + fragment.length()
-                if start < line_end and end > line_start:
-                    boundaries.update((
-                        max(start, line_start), min(end, line_end)
-                    ))
-            iterator += 1
+    fragment_ranges = visible_formats(block, line_start, line_end)
+    for start, end, _fmt in fragment_ranges:
+        boundaries.update((start, end))
 
     additional_starts = {}
     additional_ends = {}
@@ -434,15 +406,10 @@ def resolve_paint_spans(
             and fragment_ranges[fragment_index][1] <= start
         ):
             fragment_index += 1
-        indexed = None
-        if fragment_index < len(fragment_ranges):
-            range_start, range_end, candidate = fragment_ranges[fragment_index]
-            if range_start <= start < range_end:
-                indexed = candidate
-        char_format = (
-            QTextCharFormat(indexed)
-            if indexed is not None else _format_at(block, start)
-        )
+        if fragment_index < len(fragment_ranges) and fragment_ranges[fragment_index][0] <= start:
+            char_format = QTextCharFormat(fragment_ranges[fragment_index][2])
+        else:
+            char_format = block.charFormat()
         for order in sorted(active_formats):
             char_format.merge(active_formats[order])
         if (
@@ -571,6 +538,7 @@ def glyph_geometry(
     fallbacks = []
     bounds = QRectF()
     baseline = line.y() + line.ascent() + offset.y()
+    translation_only = not angle and orientation.isIdentity()
 
     for run in line.glyphRuns(start, length):
         raw_font = run.rawFont()
@@ -578,12 +546,18 @@ def glyph_geometry(
         indexes = list(run.glyphIndexes())
         positions = list(run.positions())
         for glyph_index, position in zip(indexes, positions):
+            glyph_path = _raw_glyph_path(raw_font, glyph_index)
             translation = QTransform.fromTranslate(
                 position.x() + offset.x(), position.y() + offset.y()
             )
+            vector = not native_color_glyphs and not glyph_path.isEmpty()
+            if translation_only and vector:
+                mapped_path = translation.map(glyph_path)
+                paths.append(mapped_path)
+                bounds = bounds.united(mapped_path.boundingRect())
+                continue
             neutral_transform = _composed_transform(translation, orientation)
-            glyph_path = _raw_glyph_path(raw_font, glyph_index)
-            if not native_color_glyphs and not glyph_path.isEmpty():
+            if vector:
                 source_bounds = glyph_path.boundingRect()
             else:
                 source_bounds = raw_font.boundingRect(glyph_index)
@@ -601,7 +575,7 @@ def glyph_geometry(
                 ),
             )
             glyph_to_item = _composed_transform(neutral_transform, shear)
-            if not native_color_glyphs and not glyph_path.isEmpty():
+            if vector:
                 mapped_path = glyph_to_item.map(glyph_path)
                 glyph_bounds = mapped_path.boundingRect()
                 if not math.isclose(
@@ -1364,8 +1338,18 @@ def draw_slanted_line(
         )
     )
     normal_spans = () if feedback_only else paint_spans()
+    if feedback_only and (preedit := layout.preeditAreaText()):
+        # Native IME attributes apply to the composed span, even when the
+        # completed effect surface supplies every committed glyph.
+        start = layout.preeditAreaPosition()
+        end = start + _utf16_length(preedit)
+        if line.textStart() < end and line.textStart() + line.textLength() > start:
+            normal_spans = tuple(
+                span for span in _split_paint_spans(paint_spans(), (start, end))
+                if start <= span.start < end
+            )
 
-    if not feedback_only:
+    if normal_spans:
         for span in normal_spans:
             rect = logical_span_rect(
                 line, span.start, span.length, span_offset(span), orientation
@@ -1412,7 +1396,7 @@ def draw_slanted_line(
 
     # Paint normal ink once. Selection foreground is a second, logically
     # clipped pass so ligature overhang outside the selection remains normal.
-    if not feedback_only:
+    if normal_spans:
         for span in normal_spans:
             draw_glyph_geometry(
                 painter,

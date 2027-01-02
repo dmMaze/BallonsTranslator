@@ -22,8 +22,9 @@ from qtpy.QtGui import (
     QTextDocument,
     QTextLayout,
 )
-from qtpy.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
+from qtpy.QtWidgets import QGraphicsScene, QGraphicsView
 
+from _text_annotation_test_support import TextAnnotationTestCase
 from ballontranslator.ui.text_engine import horizontal_layout
 from ballontranslator.ui.misc import pixmap2ndarray
 from ballontranslator.ui.text_engine.rendering import glyph as glyph_rendering
@@ -48,6 +49,7 @@ from ballontranslator.ui.text_engine.rendering.glyph import resolve_paint_spans
 from ballontranslator.ui.text_engine.rendering.ruby import (
     RUBY_FONT_SCALE,
     draw_ruby_placement,
+    vertical_ruby_metrics,
 )
 from ballontranslator.ui.text_engine.rendering.native_document import (
     NATIVE_DOCUMENT_CACHE,
@@ -76,11 +78,7 @@ def _select(document: QTextDocument, start: int, end: int) -> QTextCursor:
     return cursor
 
 
-class RubyFuriganaTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class RubyFuriganaTest(TextAnnotationTestCase):
     @staticmethod
     def _item(
         *,
@@ -647,6 +645,41 @@ class RubyFuriganaTest(unittest.TestCase):
         )
         self.assertFalse(item.layout.source_cursor_rect(1).isEmpty())
 
+    def test_preedit_between_ruby_groups_matches_committed_positions(self) -> None:
+        item = self._item(text='志日本')
+        doc = item.document()
+        apply_ruby(_select(doc, 0, 1), 'group', 'こころざし')
+        apply_ruby(_select(doc, 1, 3), 'group', 'にほん')
+        scene = QGraphicsScene()
+        scene.addItem(item)
+        view = QGraphicsView(scene)
+        self.addCleanup(view.close)
+        view.show()
+        view.setFocus()
+        item.startEdit()
+        item.setTextCursor(_select(doc, 1, 1))
+        self.app.processEvents()
+
+        query = Qt.InputMethodQuery.ImCursorRectangle
+        for offset in (0, 2):
+            caret = QInputMethodEvent.Attribute(
+                QInputMethodEvent.AttributeType.Cursor, offset, 1, None,
+            )
+            item.inputMethodEvent(QInputMethodEvent('가나', [caret]))
+            if offset == 0:
+                start = item.inputMethodQuery(query)
+        end = item.inputMethodQuery(query)
+        self.assertLess(start.x(), end.x())
+        self.assertEqual(item.toPlainText(), '志日本')
+        reading_bounds = item.layout.annotation_ink_bounds()
+        event = QInputMethodEvent()
+        event.setCommitString('가나')
+        item.inputMethodEvent(event)
+        self.assertEqual(item.toPlainText(), '志가나日本')
+        self.assertEqual(item.inputMethodQuery(query), end)
+        self.assertEqual(item.layout.annotation_ink_bounds(), reading_bounds)
+        item.endEdit(keep_focus=False)
+
     def test_horizontal_wrap_keeps_group_and_pairs_indivisible(self):
         group = self._item(text='A東京B', bounds=(0, 0, 65, 220))
         apply_ruby(_select(group.document(), 1, 3), 'group', 'とうきょう')
@@ -869,6 +902,18 @@ class RubyFuriganaTest(unittest.TestCase):
                 round(placement.cell.center().y()),
             ).alpha(), 0)
         self.assertLess(centers['over'], centers['under'])
+
+    def test_vertical_ruby_uses_the_size_of_pixel_fonts(self) -> None:
+        from ballontranslator.utils.fontformat import px2pt
+
+        metrics = []
+        for size in ('32px', f'{px2pt(32)}pt'):
+            document = QTextDocument()
+            document.setHtml(f'<span style="font-size:{size}">東京</span>')
+            apply_ruby(document.find('東京'), 'group', 'とうきょう')
+            metric = vertical_ruby_metrics(document.firstBlock())[0]
+            metrics.append((metric.base_advance, metric.base_gap))
+        self.assertEqual(metrics[0], metrics[1])
 
     def test_vertical_group_and_mono_keep_units_and_annotation_hit_geometry(self):
         for ruby_type, reading, unit_count in (
